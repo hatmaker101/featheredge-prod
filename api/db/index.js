@@ -46,18 +46,29 @@ function curlGet(url, headers, maxTimeSec = 30) {
 function curlPostForm(url, formBody, maxTimeSec = 30) {
   return new Promise((resolve, reject) => {
     const args = [
-      '-s', '-w', '\n%{http_code}',
+      '-s', '-S', '-w', '\n%{http_code}',
       '--max-time', String(maxTimeSec),
       '-X', 'POST',
       '-H', 'Content-Type: application/x-www-form-urlencoded',
+      '-H', 'Accept: application/json',
       '--data', formBody,
       url
     ];
     execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err && !stdout) { reject(new Error('curl: ' + (stderr || err.message))); return; }
+      // Differentiate curl-itself failure vs HTTP error response
+      if (err && !stdout) {
+        reject(new Error('curl exec failed: ' + (stderr || err.message)));
+        return;
+      }
       const lines = (stdout || '').trim().split('\n');
-      const statusCode = parseInt(lines.pop(), 10);
-      resolve({ status: statusCode || 500, body: lines.join('\n') });
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      // If curl returned but status is 0 / not parseable, expose stderr
+      if (!statusCode || isNaN(statusCode)) {
+        resolve({ status: 0, body: 'curl status invalid (statusLine=' + statusLine + ', stderr=' + (stderr || '') + ')' });
+        return;
+      }
+      resolve({ status: statusCode, body: lines.join('\n') });
     });
   });
 }
@@ -416,7 +427,8 @@ async function getZiaToken() {
 
   const res = await curlPostForm(tokenUrl, form);
   if (res.status !== 200) {
-    throw new Error('ZIA token request failed: HTTP ' + res.status + ' ' + res.body.slice(0, 300));
+    const bodyPreview = res.body ? res.body.slice(0, 500) : '(empty body)';
+    throw new Error(`ZIA token request failed: HTTP ${res.status} URL=${tokenUrl} body=${bodyPreview}`);
   }
   let parsed;
   try { parsed = JSON.parse(res.body); }
@@ -611,6 +623,44 @@ module.exports = async function (context, req) {
       }
       if (action === 'zscaler-zia') {
         await handleZscalerZiaSync(context);
+        return;
+      }
+      if (action === 'zia-debug') {
+        // Diagnostic: show what env vars the SWA sees + raw token response
+        const cid = process.env.ZSCALER_CLIENT_ID || '';
+        const cs = process.env.ZSCALER_CLIENT_SECRET || '';
+        const vd = process.env.ZSCALER_VANITY_DOMAIN || '';
+        const cloud = process.env.ZSCALER_CLOUD || '';
+        const out = {
+          env: {
+            ZSCALER_CLIENT_ID_present: !!cid,
+            ZSCALER_CLIENT_ID_length: cid.length,
+            ZSCALER_CLIENT_ID_first8: cid.slice(0, 8),
+            ZSCALER_CLIENT_SECRET_present: !!cs,
+            ZSCALER_CLIENT_SECRET_length: cs.length,
+            ZSCALER_VANITY_DOMAIN: vd,
+            ZSCALER_CLOUD: cloud
+          },
+          tokenAttempt: null
+        };
+        if (cid && cs && vd) {
+          const tokenUrl = `https://${vd}.zslogin.net/oauth2/v1/token`;
+          const form =
+            'grant_type=client_credentials' +
+            '&client_id=' + encodeURIComponent(cid) +
+            '&client_secret=' + encodeURIComponent(cs);
+          try {
+            const res = await curlPostForm(tokenUrl, form);
+            out.tokenAttempt = {
+              url: tokenUrl,
+              status: res.status,
+              bodyPreview: (res.body || '').slice(0, 500)
+            };
+          } catch (e) {
+            out.tokenAttempt = { url: tokenUrl, error: e.message };
+          }
+        }
+        context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
         return;
       }
       if (action === 'token-status') {
