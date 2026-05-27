@@ -533,11 +533,6 @@ function ziaNormalizeRule(r) {
 }
 
 async function handleZscalerZiaSync(context) {
-  const cloud = process.env.ZSCALER_CLOUD;
-  if (!cloud) {
-    context.res = { status: 500, body: { error: 'ZSCALER_CLOUD not configured (e.g. "zscalertwo.net")' } };
-    return;
-  }
   let token;
   try {
     token = await getZiaToken();
@@ -546,9 +541,11 @@ async function handleZscalerZiaSync(context) {
     return;
   }
 
-  const url = `https://api.${cloud}/zia/api/v1/firewallFilteringRules`;
+  // OneAPI uses a unified hostname for all clouds — the per-cloud hostname
+  // (api.zscalertwo.net etc.) is for the legacy API only.
+  const url = 'https://api.zsapi.net/zia/api/v1/firewallFilteringRules';
   try {
-    const res = await curlGet(url, { 'Authorization': 'Bearer ' + token });
+    const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' });
     if (res.status === 401) throw new Error(`ZIA 401 at ${url} — token rejected. Body: ${(res.body || '').slice(0, 300)}`);
     if (res.status === 403) throw new Error(`ZIA 403 at ${url} — API client lacks Firewall read permission. Body: ${(res.body || '').slice(0, 300)}`);
     if (res.status !== 200) {
