@@ -92,7 +92,6 @@ async function getArmToken() {
 
   const res = await curlPostForm(url, form);
   if (res.status !== 200) {
-    // Don't leak the secret in error messages; trim the body just in case
     throw new Error('Token request failed: HTTP ' + res.status + ' ' + res.body.slice(0, 300));
   }
   let parsed;
@@ -101,7 +100,6 @@ async function getArmToken() {
   if (!parsed.access_token) throw new Error('No access_token in response');
 
   cachedToken = parsed.access_token;
-  // expires_in is in seconds
   cachedTokenExpiry = now + (parsed.expires_in || 3600) * 1000;
   return cachedToken;
 }
@@ -125,8 +123,6 @@ async function listNsgRulesForSubscription(subId, token) {
     const props = nsg.properties || {};
     const allRules = [
       ...(props.securityRules || [])
-      // Uncomment to also include Azure's built-in default rules:
-      // ...(props.defaultSecurityRules || [])
     ];
     for (const r of allRules) {
       const p = r.properties || {};
@@ -196,6 +192,161 @@ async function handleAzureNsgSync(context) {
 }
 
 /* ============================================================
+   SENTINELONE FIREWALL SYNC — pulls Firewall Control rules
+   tenant-wide using a Service User API token.
+
+   Required env vars:
+     SENTINELONE_HOST       e.g. usea1-partners.sentinelone.net
+     SENTINELONE_API_TOKEN  Service User ApiToken value
+     SENTINELONE_EXPIRES_AT (optional) ISO date string for in-app warning
+
+   Endpoint paginated; we follow nextCursor with the original params.
+   ============================================================ */
+
+function s1FlattenList(v) {
+  if (Array.isArray(v)) return v.length ? v.join(', ') : 'Any';
+  return v == null || v === '' ? 'Any' : String(v);
+}
+
+function s1NormalizeRule(r) {
+  // S1 firewall rule shape (varies by version, this handles the common fields)
+  const proto = r.protocol || (r.protocols && r.protocols.join(',')) || 'Any';
+
+  // Local/remote IPs and ports — S1 uses local/remote terminology rather than source/dest.
+  // For inbound: local = our endpoint (destination), remote = source.
+  // For outbound: local = our endpoint (source), remote = destination.
+  // We map to source/destination based on direction so the UI is consistent.
+  const direction = r.direction || 'Any';
+  const localHosts = r.localHost || r.localHosts || r.localIps;
+  const remoteHosts = r.remoteHost || r.remoteHosts || r.remoteIps;
+  const localPorts = r.localPort || r.localPorts;
+  const remotePorts = r.remotePort || r.remotePorts;
+
+  let source, destination, sourcePort, destPort;
+  if (String(direction).toLowerCase() === 'inbound') {
+    source = s1FlattenList(remoteHosts);
+    destination = s1FlattenList(localHosts);
+    sourcePort = s1FlattenList(remotePorts);
+    destPort = s1FlattenList(localPorts);
+  } else if (String(direction).toLowerCase() === 'outbound') {
+    source = s1FlattenList(localHosts);
+    destination = s1FlattenList(remoteHosts);
+    sourcePort = s1FlattenList(localPorts);
+    destPort = s1FlattenList(remotePorts);
+  } else {
+    source = s1FlattenList(remoteHosts);
+    destination = s1FlattenList(localHosts);
+    sourcePort = s1FlattenList(remotePorts);
+    destPort = s1FlattenList(localPorts);
+  }
+
+  // Application path (Windows-style C:\... paths) — S1 firewall rules often target apps
+  const applicationPath = r.application || r.applicationPath;
+
+  // Scope description, helpful for context
+  const scopeDesc = r.scope || r.fullScopeDetails || r.fullScopeDetailsPath || '';
+
+  return {
+    ruleId: r.id || r.ruleId || r.name,
+    name: r.name || '(unnamed)',
+    notes: r.description || (applicationPath ? 'App: ' + applicationPath : ''),
+    direction: direction,
+    protocol: String(proto).toUpperCase(),
+    source: applicationPath && String(direction).toLowerCase() === 'outbound' ? applicationPath : source,
+    destination: applicationPath && String(direction).toLowerCase() === 'inbound' ? applicationPath : destination,
+    sourcePort: sourcePort,
+    destPort: destPort,
+    action: r.action === 'block' || r.action === 'Block' ? 'Deny' : 'Allow',
+    priority: r.order || '',
+    owner: r.createdByUser || r.modifiedByUser || '',
+    justification: r.description || '',
+    _scope: scopeDesc,
+    _osTypes: Array.isArray(r.osTypes) ? r.osTypes.join(',') : (r.osType || ''),
+    _enabled: r.status === 'enabled' || r.enabled === true
+  };
+}
+
+async function fetchSentinelOneFirewallRules(host, token) {
+  const baseUrl = `https://${host}/web/api/v2.1/firewall-control`;
+  const headers = { 'Authorization': 'ApiToken ' + token };
+  const rules = [];
+  let cursor = null;
+  let page = 0;
+  const maxPages = 50; // safety cap; 50 pages * default 100 = 5000 rules
+
+  while (page < maxPages) {
+    const url = baseUrl + '?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+    const res = await curlGet(url, headers);
+    if (res.status === 401) throw new Error('S1 401 — token invalid or expired');
+    if (res.status === 403) throw new Error('S1 403 — token lacks firewall-control scope');
+    if (res.status !== 200) throw new Error(`S1 ${res.status}: ${res.body.slice(0, 300)}`);
+    let payload;
+    try { payload = JSON.parse(res.body); }
+    catch (e) { throw new Error('S1 response not JSON'); }
+    const data = payload.data || [];
+    for (const r of data) rules.push(r);
+    cursor = (payload.pagination && payload.pagination.nextCursor) || null;
+    if (!cursor) break;
+    page++;
+  }
+  return rules.map(s1NormalizeRule);
+}
+
+async function handleSentinelOneSync(context) {
+  const host = process.env.SENTINELONE_HOST;
+  const token = process.env.SENTINELONE_API_TOKEN;
+  if (!host || !token) {
+    context.res = { status: 500, body: { error: 'SentinelOne not configured (SENTINELONE_HOST, SENTINELONE_API_TOKEN required)' } };
+    return;
+  }
+  try {
+    const rules = await fetchSentinelOneFirewallRules(host, token);
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: { rules, errors: [], syncedAt: new Date().toISOString() }
+    };
+  } catch (e) {
+    context.log.error('S1 sync failed:', e.message);
+    context.res = { status: 500, body: { error: 'SentinelOne fetch failed: ' + e.message } };
+  }
+}
+
+/* ============================================================
+   TOKEN STATUS — surfaces SentinelOne token expiration to the UI.
+   Returns days remaining and an alert level. No secrets returned.
+   ============================================================ */
+
+function handleTokenStatus(context) {
+  const out = { sentinelone: null, azure: null };
+
+  // SentinelOne
+  const s1Configured = !!(process.env.SENTINELONE_HOST && process.env.SENTINELONE_API_TOKEN);
+  if (s1Configured) {
+    const expiresAt = process.env.SENTINELONE_EXPIRES_AT;
+    if (expiresAt) {
+      const exp = new Date(expiresAt);
+      const now = new Date();
+      const daysLeft = Math.floor((exp - now) / (1000 * 60 * 60 * 24));
+      let level = 'ok';
+      if (daysLeft < 0) level = 'expired';
+      else if (daysLeft <= 7) level = 'critical';
+      else if (daysLeft <= 30) level = 'warning';
+      out.sentinelone = { configured: true, expiresAt, daysLeft, level };
+    } else {
+      out.sentinelone = { configured: true, expiresAt: null, daysLeft: null, level: 'unknown' };
+    }
+  } else {
+    out.sentinelone = { configured: false };
+  }
+
+  // Azure (service principal secret expiration is harder to inspect — track separately if you want)
+  out.azure = { configured: !!(process.env.AZURE_TENANT_ID && process.env.AZURE_CLIENT_ID && process.env.AZURE_CLIENT_SECRET) };
+
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
+}
+
+/* ============================================================
    MAIN HANDLER
    ============================================================ */
 
@@ -211,6 +362,14 @@ module.exports = async function (context, req) {
     try {
       if (action === 'azure-nsg') {
         await handleAzureNsgSync(context);
+        return;
+      }
+      if (action === 'sentinelone-firewall') {
+        await handleSentinelOneSync(context);
+        return;
+      }
+      if (action === 'token-status') {
+        handleTokenStatus(context);
         return;
       }
       context.res = { status: 400, body: { error: 'Unknown action: ' + action } };
