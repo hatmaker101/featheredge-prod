@@ -694,6 +694,8 @@
         <div class="section-title">Dashboard</div>
         <div class="section-sub">Overview of firewall rule posture across SentinelOne, Azure NSG, and Zscaler.</div>
 
+        <div id="tokenWarningBanner" style="display:none; margin-bottom: 20px;"></div>
+
         <div class="hh-grid hh-grid-4" style="margin-bottom: 24px;">
           <div class="hh-card stat-frost">
             <div class="stat-label">Total Rules</div>
@@ -785,6 +787,38 @@
           `}
         </div>
       `;
+      // Async load token warning banner if any token is expiring
+      loadTokenBanner();
+    }
+
+    async function loadTokenBanner() {
+      const el = document.getElementById('tokenWarningBanner');
+      if (!el) return;
+      try {
+        const res = await fetch('/api/db?action=token-status');
+        if (!res.ok) return;
+        const s = await res.json();
+        const warnings = [];
+        if (s.sentinelone && s.sentinelone.configured) {
+          if (s.sentinelone.level === 'expired') {
+            warnings.push({ level: 'danger', msg: `🔴 SentinelOne API token <strong>expired</strong> on ${s.sentinelone.expiresAt} — syncs will fail until rotated.` });
+          } else if (s.sentinelone.level === 'critical') {
+            warnings.push({ level: 'danger', msg: `🔴 SentinelOne API token expires in <strong>${s.sentinelone.daysLeft} day(s)</strong> (${s.sentinelone.expiresAt}). Rotate now.` });
+          } else if (s.sentinelone.level === 'warning') {
+            warnings.push({ level: 'warning', msg: `🟡 SentinelOne API token expires in <strong>${s.sentinelone.daysLeft} days</strong> (${s.sentinelone.expiresAt}). Plan to rotate.` });
+          }
+        }
+        if (!warnings.length) { el.style.display = 'none'; return; }
+        el.style.display = 'block';
+        el.innerHTML = warnings.map(w => `
+          <div class="hh-card" style="background:${w.level === 'danger' ? '#fef2f2' : '#fffbeb'};border-color:${w.level === 'danger' ? '#fecaca' : '#fde68a'};padding:12px 16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+              <div style="font-size:14px;">${w.msg}</div>
+              <button class="hh-btn hh-btn-sm" onclick="showPage('settings')">Open Settings</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) { /* proxy may not be deployed yet — fail silent */ }
     }
 
     function platformClass(p) {
@@ -1153,6 +1187,11 @@
         <div class="section-title">Settings</div>
         <div class="section-sub">App configuration and integrations.</div>
 
+        <div class="hh-card" style="margin-bottom: 20px;" id="tokenStatusCard">
+          <div class="hh-card-header"><span class="hh-card-title">🔑 API Token Status</span></div>
+          <div id="tokenStatusBody" style="font-size:14px;color:var(--hh-text-light);">Loading token status...</div>
+        </div>
+
         <div class="hh-card" style="margin-bottom: 20px;">
           <div class="hh-card-header"><span class="hh-card-title">🔌 Source Integrations</span></div>
           <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:16px;">
@@ -1229,6 +1268,47 @@
           </div>
         </div>
       `;
+      // Fire token status load in background
+      loadTokenStatus();
+    }
+
+    async function loadTokenStatus() {
+      const body = document.getElementById('tokenStatusBody');
+      if (!body) return;
+      try {
+        const res = await fetch('/api/db?action=token-status');
+        if (!res.ok) throw new Error('status ' + res.status);
+        const s = await res.json();
+        const parts = [];
+
+        // Azure
+        if (s.azure && s.azure.configured) {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>Azure Service Principal</strong> — Reader role on subscriptions</span><span class="hh-badge hh-badge-success">Configured</span></div>');
+        } else {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>Azure Service Principal</strong></span><span class="hh-badge hh-badge-neutral">Not configured</span></div>');
+        }
+
+        // SentinelOne
+        if (s.sentinelone && s.sentinelone.configured) {
+          if (s.sentinelone.level === 'expired') {
+            parts.push(`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong> — expired on ${s.sentinelone.expiresAt}</span><span class="hh-badge hh-badge-danger">🔴 EXPIRED — rotate now</span></div>`);
+          } else if (s.sentinelone.level === 'critical') {
+            parts.push(`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong> — expires ${s.sentinelone.expiresAt}</span><span class="hh-badge hh-badge-danger">🔴 ${s.sentinelone.daysLeft} day(s) left</span></div>`);
+          } else if (s.sentinelone.level === 'warning') {
+            parts.push(`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong> — expires ${s.sentinelone.expiresAt}</span><span class="hh-badge hh-badge-warning">🟡 ${s.sentinelone.daysLeft} days left</span></div>`);
+          } else if (s.sentinelone.level === 'ok') {
+            parts.push(`<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong> — expires ${s.sentinelone.expiresAt}</span><span class="hh-badge hh-badge-success">🟢 ${s.sentinelone.daysLeft} days left</span></div>`);
+          } else {
+            parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong> — expiration unknown (set <code>SENTINELONE_EXPIRES_AT</code> in SWA config)</span><span class="hh-badge hh-badge-warning">Configured</span></div>');
+          }
+        } else {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong></span><span class="hh-badge hh-badge-neutral">Not configured</span></div>');
+        }
+
+        body.innerHTML = parts.join('') + '<div style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">Token rotation: edit the relevant SWA Application Setting (<code>SENTINELONE_API_TOKEN</code>, <code>AZURE_CLIENT_SECRET</code>) when the existing credential is rotated. Update the matching <code>*_EXPIRES_AT</code> setting at the same time.</div>';
+      } catch (e) {
+        body.innerHTML = '<span style="color:var(--hh-text-light);">Unable to load token status (proxy may not be deployed yet)</span>';
+      }
     }
 
     async function saveSettings() {
