@@ -200,69 +200,93 @@ async function handleAzureNsgSync(context) {
      SENTINELONE_API_TOKEN  Service User ApiToken value
      SENTINELONE_EXPIRES_AT (optional) ISO date string for in-app warning
 
-   Endpoint paginated; we follow nextCursor with the original params.
+   S1 firewall-control rules require accountIds parameter; we discover
+   accounts via /accounts first, then fetch rules per-account.
+
+   S1 returns "typed" objects for host/port/application fields, in the
+   shape { type: 'any'|'fqdn'|'ip'|'cidr'|'app'|..., values: [...] }.
+   The flattener below converts these into human-readable strings.
    ============================================================ */
 
-function s1FlattenList(v) {
-  if (Array.isArray(v)) return v.length ? v.join(', ') : 'Any';
-  return v == null || v === '' ? 'Any' : String(v);
+// Flatten a typed-value field. S1 shape: { type, values: [] }
+function s1Flatten(field, fallback) {
+  if (!field || typeof field !== 'object') {
+    // Not a typed object — handle raw values too (some endpoints return arrays directly)
+    if (field == null || field === '') return fallback || 'Any';
+    if (Array.isArray(field)) return field.length ? field.join(', ') : (fallback || 'Any');
+    return String(field);
+  }
+  const type = field.type;
+  const values = Array.isArray(field.values) ? field.values : [];
+  if (type === 'any' || type === 'all') return 'Any';
+  if (values.length === 0) return type ? `(${type})` : (fallback || 'Any');
+  // Tag with the type so users can see whether it's an FQDN vs IP vs CIDR
+  const joined = values.join(', ');
+  return type ? `${joined} [${type}]` : joined;
 }
 
 function s1NormalizeRule(r) {
-  // S1 firewall rule shape (varies by version, this handles the common fields)
-  const proto = r.protocol || (r.protocols && r.protocols.join(',')) || 'Any';
+  const direction = (r.direction || 'any').toLowerCase();
+  const protocol = (r.protocol || 'Any').toString();
 
-  // Local/remote IPs and ports — S1 uses local/remote terminology rather than source/dest.
-  // For inbound: local = our endpoint (destination), remote = source.
-  // For outbound: local = our endpoint (source), remote = destination.
-  // We map to source/destination based on direction so the UI is consistent.
-  const direction = r.direction || 'Any';
-  const localHosts = r.localHost || r.localHosts || r.localIps;
-  const remoteHosts = r.remoteHost || r.remoteHosts || r.remoteIps;
-  const localPorts = r.localPort || r.localPorts;
-  const remotePorts = r.remotePort || r.remotePorts;
-
+  // S1 uses local/remote terminology. Map to source/dest based on direction:
+  //  - inbound:  remote → source,      local → destination
+  //  - outbound: local  → source,      remote → destination
+  //  - any:      remote → source,      local → destination  (best-effort default)
   let source, destination, sourcePort, destPort;
-  if (String(direction).toLowerCase() === 'inbound') {
-    source = s1FlattenList(remoteHosts);
-    destination = s1FlattenList(localHosts);
-    sourcePort = s1FlattenList(remotePorts);
-    destPort = s1FlattenList(localPorts);
-  } else if (String(direction).toLowerCase() === 'outbound') {
-    source = s1FlattenList(localHosts);
-    destination = s1FlattenList(remoteHosts);
-    sourcePort = s1FlattenList(localPorts);
-    destPort = s1FlattenList(remotePorts);
+  if (direction === 'outbound') {
+    source = s1Flatten(r.localHost);
+    destination = s1Flatten(r.remoteHost);
+    sourcePort = s1Flatten(r.localPort);
+    destPort = s1Flatten(r.remotePort);
   } else {
-    source = s1FlattenList(remoteHosts);
-    destination = s1FlattenList(localHosts);
-    sourcePort = s1FlattenList(remotePorts);
-    destPort = s1FlattenList(localPorts);
+    // inbound or any
+    source = s1Flatten(r.remoteHost);
+    destination = s1Flatten(r.localHost);
+    sourcePort = s1Flatten(r.remotePort);
+    destPort = s1Flatten(r.localPort);
   }
 
-  // Application path (Windows-style C:\... paths) — S1 firewall rules often target apps
-  const applicationPath = r.application || r.applicationPath;
+  // Application-based rules: if the rule targets specific application(s),
+  // surface that as part of the notes/source description.
+  const app = r.application;
+  let appNote = '';
+  if (app && typeof app === 'object' && app.type && app.type !== 'any' && Array.isArray(app.values) && app.values.length) {
+    appNote = `App: ${app.values.join(', ')} [${app.type}]`;
+  }
 
-  // Scope description, helpful for context
-  const scopeDesc = r.scope || r.fullScopeDetails || r.fullScopeDetailsPath || '';
+  // Status — S1 uses "Enabled"/"Disabled" strings
+  const enabled = r.status === 'Enabled' || r.status === 'enabled' || r.enabled === true;
+
+  // Notes assembly: description + app note + location restrictions
+  const noteParts = [];
+  if (r.description && r.description.trim()) noteParts.push(r.description.trim());
+  if (appNote) noteParts.push(appNote);
+  if (r.location && r.location.type && r.location.type !== 'all' && Array.isArray(r.location.values) && r.location.values.length) {
+    noteParts.push(`Locations: ${r.location.values.join(', ')}`);
+  }
+  if (!enabled) noteParts.push('⚠ DISABLED in S1');
 
   return {
-    ruleId: r.id || r.ruleId || r.name,
+    ruleId: String(r.id || r.ruleId || r.name),
     name: r.name || '(unnamed)',
-    notes: r.description || (applicationPath ? 'App: ' + applicationPath : ''),
-    direction: direction,
-    protocol: String(proto).toUpperCase(),
-    source: applicationPath && String(direction).toLowerCase() === 'outbound' ? applicationPath : source,
-    destination: applicationPath && String(direction).toLowerCase() === 'inbound' ? applicationPath : destination,
-    sourcePort: sourcePort,
-    destPort: destPort,
-    action: r.action === 'block' || r.action === 'Block' ? 'Deny' : 'Allow',
+    notes: noteParts.join(' | '),
+    direction: direction === 'any' ? 'Any' : (direction.charAt(0).toUpperCase() + direction.slice(1)),
+    protocol: protocol.toUpperCase() === 'NULL' ? 'Any' : protocol.toUpperCase(),
+    source,
+    destination,
+    sourcePort,
+    destPort,
+    action: (r.action === 'Block' || r.action === 'block' || r.action === 'Deny') ? 'Deny' : 'Allow',
     priority: r.order || '',
-    owner: r.createdByUser || r.modifiedByUser || '',
+    owner: r.creator || '',
     justification: r.description || '',
-    _scope: scopeDesc,
+    _scope: r.scope || '',
+    _scopeId: r.scopeId || '',
     _osTypes: Array.isArray(r.osTypes) ? r.osTypes.join(',') : (r.osType || ''),
-    _enabled: r.status === 'enabled' || r.enabled === true
+    _enabled: enabled,
+    _status: r.status || (enabled ? 'Enabled' : 'Disabled'),
+    _tags: Array.isArray(r.tagNames) && r.tagNames.length ? r.tagNames.join(', ') : ''
   };
 }
 
