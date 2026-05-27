@@ -1305,7 +1305,14 @@
           parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>SentinelOne Service User</strong></span><span class="hh-badge hh-badge-neutral">Not configured</span></div>');
         }
 
-        body.innerHTML = parts.join('') + '<div style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">Token rotation: edit the relevant SWA Application Setting (<code>SENTINELONE_API_TOKEN</code>, <code>AZURE_CLIENT_SECRET</code>) when the existing credential is rotated. Update the matching <code>*_EXPIRES_AT</code> setting at the same time.</div>';
+        // Zscaler ZIA
+        if (s.zscaler && s.zscaler.configured) {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>Zscaler ZIA OneAPI</strong> — OAuth2 client credentials</span><span class="hh-badge hh-badge-success">Configured</span></div>');
+        } else {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>Zscaler ZIA OneAPI</strong></span><span class="hh-badge hh-badge-neutral">Not configured</span></div>');
+        }
+
+        body.innerHTML = parts.join('') + '<div style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">Token rotation: edit the relevant SWA Application Setting (<code>SENTINELONE_API_TOKEN</code>, <code>AZURE_CLIENT_SECRET</code>, <code>ZSCALER_CLIENT_SECRET</code>) when the existing credential is rotated. Update the matching <code>*_EXPIRES_AT</code> setting at the same time.</div>';
       } catch (e) {
         body.innerHTML = '<span style="color:var(--hh-text-light);">Unable to load token status (proxy may not be deployed yet)</span>';
       }
