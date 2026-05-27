@@ -380,6 +380,176 @@ async function handleSentinelOneSync(context) {
 }
 
 /* ============================================================
+   ZSCALER ZIA SYNC — pulls Cloud Firewall Filtering Rules via
+   OneAPI OAuth2 client credentials.
+
+   Required env vars:
+     ZSCALER_CLIENT_ID       OAuth2 client ID from ZIdentity
+     ZSCALER_CLIENT_SECRET   OAuth2 client secret from ZIdentity
+     ZSCALER_VANITY_DOMAIN   ZIdentity vanity domain (e.g. "hummingbird")
+     ZSCALER_CLOUD           ZIA cloud (e.g. "zscalertwo.net")
+
+   Auth: POST to https://<vanity>.zslogin.net/oauth2/v1/token
+   API:  GET  https://api.<cloud>/zia/api/v1/firewallFilteringRules
+   ============================================================ */
+
+let cachedZiaToken = null;
+let cachedZiaTokenExpiry = 0;
+
+async function getZiaToken() {
+  const now = Date.now();
+  if (cachedZiaToken && now < cachedZiaTokenExpiry - 60_000) return cachedZiaToken;
+
+  const clientId = process.env.ZSCALER_CLIENT_ID;
+  const clientSecret = process.env.ZSCALER_CLIENT_SECRET;
+  const vanity = process.env.ZSCALER_VANITY_DOMAIN;
+  if (!clientId || !clientSecret || !vanity) {
+    throw new Error('ZIA OneAPI not configured (ZSCALER_CLIENT_ID, ZSCALER_CLIENT_SECRET, ZSCALER_VANITY_DOMAIN required)');
+  }
+
+  const tokenUrl = `https://${vanity}.zslogin.net/oauth2/v1/token`;
+  const form =
+    'grant_type=client_credentials' +
+    '&client_id=' + encodeURIComponent(clientId) +
+    '&client_secret=' + encodeURIComponent(clientSecret) +
+    '&audience=' + encodeURIComponent('https://api.zscaler.com');
+
+  const res = await curlPostForm(tokenUrl, form);
+  if (res.status !== 200) {
+    throw new Error('ZIA token request failed: HTTP ' + res.status + ' ' + res.body.slice(0, 300));
+  }
+  let parsed;
+  try { parsed = JSON.parse(res.body); }
+  catch (e) { throw new Error('ZIA token response not JSON'); }
+  if (!parsed.access_token) throw new Error('No access_token in ZIA response');
+
+  cachedZiaToken = parsed.access_token;
+  cachedZiaTokenExpiry = now + (parsed.expires_in || 3600) * 1000;
+  return cachedZiaToken;
+}
+
+// ZIA returns rule fields as objects with id/name OR arrays of such objects.
+// Flatten to "name1, name2" for display.
+function ziaFlatten(field, fallback) {
+  if (field == null || field === '') return fallback || 'Any';
+  if (Array.isArray(field)) {
+    if (!field.length) return fallback || 'Any';
+    return field.map(v => (v && typeof v === 'object') ? (v.name || v.id || String(v)) : String(v)).join(', ');
+  }
+  if (typeof field === 'object') return field.name || field.id || (fallback || 'Any');
+  return String(field);
+}
+
+function ziaFlattenList(arr, fallback) {
+  if (!arr) return fallback || 'Any';
+  if (!Array.isArray(arr)) return String(arr);
+  return arr.length ? arr.join(', ') : (fallback || 'Any');
+}
+
+function ziaNormalizeRule(r) {
+  // ZIA firewall rules use src/dst IP terminology, plus various reference lists
+  // for users, groups, locations, departments, network services, URL categories, etc.
+
+  // Source side: srcIps, srcIpGroups, srcIpv6Groups
+  const sourceParts = [];
+  if (r.srcIps && r.srcIps.length) sourceParts.push(...r.srcIps);
+  if (r.srcIpGroups && r.srcIpGroups.length) sourceParts.push(...r.srcIpGroups.map(g => g.name || g.id));
+  if (r.srcIpv6Groups && r.srcIpv6Groups.length) sourceParts.push(...r.srcIpv6Groups.map(g => g.name || g.id));
+  const source = sourceParts.length ? sourceParts.join(', ') : 'Any';
+
+  // Destination side: destAddresses, destIpCategories, destCountries, destIpGroups
+  const destParts = [];
+  if (r.destAddresses && r.destAddresses.length) destParts.push(...r.destAddresses);
+  if (r.destIpGroups && r.destIpGroups.length) destParts.push(...r.destIpGroups.map(g => g.name || g.id));
+  if (r.destIpv6Groups && r.destIpv6Groups.length) destParts.push(...r.destIpv6Groups.map(g => g.name || g.id));
+  if (r.destCountries && r.destCountries.length) destParts.push(...r.destCountries.map(c => 'Country:' + c));
+  if (r.destIpCategories && r.destIpCategories.length) destParts.push(...r.destIpCategories.map(c => 'Cat:' + c));
+  const destination = destParts.length ? destParts.join(', ') : 'Any';
+
+  // Network services (e.g., HTTP, HTTPS, SSH) — these encode protocol+port pairs
+  const services = [];
+  if (r.nwServices && r.nwServices.length) services.push(...r.nwServices.map(s => s.name || s.id));
+  if (r.nwServiceGroups && r.nwServiceGroups.length) services.push(...r.nwServiceGroups.map(g => g.name || g.id));
+  if (r.nwApplications && r.nwApplications.length) services.push(...r.nwApplications.map(a => 'App:' + a));
+  const destPort = services.length ? services.join(', ') : 'Any';
+
+  // Build notes from scoping data: users, groups, departments, locations, time windows
+  const noteParts = [];
+  if (r.description && r.description.trim()) noteParts.push(r.description.trim());
+  if (r.locations && r.locations.length) noteParts.push('Locations: ' + r.locations.map(l => l.name || l.id).join(', '));
+  if (r.locationGroups && r.locationGroups.length) noteParts.push('LocGroups: ' + r.locationGroups.map(l => l.name || l.id).join(', '));
+  if (r.users && r.users.length) noteParts.push('Users: ' + r.users.map(u => u.name || u.id).join(', '));
+  if (r.groups && r.groups.length) noteParts.push('Groups: ' + r.groups.map(g => g.name || g.id).join(', '));
+  if (r.departments && r.departments.length) noteParts.push('Depts: ' + r.departments.map(d => d.name || d.id).join(', '));
+  if (r.timeWindows && r.timeWindows.length) noteParts.push('TimeWin: ' + r.timeWindows.map(t => t.name || t.id).join(', '));
+  if (r.labels && r.labels.length) noteParts.push('Labels: ' + r.labels.map(l => l.name || l.id).join(', '));
+  if (r.state && r.state !== 'ENABLED') noteParts.push('⚠ ' + r.state);
+
+  // Action mapping — ZIA uses ALLOW, BLOCK_DROP, BLOCK_RESET, BLOCK_ICMP, BYPASS, etc.
+  const rawAction = (r.action || '').toUpperCase();
+  let action = 'Allow';
+  if (rawAction.startsWith('BLOCK')) action = 'Deny';
+  else if (rawAction === 'BYPASS') action = 'Allow';
+
+  return {
+    ruleId: String(r.id || r.name),
+    name: r.name || '(unnamed)',
+    notes: noteParts.join(' | '),
+    direction: 'Outbound', // ZIA Cloud Firewall is outbound by nature (user → internet/private)
+    protocol: 'Any', // Protocol is encoded in nwServices, not a separate field
+    source,
+    destination,
+    sourcePort: 'Any',
+    destPort,
+    action,
+    priority: r.order || r.rank || '',
+    owner: r.lastModifiedBy && r.lastModifiedBy.name ? r.lastModifiedBy.name : '',
+    justification: r.description || '',
+    _state: r.state || '',
+    _ruleAction: r.action || '',
+    _rank: r.rank,
+    _accessControl: r.accessControl || ''
+  };
+}
+
+async function handleZscalerZiaSync(context) {
+  const cloud = process.env.ZSCALER_CLOUD;
+  if (!cloud) {
+    context.res = { status: 500, body: { error: 'ZSCALER_CLOUD not configured (e.g. "zscalertwo.net")' } };
+    return;
+  }
+  let token;
+  try {
+    token = await getZiaToken();
+  } catch (e) {
+    context.res = { status: 500, body: { error: 'Failed to get ZIA token: ' + e.message } };
+    return;
+  }
+
+  const url = `https://api.${cloud}/zia/api/v1/firewallFilteringRules`;
+  try {
+    const res = await curlGet(url, { 'Authorization': 'Bearer ' + token });
+    if (res.status === 401) throw new Error('ZIA 401 — token rejected, check client credentials');
+    if (res.status === 403) throw new Error('ZIA 403 — API client lacks Firewall read permission');
+    if (res.status !== 200) throw new Error(`ZIA ${res.status}: ${res.body.slice(0, 300)}`);
+    let payload;
+    try { payload = JSON.parse(res.body); }
+    catch (e) { throw new Error('ZIA response not JSON'); }
+    // Endpoint returns an array directly, not wrapped
+    const rawRules = Array.isArray(payload) ? payload : (payload.list || payload.rules || payload.data || []);
+    const rules = rawRules.map(ziaNormalizeRule);
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: { rules, errors: [], syncedAt: new Date().toISOString() }
+    };
+  } catch (e) {
+    context.log.error('ZIA sync failed:', e.message);
+    context.res = { status: 500, body: { error: 'ZIA fetch failed: ' + e.message } };
+  }
+}
+
+/* ============================================================
    TOKEN STATUS — surfaces SentinelOne token expiration to the UI.
    Returns days remaining and an alert level. No secrets returned.
    ============================================================ */
@@ -410,6 +580,10 @@ function handleTokenStatus(context) {
   // Azure (service principal secret expiration is harder to inspect — track separately if you want)
   out.azure = { configured: !!(process.env.AZURE_TENANT_ID && process.env.AZURE_CLIENT_ID && process.env.AZURE_CLIENT_SECRET) };
 
+  // Zscaler ZIA — OAuth2 client credentials. Secrets don't auto-expire short-term,
+  // but ZIdentity admins can set expiration policies. Surface configuration only.
+  out.zscaler = { configured: !!(process.env.ZSCALER_CLIENT_ID && process.env.ZSCALER_CLIENT_SECRET && process.env.ZSCALER_VANITY_DOMAIN && process.env.ZSCALER_CLOUD) };
+
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
 }
 
@@ -433,6 +607,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'sentinelone-firewall') {
         await handleSentinelOneSync(context);
+        return;
+      }
+      if (action === 'zscaler-zia') {
+        await handleZscalerZiaSync(context);
         return;
       }
       if (action === 'token-status') {
