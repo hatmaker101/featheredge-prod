@@ -1219,8 +1219,14 @@
 
         <div class="hh-card">
           <div class="hh-card-header"><span class="hh-card-title">⚠️ Danger Zone</span></div>
-          <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:12px;">Reset everything back to the seed data from the original Excel file.</p>
-          <button class="hh-btn hh-btn-danger" onclick="resetData()">Reset to Seed Data</button>
+          <div style="margin-bottom: 16px;">
+            <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:8px;"><strong>Wipe All Data</strong> — removes every rule, finding, change request, review, and sync history entry. Leaves you with an empty inventory ready for a fresh Azure sync.</p>
+            <button class="hh-btn hh-btn-danger" onclick="wipeData()">🗑️ Wipe All Data</button>
+          </div>
+          <div style="padding-top: 12px; border-top: 1px solid var(--hh-border-light);">
+            <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:8px;"><strong>Reset to Seed Data</strong> — restores the original 20 rules and 1 finding from the source Excel file. Useful for demo/testing only.</p>
+            <button class="hh-btn" onclick="resetData()">↺ Reset to Seed Data</button>
+          </div>
         </div>
       `;
     }
@@ -1244,7 +1250,7 @@
     }
 
     async function resetData() {
-      if (!confirm('This will erase ALL data and restore seed data. Continue?')) return;
+      if (!confirm('This will erase ALL data and restore seed data from the original Excel file. Continue?')) return;
       data.rules = stampMetadata(SEED.rules, 'rule');
       data.findings = stampMetadata(SEED.findings, 'finding');
       data.changes = [];
@@ -1253,6 +1259,29 @@
       data.config = { freshserviceConfigured: false, nextCrNumber: 1, azureSyncConfigured: false, s1SyncConfigured: false, zscalerSyncConfigured: false };
       await saveData();
       showToast('Data reset to seed');
+      showPage('dashboard');
+    }
+
+    async function wipeData() {
+      if (!confirm('This will permanently delete ALL rules, findings, change requests, reviews, and sync history. There is no undo. Continue?')) return;
+      if (!confirm('Really wipe everything? Click OK to confirm.')) return;
+      data.rules = [];
+      data.findings = [];
+      data.changes = [];
+      data.reviews = [];
+      data.syncHistory = [];
+      // Preserve integration config — wiping shouldn't undo IT's proxy setup
+      data.config = {
+        freshserviceConfigured: data.config?.freshserviceConfigured || false,
+        fsDomain: data.config?.fsDomain || '',
+        fsGroup: data.config?.fsGroup || '',
+        azureSyncConfigured: data.config?.azureSyncConfigured || false,
+        s1SyncConfigured: data.config?.s1SyncConfigured || false,
+        zscalerSyncConfigured: data.config?.zscalerSyncConfigured || false,
+        nextCrNumber: 1
+      };
+      await saveData();
+      showToast('All data wiped');
       showPage('dashboard');
     }
 
