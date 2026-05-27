@@ -1,16 +1,32 @@
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>Featheredge</title>
-<style>
-  body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f4f8fb;color:#3a3f5c}
-  .card{text-align:center;padding:40px;background:#fff;border-radius:16px;box-shadow:0 4px 24px rgba(0,0,0,.08);max-width:440px}
-  h1{font-size:22px;margin:0 0 8px}
-  p{font-size:14px;color:#808899;margin:8px 0 0;line-height:1.6}
-  .icon{font-size:48px;margin-bottom:16px}
-</style></head>
-<body><div class="card">
-  <div class="icon">🐦</div>
-  <h1>Featheredge</h1>
-  <p>Your app has been provisioned. Upload your HTML file through the <strong>Hummingbird Deploy Portal</strong> to go live.</p>
-</div></body></html>
+<!DOCTYPE html><html><head><meta charset='utf-8'><title>HH Firewall Rule Audit Manager</title>
+<style>body{font-family:sans-serif;max-width:800px;margin:0 auto;padding:20px;}</style>
+</head><body>
+<header>
+<h2>HH Firewall Rule Audit Manager</h2>
+<p><p>Centralized audit and compliance tracking for Hummingbird Healthcare firewall rules, with real-time risk assessment and remediation workflow.</p></p>
+</header>
+<section>
+<h2>What this tool does</h2>
+<p><p>The Firewall Rule Audit Manager provides a unified view of all active firewall rules across your infrastructure, classified by risk level and compliance status. Each rule is evaluated against current security policies and organizational risk tolerance. The system tracks the complete lifecycle of rule audits—from initial discovery and risk assessment through stakeholder review, remediation, and final sign-off.</p><p>Use this tool to identify overly permissive rules, detect policy violations, document exceptions, and maintain an auditable trail of all firewall configuration changes. Real-time dashboards show your current compliance posture and highlight rules requiring immediate attention based on risk severity.</p></p>
+</section>
+<section>
+<h2>Key features</h2>
+<p><p><strong>Risk classification:</strong> Rules are automatically flagged as High, Medium, or Low risk based on scope (e.g., 0.0.0.0/0), protocol, port, and direction. High-risk rules (such as unrestricted inbound access to sensitive ports) are escalated immediately.</p><p><strong>Compliance tracking:</strong> Each rule is validated against documented policy. Non-compliant rules are marked for review and require explicit exception approval or remediation.</p><p><strong>Audit workflow:</strong> Pending rules move through four states: Open (awaiting assignment), In Review (assigned for evaluation), Resolved (remediated or approved), and Pending Approval (awaiting sign-off). Track review dates and assign ownership to specific teams.</p><p><strong>Exception management:</strong> Legitimate deviations from policy are documented with justification, business owner, and expiration date. Exceptions automatically surface for renewal before they lapse.</p></p>
+</section>
+<section>
+<h2>How to use this dashboard</h2>
+<p><p>The Overview tab displays summary statistics: total rules under audit, count by risk level, and count by status. Stat cards at the top of each section show your current snapshot.</p><p>Use the Rules tab to browse the full rule inventory. Filter by risk level, compliance status, firewall device, or protocol. Click any row to open the detail view, where you can read the full rule definition, see its risk assessment, view audit history, and initiate or update a review.</p><p>The Exceptions tab lists approved deviations from policy. You can add new exceptions (requires business justification and owner sign-off), view expiration dates, and renew exceptions before they expire. The system flags exceptions approaching their renewal date.</p><p>Use the Reports tab to download compliance summaries, risk trend reports, and rule change logs for audit documentation or board reporting.</p></p>
+</section>
+<section>
+<h2>Risk assessment methodology</h2>
+<p><p><strong>High risk</strong> rules allow unrestricted inbound access (0.0.0.0/0 source) to sensitive ports (SSH 22, RDP 3389, databases 3306/5432/1433), protocols with known weaknesses, or access from the internet to internal services. These require immediate review and remediation.</p><p><strong>Medium risk</strong> rules allow broad access within the organization (10.0.0.0/8 or larger subnets) to moderately sensitive services, permit multiple protocols, or have unclear business justification. These must be reviewed within 30 days.</p><p><strong>Low risk</strong> rules restrict access to specific, documented source ranges and destinations, use secure protocols, or align with known business services. These are compliant and require review only during annual audits or if modified.</p><p>Risk is recalculated when rules are updated. The system preserves historical risk assessments for trend analysis and audit trail purposes.</p></p>
+</section>
+<section>
+<h2>Next steps and support</h2>
+<p><p>Start by reviewing the Overview dashboard to understand your current compliance posture. High-risk rules should be addressed first. For each rule, determine whether it should be remediated (modified or deleted), approved as a documented exception, or escalated for policy clarification.</p><p>Rules in the Open state need assignment; use the detail view to assign a review owner. Rules in In Review should be updated with findings and moved to Resolved or Approved status. Pending Approval items are waiting for stakeholder sign-off—use the approval modal to track and document sign-off dates.</p><p>For questions about risk severity, exception criteria, or the audit workflow, contact the Cybersecurity team via <strong>#firewall-audit</strong> on Teams or email <a href="mailto:security@hummingbirdhc.com">security@hummingbirdhc.com</a>. Last updated January 2025.</p></p>
+</section>
+<footer>
+<h2>Questions?</h2>
+<p><p>Reach out to the Cybersecurity team via <strong>#firewall-audit</strong> on Teams or email <a href="mailto:security@hummingbirdhc.com">security@hummingbirdhc.com</a>. Last updated January 2025.</p></p>
+</footer>
+</body></html>
