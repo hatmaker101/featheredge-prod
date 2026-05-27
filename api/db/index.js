@@ -1,5 +1,4 @@
 const { CosmosClient } = require('@azure/cosmos');
-const { DefaultAzureCredential } = require('@azure/identity');
 const { execFile } = require('child_process');
 
 let client = null;
@@ -25,23 +24,9 @@ function getContainers() {
 }
 
 /* ============================================================
-   AZURE NSG SYNC — uses SWA managed identity to read NSG rules
-   across one or more subscriptions listed in
-   AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs).
+   HTTP HELPERS — curl via execFile (works in SWA managed functions
+   where Node's https/fetch crash the runtime)
    ============================================================ */
-
-let cachedToken = null;
-let cachedTokenExpiry = 0;
-
-async function getArmToken() {
-  const now = Date.now();
-  if (cachedToken && now < cachedTokenExpiry - 60_000) return cachedToken;
-  const cred = new DefaultAzureCredential();
-  const t = await cred.getToken('https://management.azure.com/.default');
-  cachedToken = t.token;
-  cachedTokenExpiry = t.expiresOnTimestamp;
-  return cachedToken;
-}
 
 function curlGet(url, headers, maxTimeSec = 30) {
   return new Promise((resolve, reject) => {
@@ -57,6 +42,74 @@ function curlGet(url, headers, maxTimeSec = 30) {
     });
   });
 }
+
+function curlPostForm(url, formBody, maxTimeSec = 30) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-s', '-w', '\n%{http_code}',
+      '--max-time', String(maxTimeSec),
+      '-X', 'POST',
+      '-H', 'Content-Type: application/x-www-form-urlencoded',
+      '--data', formBody,
+      url
+    ];
+    execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && !stdout) { reject(new Error('curl: ' + (stderr || err.message))); return; }
+      const lines = (stdout || '').trim().split('\n');
+      const statusCode = parseInt(lines.pop(), 10);
+      resolve({ status: statusCode || 500, body: lines.join('\n') });
+    });
+  });
+}
+
+/* ============================================================
+   AZURE AD TOKEN — service principal client credentials flow.
+   Uses AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET
+   from SWA Application Settings. Token is cached across warm
+   invocations to avoid re-issuing on every request.
+   ============================================================ */
+
+let cachedToken = null;
+let cachedTokenExpiry = 0;
+
+async function getArmToken() {
+  const now = Date.now();
+  if (cachedToken && now < cachedTokenExpiry - 60_000) return cachedToken;
+
+  const tenantId = process.env.AZURE_TENANT_ID;
+  const clientId = process.env.AZURE_CLIENT_ID;
+  const clientSecret = process.env.AZURE_CLIENT_SECRET;
+  if (!tenantId || !clientId || !clientSecret) {
+    throw new Error('Service principal not configured (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET)');
+  }
+
+  const url = `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+  const form =
+    'grant_type=client_credentials' +
+    '&client_id=' + encodeURIComponent(clientId) +
+    '&client_secret=' + encodeURIComponent(clientSecret) +
+    '&scope=' + encodeURIComponent('https://management.azure.com/.default');
+
+  const res = await curlPostForm(url, form);
+  if (res.status !== 200) {
+    // Don't leak the secret in error messages; trim the body just in case
+    throw new Error('Token request failed: HTTP ' + res.status + ' ' + res.body.slice(0, 300));
+  }
+  let parsed;
+  try { parsed = JSON.parse(res.body); }
+  catch (e) { throw new Error('Token response was not JSON'); }
+  if (!parsed.access_token) throw new Error('No access_token in response');
+
+  cachedToken = parsed.access_token;
+  // expires_in is in seconds
+  cachedTokenExpiry = now + (parsed.expires_in || 3600) * 1000;
+  return cachedToken;
+}
+
+/* ============================================================
+   AZURE NSG SYNC — list rules across each subscription in
+   AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs)
+   ============================================================ */
 
 async function listNsgRulesForSubscription(subId, token) {
   const apiVersion = '2023-09-01';
