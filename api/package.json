@@ -1,7 +1,8 @@
 {
-  "name": "app-api",
+  "name": "api",
   "version": "1.0.0",
   "dependencies": {
-    "@azure/cosmos": "^4.2.0"
+    "@azure/cosmos": "^4.x.x",
+    "@azure/identity": "^4.4.1"
   }
 }
