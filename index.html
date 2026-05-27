@@ -1,32 +1,2233 @@
-<!DOCTYPE html><html><head><meta charset='utf-8'><title>HH Firewall Rule Audit Manager</title>
-<style>body{font-family:sans-serif;max-width:800px;margin:0 auto;padding:20px;}</style>
-</head><body>
-<header>
-<h2>HH Firewall Rule Audit Manager</h2>
-<p><p>Centralized audit and compliance tracking for Hummingbird Healthcare firewall rules, with real-time risk assessment and remediation workflow.</p></p>
-</header>
-<section>
-<h2>What this tool does</h2>
-<p><p>The Firewall Rule Audit Manager provides a unified view of all active firewall rules across your infrastructure, classified by risk level and compliance status. Each rule is evaluated against current security policies and organizational risk tolerance. The system tracks the complete lifecycle of rule audits—from initial discovery and risk assessment through stakeholder review, remediation, and final sign-off.</p><p>Use this tool to identify overly permissive rules, detect policy violations, document exceptions, and maintain an auditable trail of all firewall configuration changes. Real-time dashboards show your current compliance posture and highlight rules requiring immediate attention based on risk severity.</p></p>
-</section>
-<section>
-<h2>Key features</h2>
-<p><p><strong>Risk classification:</strong> Rules are automatically flagged as High, Medium, or Low risk based on scope (e.g., 0.0.0.0/0), protocol, port, and direction. High-risk rules (such as unrestricted inbound access to sensitive ports) are escalated immediately.</p><p><strong>Compliance tracking:</strong> Each rule is validated against documented policy. Non-compliant rules are marked for review and require explicit exception approval or remediation.</p><p><strong>Audit workflow:</strong> Pending rules move through four states: Open (awaiting assignment), In Review (assigned for evaluation), Resolved (remediated or approved), and Pending Approval (awaiting sign-off). Track review dates and assign ownership to specific teams.</p><p><strong>Exception management:</strong> Legitimate deviations from policy are documented with justification, business owner, and expiration date. Exceptions automatically surface for renewal before they lapse.</p></p>
-</section>
-<section>
-<h2>How to use this dashboard</h2>
-<p><p>The Overview tab displays summary statistics: total rules under audit, count by risk level, and count by status. Stat cards at the top of each section show your current snapshot.</p><p>Use the Rules tab to browse the full rule inventory. Filter by risk level, compliance status, firewall device, or protocol. Click any row to open the detail view, where you can read the full rule definition, see its risk assessment, view audit history, and initiate or update a review.</p><p>The Exceptions tab lists approved deviations from policy. You can add new exceptions (requires business justification and owner sign-off), view expiration dates, and renew exceptions before they expire. The system flags exceptions approaching their renewal date.</p><p>Use the Reports tab to download compliance summaries, risk trend reports, and rule change logs for audit documentation or board reporting.</p></p>
-</section>
-<section>
-<h2>Risk assessment methodology</h2>
-<p><p><strong>High risk</strong> rules allow unrestricted inbound access (0.0.0.0/0 source) to sensitive ports (SSH 22, RDP 3389, databases 3306/5432/1433), protocols with known weaknesses, or access from the internet to internal services. These require immediate review and remediation.</p><p><strong>Medium risk</strong> rules allow broad access within the organization (10.0.0.0/8 or larger subnets) to moderately sensitive services, permit multiple protocols, or have unclear business justification. These must be reviewed within 30 days.</p><p><strong>Low risk</strong> rules restrict access to specific, documented source ranges and destinations, use secure protocols, or align with known business services. These are compliant and require review only during annual audits or if modified.</p><p>Risk is recalculated when rules are updated. The system preserves historical risk assessments for trend analysis and audit trail purposes.</p></p>
-</section>
-<section>
-<h2>Next steps and support</h2>
-<p><p>Start by reviewing the Overview dashboard to understand your current compliance posture. High-risk rules should be addressed first. For each rule, determine whether it should be remediated (modified or deleted), approved as a documented exception, or escalated for policy clarification.</p><p>Rules in the Open state need assignment; use the detail view to assign a review owner. Rules in In Review should be updated with findings and moved to Resolved or Approved status. Pending Approval items are waiting for stakeholder sign-off—use the approval modal to track and document sign-off dates.</p><p>For questions about risk severity, exception criteria, or the audit workflow, contact the Cybersecurity team via <strong>#firewall-audit</strong> on Teams or email <a href="mailto:security@hummingbirdhc.com">security@hummingbirdhc.com</a>. Last updated January 2025.</p></p>
-</section>
-<footer>
-<h2>Questions?</h2>
-<p><p>Reach out to the Cybersecurity team via <strong>#firewall-audit</strong> on Teams or email <a href="mailto:security@hummingbirdhc.com">security@hummingbirdhc.com</a>. Last updated January 2025.</p></p>
-</footer>
-</body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Featheredge — Hummingbird Healthcare</title>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Besley:wght@400;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    /* ============================================================
+       HH DESIGN SYSTEM — DO NOT MODIFY
+       ============================================================ */
+    :root {
+      --hh-frost: #66c7f1;
+      --hh-mint: #43b873;
+      --hh-violet: #5f60ab;
+      --hh-coral: #f47e51;
+      --hh-gradient: linear-gradient(to right, #66c7f1 0%, #66c7f1 70%, #43b873 100%);
+      --hh-font-heading: 'Besley', Georgia, serif;
+      --hh-font-body: 'Poppins', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --hh-dark: #1a1a2e;
+      --hh-text: #333340;
+      --hh-text-light: #6b7280;
+      --hh-bg: #f8f9fb;
+      --hh-white: #ffffff;
+      --hh-border: #e5e7eb;
+      --hh-border-light: #f0f1f3;
+      --hh-success: #43b873;
+      --hh-warning: #f59e0b;
+      --hh-danger: #ef4444;
+      --hh-radius: 8px;
+      --hh-radius-lg: 12px;
+      --hh-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
+      --hh-shadow-md: 0 4px 12px rgba(0,0,0,0.1);
+      --hh-transition: 0.2s ease;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--hh-font-body); background: var(--hh-bg); color: var(--hh-text); line-height: 1.5; min-height: 100vh; }
+
+    .hh-header { background: var(--hh-gradient); padding: 0 24px; height: 57px; display: flex; align-items: center; justify-content: space-between; box-shadow: 0 2px 8px rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 100; }
+    .hh-header-logo { height: 36px; object-fit: contain; }
+    .hh-header-title { font-family: var(--hh-font-heading); font-size: 18px; font-weight: 700; color: white; margin-left: 16px; }
+    .hh-header-left { display: flex; align-items: center; }
+    .hh-header-right { display: flex; align-items: center; gap: 12px; color: white; font-size: 13px; }
+
+    .hh-btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: var(--hh-radius); font-size: 13px; font-weight: 500; font-family: inherit; cursor: pointer; border: 1px solid var(--hh-border); background: var(--hh-white); color: var(--hh-text); transition: all var(--hh-transition); }
+    .hh-btn:hover { background: var(--hh-bg); }
+    .hh-btn-primary { background: var(--hh-frost); border-color: var(--hh-frost); color: white; }
+    .hh-btn-primary:hover { background: #4fb8e8; }
+    .hh-btn-success { background: var(--hh-mint); border-color: var(--hh-mint); color: white; }
+    .hh-btn-danger { background: var(--hh-danger); border-color: var(--hh-danger); color: white; }
+    .hh-btn-sm { padding: 4px 10px; font-size: 12px; }
+
+    .hh-card { background: var(--hh-white); border: 1px solid var(--hh-border); border-radius: var(--hh-radius-lg); padding: 20px; box-shadow: var(--hh-shadow); }
+    .hh-card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--hh-border-light); }
+    .hh-card-title { font-size: 15px; font-weight: 600; color: var(--hh-dark); }
+
+    .hh-badge { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }
+    .hh-badge-success { background: #ecfdf5; color: #065f46; }
+    .hh-badge-warning { background: #fffbeb; color: #92400e; }
+    .hh-badge-danger { background: #fef2f2; color: #991b1b; }
+    .hh-badge-info { background: #eff6ff; color: #1e40af; }
+    .hh-badge-neutral { background: #f3f4f6; color: #374151; }
+
+    .hh-input, .hh-select, .hh-textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--hh-border); border-radius: var(--hh-radius); font-size: 14px; font-family: inherit; color: var(--hh-text); background: var(--hh-white); transition: border-color var(--hh-transition); }
+    .hh-input:focus, .hh-select:focus, .hh-textarea:focus { outline: none; border-color: var(--hh-frost); box-shadow: 0 0 0 3px rgba(102, 199, 241, 0.15); }
+    .hh-textarea { resize: vertical; min-height: 80px; font-family: inherit; }
+    .hh-label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 4px; }
+    .hh-field { margin-bottom: 16px; }
+
+    .hh-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .hh-table th { text-align: left; padding: 10px 12px; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--hh-text-light); border-bottom: 2px solid var(--hh-border); background: var(--hh-bg); }
+    .hh-table td { padding: 10px 12px; border-bottom: 1px solid var(--hh-border-light); vertical-align: top; }
+    .hh-table tr:hover td { background: #f9fafb; }
+
+    .hh-modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 200; align-items: center; justify-content: center; }
+    .hh-modal-overlay.active { display: flex; }
+    .hh-modal { background: var(--hh-white); border-radius: var(--hh-radius-lg); padding: 24px; width: 90%; max-width: 640px; max-height: 85vh; overflow-y: auto; box-shadow: var(--hh-shadow-md); }
+    .hh-modal-title { font-size: 18px; font-weight: 600; margin-bottom: 20px; color: var(--hh-dark); }
+    .hh-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--hh-border-light); }
+
+    .hh-grid { display: grid; gap: 20px; }
+    .hh-grid-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+    .hh-grid-3 { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+    .hh-grid-4 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+
+    .hh-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 60px 20px; text-align: center; color: var(--hh-text-light); }
+    .hh-spinner { width: 36px; height: 36px; border: 3px solid var(--hh-border); border-top-color: var(--hh-frost); border-radius: 50%; animation: hh-spin 0.8s linear infinite; margin-bottom: 12px; }
+    @keyframes hh-spin { to { transform: rotate(360deg); } }
+
+    .hh-tabs { display: flex; gap: 0; border-bottom: 2px solid var(--hh-border); margin-bottom: 20px; flex-wrap: wrap; }
+    .hh-tab { padding: 10px 20px; font-size: 14px; font-weight: 500; color: var(--hh-text-light); cursor: pointer; border: none; background: none; font-family: inherit; border-bottom: 2px solid transparent; margin-bottom: -2px; transition: all var(--hh-transition); }
+    .hh-tab:hover { color: var(--hh-text); }
+    .hh-tab.active { color: var(--hh-frost); border-bottom-color: var(--hh-frost); }
+
+    .hh-layout-sidebar { display: grid; grid-template-columns: 220px 1fr; min-height: calc(100vh - 57px); }
+    .hh-sidebar { background: var(--hh-white); border-right: 1px solid var(--hh-border); padding: 20px 0; }
+    .hh-sidebar-section { padding: 0 16px; margin-bottom: 24px; }
+    .hh-sidebar-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--hh-text-light); padding: 0 12px; margin-bottom: 8px; }
+    .hh-sidebar-link { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--hh-radius); font-size: 14px; color: var(--hh-text); cursor: pointer; transition: all var(--hh-transition); border: none; background: none; width: 100%; text-align: left; font-family: inherit; }
+    .hh-sidebar-link:hover { background: var(--hh-bg); }
+    .hh-sidebar-link.active { background: rgba(102,199,241,0.1); color: var(--hh-frost); font-weight: 500; }
+    .hh-sidebar-content { padding: 24px; overflow-y: auto; max-width: 100%; }
+
+    .hh-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    .hh-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .hh-toast { position: fixed; bottom: 24px; right: 24px; background: var(--hh-dark); color: white; padding: 12px 20px; border-radius: var(--hh-radius); font-size: 14px; z-index: 300; opacity: 0; transform: translateY(10px); transition: all 0.3s ease; pointer-events: none; }
+    .hh-toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 768px) {
+      .hh-header { padding: 0 12px; }
+      .hh-header-title { font-size: 15px; }
+      .hh-header-logo { height: 28px; }
+      .hh-layout-sidebar { grid-template-columns: 1fr; }
+      .hh-sidebar { display: none; }
+      .hh-toolbar { flex-direction: column; align-items: stretch; }
+    }
+
+    /* ============================================================
+       APP STYLES
+       ============================================================ */
+    .stat-card { border-top: 3px solid var(--hh-frost); }
+    .stat-label { font-size: 12px; color: var(--hh-text-light); text-transform: uppercase; letter-spacing: 0.05em; }
+    .stat-value { font-size: 32px; font-weight: 700; color: var(--hh-dark); margin-top: 4px; }
+    .stat-sub { font-size: 12px; color: var(--hh-text-light); margin-top: 2px; }
+    .stat-frost { border-top-color: var(--hh-frost); }
+    .stat-mint  { border-top-color: var(--hh-mint); }
+    .stat-coral { border-top-color: var(--hh-coral); }
+    .stat-violet { border-top-color: var(--hh-violet); }
+    .stat-warning { border-top-color: var(--hh-warning); }
+    .stat-danger  { border-top-color: var(--hh-danger); }
+
+    .platform-pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .platform-s1 { background: #eef2ff; color: #3730a3; }
+    .platform-azure { background: #ecfeff; color: #155e75; }
+    .platform-zscaler { background: #fef3c7; color: #92400e; }
+
+    .risk-critical { background: #fee2e2; color: #991b1b; font-weight: 600; }
+    .risk-high { background: #fef3c7; color: #92400e; font-weight: 600; }
+    .risk-medium { background: #dbeafe; color: #1e40af; font-weight: 600; }
+    .risk-low { background: #f3f4f6; color: #374151; font-weight: 600; }
+
+    .truncate { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
+    .mono { font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 12px; color: var(--hh-text); }
+
+    .section-title { font-family: var(--hh-font-heading); font-size: 22px; font-weight: 700; color: var(--hh-dark); margin-bottom: 4px; }
+    .section-sub { font-size: 14px; color: var(--hh-text-light); margin-bottom: 20px; }
+
+    .review-timeline { border-left: 2px solid var(--hh-border); padding-left: 16px; margin-left: 8px; }
+    .review-entry { position: relative; padding-bottom: 16px; }
+    .review-entry::before { content: ''; position: absolute; left: -22px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--hh-frost); border: 2px solid white; }
+    .review-meta { font-size: 12px; color: var(--hh-text-light); margin-bottom: 4px; }
+    .review-conclusion { font-size: 14px; color: var(--hh-text); }
+
+    .setup-screen { max-width: 560px; margin: 60px auto; }
+
+    .grid-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+    .grid-form .hh-field { margin-bottom: 0; }
+    .grid-form .full { grid-column: 1 / -1; }
+  </style>
+</head>
+<body>
+
+  <header class="hh-header">
+    <div class="hh-header-left">
+      <img src="data:image/jpeg;base64,/9j/4AAQSkZJRgABAgEAZABkAAD//gASTEVBRFRPT0xTIHYyMi4wAP/bAIQABQUFCAUIDAcHDAwJCQkMDQwMDAwNDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQEFCAgKBwoMBwcMDQwKDA0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0N/8QBogAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoLAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+hEAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/8AAEQgBYANoAwERAAIRAQMRAf/aAAwDAQACEQMRAD8A+y6ACgAoAKAIRcRGU24ZfNVA5TI3BGLKGx12llYZ6ZBFOztzW0va/S4E1IAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKAPle98azW/iaTWICXiSQxBAcCS3X5Nv8AwMDzB1xIQ2OMV9VHDJ4dUZaO179pPX8NvQ5nKzuj6dsb2HUreO7tm3xTKHRh3B9fQjoQeQQQeRXzEouEnCSs07M6Frqi3UDCgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKAOb8X6kdI0i6ulO11iZUPo8mI0I+jMD+FdOHh7SrCHS+votX+RMnZNnxyBX2ZxXPZ/hV4q+xy/wBjXTYinObcnosp6x+wk6qP+enHV68XHUOZe2gtV8Xmu/y/L0Nacre6z6Dr506goAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoAKACgAoA53WdeTRbi3SYfubjzAzd0K+Xtb/d+Y7h16EdMHhr4hYedNT+GfNd9rctn6au/wDSfq4XBvF06sqfx0+RpdJJ89166K33dbroFYOAykEEZBHIIPQg9wa7U76o8tpxbTVmt12PJ/i/e+TpkNqODPOCfdY1Ykf99Mh/CvYy+N6jl/LH8W/+HOeo7JI+cwtfSnISxkxsGQlWUggjggjkEH1FK3Rk3Pq7wP4mHiWwDyEfaoMJOOmTj5ZAPSQAnsAwYDgV8jiaHsJ2XwvWP+Xy/Kx3wlzLzW52dcRqFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFABQAUAFAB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" alt="Hummingbird Healthcare" class="hh-header-logo">
+      <span class="hh-header-title">Featheredge</span>
+    </div>
+    <div class="hh-header-right">
+      <span id="userDisplay"></span>
+    </div>
+  </header>
+
+  <!-- Loading state -->
+  <div id="loadingState" class="hh-state" style="padding-top: 120px;">
+    <div class="hh-spinner"></div>
+    <span>Loading firewall data...</span>
+  </div>
+
+  <!-- Main layout -->
+  <div id="mainLayout" class="hh-layout-sidebar" style="display: none;">
+    <nav class="hh-sidebar">
+      <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">Navigation</div>
+        <button class="hh-sidebar-link active" data-page="dashboard" onclick="showPage('dashboard')">📊 Dashboard</button>
+        <button class="hh-sidebar-link" data-page="rules" onclick="showPage('rules')">🛡️ Firewall Rules</button>
+        <button class="hh-sidebar-link" data-page="findings" onclick="showPage('findings')">🔍 Findings</button>
+        <button class="hh-sidebar-link" data-page="changes" onclick="showPage('changes')">📝 Change Requests</button>
+        <button class="hh-sidebar-link" data-page="reviews" onclick="showPage('reviews')">📚 Review History</button>
+        <button class="hh-sidebar-link" data-page="imports" onclick="showPage('imports')">📥 Imports & Sync</button>
+      </div>
+      <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">Tools</div>
+        <button class="hh-sidebar-link" onclick="exportData()">📤 Export All Data</button>
+        <label class="hh-sidebar-link" style="cursor:pointer;">📁 Restore from Backup
+          <input type="file" accept=".json" onchange="importData(event)" style="display:none;">
+        </label>
+        <button class="hh-sidebar-link" onclick="showPage('settings')">⚙️ Settings</button>
+      </div>
+    </nav>
+    <main class="hh-sidebar-content" id="pageContent">
+      <!-- Pages render here -->
+    </main>
+  </div>
+
+  <!-- ========== RULE MODAL ========== -->
+  <div class="hh-modal-overlay" id="ruleModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title" id="ruleModalTitle">Add Firewall Rule</div>
+      <input type="hidden" id="ruleEditId">
+      <div class="grid-form">
+        <div class="hh-field">
+          <label class="hh-label">Platform *</label>
+          <select class="hh-select" id="rulePlatform" onchange="onPlatformChange()">
+            <option value="SentinelOne">SentinelOne (Host)</option>
+            <option value="Azure NSG">Azure NSG</option>
+            <option value="Zscaler">Zscaler</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Rule ID *</label>
+          <input type="text" class="hh-input" id="ruleRuleId" placeholder="e.g., S1-004, NSG-018">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Rule Name / NSG Name *</label>
+          <input type="text" class="hh-input" id="ruleName" placeholder="Descriptive name">
+        </div>
+        <div class="hh-field" id="ruleNotesField">
+          <label class="hh-label">Notes / NSG Rule Notes</label>
+          <input type="text" class="hh-input" id="ruleNotes" placeholder="Optional">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Direction</label>
+          <select class="hh-select" id="ruleDirection">
+            <option value="Any">Any</option>
+            <option value="Inbound">Inbound</option>
+            <option value="Outbound">Outbound</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Protocol</label>
+          <select class="hh-select" id="ruleProtocol">
+            <option value="Any">Any</option>
+            <option value="TCP">TCP</option>
+            <option value="UDP">UDP</option>
+            <option value="ICMP">ICMP</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Source</label>
+          <input type="text" class="hh-input" id="ruleSource" placeholder="IP, hostname, Any">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Destination</label>
+          <input type="text" class="hh-input" id="ruleDestination" placeholder="IP, hostname, Any">
+        </div>
+        <div class="hh-field azure-only">
+          <label class="hh-label">Source Port</label>
+          <input type="text" class="hh-input" id="ruleSourcePort" placeholder="Any, 80, 443">
+        </div>
+        <div class="hh-field azure-only">
+          <label class="hh-label">Destination Port</label>
+          <input type="text" class="hh-input" id="ruleDestPort" placeholder="Any, 80, 443">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Action</label>
+          <select class="hh-select" id="ruleAction">
+            <option value="Allow">Allow</option>
+            <option value="Deny">Deny</option>
+          </select>
+        </div>
+        <div class="hh-field azure-only">
+          <label class="hh-label">Priority</label>
+          <input type="number" class="hh-input" id="rulePriority" placeholder="100-4096">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Rule Owner</label>
+          <input type="text" class="hh-input" id="ruleOwner" placeholder="Owner name">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Compliance Status</label>
+          <select class="hh-select" id="ruleCompliance">
+            <option value="Needs Review">Needs Review</option>
+            <option value="Compliant">Compliant</option>
+            <option value="Non-Compliant">Non-Compliant</option>
+            <option value="Exception Approved">Exception Approved</option>
+            <option value="Stale">Stale (missing from sync)</option>
+          </select>
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Business Justification</label>
+          <textarea class="hh-textarea" id="ruleJustification" placeholder="Why does this rule exist?"></textarea>
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Additional Notes</label>
+          <textarea class="hh-textarea" id="ruleExtraNotes" placeholder="Any other context"></textarea>
+        </div>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('ruleModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveRule()">Save Rule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== REVIEW MODAL ========== -->
+  <div class="hh-modal-overlay" id="reviewModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title">Review Firewall Rule</div>
+      <input type="hidden" id="reviewRuleId">
+      <div id="reviewRuleContext" style="background:var(--hh-bg); padding:12px; border-radius:var(--hh-radius); margin-bottom:16px; font-size:13px;"></div>
+      <div class="hh-field">
+        <label class="hh-label">Review Outcome *</label>
+        <select class="hh-select" id="reviewOutcome">
+          <option value="Keep As-Is">Keep As-Is (compliant)</option>
+          <option value="Modify">Modify (create CR)</option>
+          <option value="Delete">Delete (create CR)</option>
+          <option value="Exception">Approve Exception</option>
+          <option value="Pending Investigation">Pending Investigation</option>
+        </select>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Conclusion / Justification *</label>
+        <textarea class="hh-textarea" id="reviewConclusion" placeholder="Document the reasoning, evidence gathered, who was consulted, etc."></textarea>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Risk Level</label>
+        <select class="hh-select" id="reviewRisk">
+          <option value="Low">Low</option>
+          <option value="Medium">Medium</option>
+          <option value="High">High</option>
+          <option value="Critical">Critical</option>
+        </select>
+      </div>
+      <div class="hh-field" id="reviewCreateFindingField">
+        <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+          <input type="checkbox" id="reviewCreateFinding"> Also create a Finding entry
+        </label>
+      </div>
+      <div class="hh-field" id="reviewCreateCRField">
+        <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+          <input type="checkbox" id="reviewCreateCR"> Submit FreshService change ticket
+        </label>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('reviewModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveReview()">Save Review</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== FINDING MODAL ========== -->
+  <div class="hh-modal-overlay" id="findingModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title" id="findingModalTitle">Add Finding</div>
+      <input type="hidden" id="findingEditId">
+      <div class="grid-form">
+        <div class="hh-field">
+          <label class="hh-label">Platform</label>
+          <select class="hh-select" id="findingPlatform">
+            <option value="SentinelOne">SentinelOne</option>
+            <option value="Azure NSG">Azure NSG</option>
+            <option value="Zscaler">Zscaler</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Related Rule ID</label>
+          <input type="text" class="hh-input" id="findingRuleId" placeholder="Optional">
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Description *</label>
+          <textarea class="hh-textarea" id="findingDescription"></textarea>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Risk Level *</label>
+          <select class="hh-select" id="findingRisk">
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="Low">Low</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Status</label>
+          <select class="hh-select" id="findingStatus">
+            <option value="Open">Open</option>
+            <option value="In Progress">In Progress</option>
+            <option value="Resolved">Resolved</option>
+            <option value="Risk Accepted">Risk Accepted</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Recommendation</label>
+          <input type="text" class="hh-input" id="findingRecommendation" placeholder="e.g., Delete, Restrict source">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Assigned To</label>
+          <input type="text" class="hh-input" id="findingAssigned">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Target Date</label>
+          <input type="date" class="hh-input" id="findingTarget">
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Resolution Notes</label>
+          <textarea class="hh-textarea" id="findingResolution"></textarea>
+        </div>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('findingModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveFinding()">Save Finding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== CHANGE REQUEST MODAL ========== -->
+  <div class="hh-modal-overlay" id="changeModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title" id="changeModalTitle">Create Change Request</div>
+      <input type="hidden" id="changeEditId">
+      <div class="grid-form">
+        <div class="hh-field">
+          <label class="hh-label">Affected Platform *</label>
+          <select class="hh-select" id="changePlatform">
+            <option value="SentinelOne">SentinelOne</option>
+            <option value="Azure NSG">Azure NSG</option>
+            <option value="Zscaler">Zscaler</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Rule ID(s) *</label>
+          <input type="text" class="hh-input" id="changeRuleIds" placeholder="e.g., NSG-017">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Change Type *</label>
+          <select class="hh-select" id="changeType">
+            <option value="Addition">Addition</option>
+            <option value="Modification">Modification</option>
+            <option value="Deletion">Deletion</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Risk Level</label>
+          <select class="hh-select" id="changeRisk">
+            <option value="Low">Low</option>
+            <option value="Medium">Medium</option>
+            <option value="High">High</option>
+            <option value="Critical">Critical</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Scheduled Date</label>
+          <input type="date" class="hh-input" id="changeScheduled">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">CAB Status</label>
+          <select class="hh-select" id="changeCabStatus">
+            <option value="Pending">Pending</option>
+            <option value="Approved">Approved</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Completed">Completed</option>
+          </select>
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Description / Scope of Change</label>
+          <textarea class="hh-textarea" id="changeDescription" placeholder="What is changing and why?"></textarea>
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Rollback Plan</label>
+          <textarea class="hh-textarea" id="changeRollback" placeholder="How will this be reverted if needed?"></textarea>
+        </div>
+        <div class="hh-field full">
+          <label class="hh-label">Notes</label>
+          <textarea class="hh-textarea" id="changeNotes"></textarea>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">FreshService Ticket #</label>
+          <input type="text" class="hh-input" id="changeTicket" placeholder="Auto-populated after submit">
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Completed Date</label>
+          <input type="date" class="hh-input" id="changeCompleted">
+        </div>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('changeModal')">Cancel</button>
+        <button class="hh-btn" id="changeSubmitFsBtn" onclick="submitToFreshService()" style="display:none;">📤 Submit to FreshService</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveChange()">Save Change Request</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== PASTE IMPORT MODAL ========== -->
+  <div class="hh-modal-overlay" id="pasteModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title">Paste Data — <span id="pasteModalPlatform">Platform</span></div>
+      <input type="hidden" id="pasteModalPlatformVal">
+      <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+        Paste JSON or CSV. The parser will auto-detect format and try common field name aliases.
+      </p>
+      <div class="hh-field">
+        <textarea class="hh-textarea" id="pasteModalText" style="min-height: 240px; font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 12px;" placeholder='Paste JSON array, JSON object with "value"/"rules"/"data" key, or CSV with header row...'></textarea>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('pasteModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="submitPasteImport()">Parse & Merge</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="hh-toast" id="hh-toast"></div>
+
+  <script>
+    /* ============================================================
+       HH PLATFORM UTILITIES — DO NOT MODIFY
+       ============================================================ */
+    const Storage = {
+      async load(blob) {
+        try {
+          const res = await fetch(`/api/db?blob=${blob}`);
+          if (res.ok) return await res.json();
+          return null;
+        } catch (e) { console.warn('Storage load failed:', e); return null; }
+      },
+      async save(blob, data) {
+        try {
+          await fetch(`/api/db?blob=${blob}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+          });
+        } catch (e) { console.warn('Storage save failed:', e); }
+      }
+    };
+
+    async function getCurrentUser() {
+      try {
+        const res = await fetch('/.auth/me');
+        const d = await res.json();
+        if (d.clientPrincipal) {
+          return {
+            email: d.clientPrincipal.userDetails,
+            name: d.clientPrincipal.userDetails.split('@')[0]
+                  .replace(/\./g, ' ').replace(/\b\w/g, l => l.toUpperCase())
+          };
+        }
+        return { email: 'local-user', name: 'Local User' };
+      } catch (e) { return { email: 'local-user', name: 'Local User' }; }
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('hh-toast');
+      if (!t) return;
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2800);
+    }
+
+    function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+    function openModal(id) { document.getElementById(id).classList.add('active'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+    function escapeHtml(s) { if (s == null) return ''; return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    function fmtDate(iso) { if (!iso) return '—'; try { return new Date(iso).toLocaleDateString(); } catch(e) { return iso; } }
+
+    /* ============================================================
+       APP LOGIC
+       ============================================================ */
+    const DOC_NAME = 'firewall-data.json';
+    let currentUser = null;
+    let currentPage = 'dashboard';
+
+    // Combined data store
+    let data = {
+      rules: [],
+      findings: [],
+      changes: [],
+      reviews: [],
+      syncHistory: [],
+      config: { freshserviceConfigured: false, nextCrNumber: 1 }
+    };
+
+    // ---------- Seed data from the Excel ----------
+    const SEED = {
+      rules: [
+        { id: genId(), platform: 'SentinelOne', ruleId: 'S1-001', name: 'Block DeepSeek', direction: 'Any', protocol: 'Any', source: 'Any', destination: 'deepseek.com, chat.deepseek.com, www.deepseek.com, api.deepseek.com, cdn.deepseek.com', action: 'Deny', owner: 'Wesley Hatmaker', compliance: 'Compliant', justification: 'Unsafe', notes: '', createdAt: '2025-07-21T00:00:00Z', lastModified: '2026-05-18T00:00:00Z' },
+        { id: genId(), platform: 'SentinelOne', ruleId: 'S1-002', name: 'Allow WFM Nice', direction: 'Any', protocol: 'Any', source: 'Any', destination: 'WFM4596512-NICEWFM.NICEINCONTACT.COM', action: 'Allow', owner: 'Wesley Hatmaker', compliance: 'Compliant', justification: 'Allow the Workforce Management Application Access to the network.', notes: '', createdAt: '2025-07-17T00:00:00Z', lastModified: '2025-07-17T00:00:00Z' },
+        { id: genId(), platform: 'SentinelOne', ruleId: 'S1-003', name: 'Allow Java Network access', direction: 'Any', protocol: 'Any', source: 'C:\\Program Files\\NICE_WFM\\jre\\bin\\javaw.exe', destination: 'Any', action: 'Allow', owner: 'Wesley Hatmaker', compliance: 'Compliant', justification: 'Allow the Workforce Management Application Access to the network.', notes: '', createdAt: '2025-07-17T00:00:00Z', lastModified: '2025-07-17T00:00:00Z' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-001', name: 'aadds-nsg', notes: 'AllowRd', direction: 'Inbound', protocol: 'TCP', source: 'VirtualNetwork', sourcePort: 'Any', destination: 'Any', destPort: '3389', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-002', name: 'aadds-nsg', notes: 'AllowPSRemoting', direction: 'Inbound', protocol: 'TCP', source: 'AzureActiveDirectoryDomainServices', sourcePort: 'Any', destination: 'Any', destPort: '5986', action: 'Allow', compliance: 'Compliant' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-003', name: 'aadds-nsg', notes: 'AllowCidrBlockCustom8080Inbound', direction: 'Inbound', protocol: 'Any', source: '10.1.0.8', sourcePort: 'Any', destination: 'Any', destPort: '8080', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-004', name: 'CData-nsg', notes: 'AllowMyIpAddressRDPInbound', direction: 'Inbound', protocol: 'TCP', source: '135.134.230.215, 69.21.202.170', sourcePort: 'Any', destination: 'Any', destPort: '3389', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-005', name: 'CData-VM-nsg', notes: 'Zscaler-DedicatedGateway', direction: 'Inbound', protocol: 'TCP', source: '159.254.84.27, 159.254.84.59', sourcePort: 'Any', destination: 'Any', destPort: '8443', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-006', name: 'CData-VM-nsg', notes: 'ChaseW-HomeIP-HTTPS', direction: 'Inbound', protocol: 'TCP', source: '75.166.232.155, 75.166.226.151, 97.122.102.53', sourcePort: 'Any', destination: 'Any', destPort: '8443', action: 'Allow', compliance: 'Compliant' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-007', name: 'CData-VM-nsg', notes: 'Rajan-HomeIP-HTTPS', direction: 'Inbound', protocol: 'TCP', source: '172.59.188.100 and others', sourcePort: 'Any', destination: 'Any', destPort: '8443', action: 'Allow', compliance: 'Compliant' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-008', name: 'CData-VM-nsg', notes: 'Zak-ssh', direction: 'Inbound', protocol: 'Any', source: '165.225.36.202, 4.151.48.133, 107.199.199.63, 20.225.211.35', sourcePort: 'Any', destination: 'Any', destPort: '22', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-009', name: 'CData-VM-nsg', notes: 'Zak-HTTP', direction: 'Inbound', protocol: 'TCP', source: '107.199.199.63', sourcePort: 'Any', destination: 'Any', destPort: '8443', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-010', name: 'hummingbird-sftp-nsg', notes: 'WebAdmin_Patnode', direction: 'Inbound', protocol: 'Any', source: '135.134.230.215, 69.21.202.170', sourcePort: 'Any', destination: 'Any', destPort: '8080', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-011', name: 'hummingbird-sftp-nsg', notes: 'SSH_Patnode', direction: 'Inbound', protocol: 'Any', source: '135.134.230.215, 69.21.202.170', sourcePort: 'Any', destination: 'Any', destPort: '2222', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-012', name: 'hummingbird-sftp-nsg', notes: 'LetsEncrypt', direction: 'Inbound', protocol: 'TCP', source: 'Any', sourcePort: 'Any', destination: 'Any', destPort: '80', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-013', name: 'hummingbird-sftp-nsg', notes: 'Michael_Whitelist_IP', direction: 'Inbound', protocol: 'Any', source: '24.152.164.81', sourcePort: 'Any', destination: 'Any', destPort: '8080', action: 'Allow', compliance: 'Needs Review' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-014', name: 'nsg-cae-vnet-dev', notes: 'allow-anthropic', direction: 'Outbound', protocol: 'TCP', source: 'Any', sourcePort: 'Any', destination: 'Internet', destPort: '443', action: 'Allow', compliance: 'Compliant' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-015', name: 'nsg-cae-vnet-dev', notes: 'allow-azure-dns', direction: 'Outbound', protocol: 'UDP', source: 'Any', sourcePort: 'Any', destination: '168.63.129.16', destPort: '53', action: 'Allow', compliance: 'Compliant' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-016', name: 'nsg-cae-vnet-dev', notes: 'allow-pe-subnet', direction: 'Outbound', protocol: 'TCP', source: 'Any', sourcePort: 'Any', destination: '10.50.2.0/24', destPort: '443', action: 'Allow', compliance: 'Compliant' },
+        { id: genId(), platform: 'Azure NSG', ruleId: 'NSG-017', name: 'nsg-cae-vnet-dev', notes: 'deny-all-outbound', direction: 'Outbound', protocol: 'Any', source: 'Any', sourcePort: 'Any', destination: 'Any', destPort: 'Any', action: 'Deny', compliance: 'Compliant' }
+      ],
+      findings: [
+        { id: genId(), findingId: 'F-006', platform: 'Azure NSG', ruleId: 'NSG-017', description: 'Auto-generated: Rule NSG-017 on Azure NSG marked as non-review. Justification: deny-all-outbound is by design.', risk: 'Low', recommendation: 'Document and close', status: 'Open' }
+      ],
+      changes: [],
+      reviews: []
+    };
+
+    // Add metadata to seeds
+    function stampMetadata(arr, type) {
+      const now = new Date().toISOString();
+      return arr.map(item => ({
+        ...item,
+        createdAt: item.createdAt || now,
+        createdBy: 'system-seed',
+        updatedAt: item.updatedAt || item.lastModified || now,
+        updatedBy: 'system-seed'
+      }));
+    }
+
+    async function saveData() { await Storage.save(DOC_NAME, data); }
+
+    async function init() {
+      currentUser = await getCurrentUser();
+      document.getElementById('userDisplay').textContent = currentUser.name;
+
+      const stored = await Storage.load(DOC_NAME);
+      if (stored && stored.rules) {
+        data = stored;
+        // Ensure all top-level arrays exist
+        data.rules = data.rules || [];
+        data.findings = data.findings || [];
+        data.changes = data.changes || [];
+        data.reviews = data.reviews || [];
+        data.syncHistory = data.syncHistory || [];
+        data.config = data.config || { freshserviceConfigured: false, nextCrNumber: 1 };
+      } else {
+        data.rules = stampMetadata(SEED.rules, 'rule');
+        data.findings = stampMetadata(SEED.findings, 'finding');
+        data.changes = [];
+        data.reviews = [];
+        await saveData();
+      }
+
+      document.getElementById('loadingState').style.display = 'none';
+      document.getElementById('mainLayout').style.display = 'grid';
+      showPage('dashboard');
+    }
+    init();
+
+    /* ============================================================
+       PAGE ROUTING
+       ============================================================ */
+    function showPage(page, params) {
+      currentPage = page;
+      document.querySelectorAll('.hh-sidebar-link').forEach(l => l.classList.remove('active'));
+      const link = document.querySelector(`.hh-sidebar-link[data-page="${page}"]`);
+      if (link) link.classList.add('active');
+
+      const c = document.getElementById('pageContent');
+      if (page === 'dashboard') renderDashboard(c);
+      else if (page === 'rules') renderRulesPage(c, params);
+      else if (page === 'findings') renderFindingsPage(c);
+      else if (page === 'changes') renderChangesPage(c);
+      else if (page === 'reviews') renderReviewsPage(c);
+      else if (page === 'settings') renderSettingsPage(c);
+      else if (page === 'imports') renderImportsPage(c);
+      else if (page === 'rule-detail') renderRuleDetail(c, params);
+    }
+
+    /* ============================================================
+       DASHBOARD
+       ============================================================ */
+    function renderDashboard(c) {
+      const total = data.rules.length;
+      const needsReview = data.rules.filter(r => r.compliance === 'Needs Review').length;
+      const compliant = data.rules.filter(r => r.compliance === 'Compliant').length;
+      const nonCompliant = data.rules.filter(r => r.compliance === 'Non-Compliant').length;
+      const openFindings = data.findings.filter(f => f.status === 'Open' || f.status === 'In Progress').length;
+      const critFindings = data.findings.filter(f => (f.risk === 'Critical' || f.risk === 'High') && f.status !== 'Resolved' && f.status !== 'Risk Accepted').length;
+      const pendingCRs = data.changes.filter(ch => ch.cabStatus === 'Pending' || ch.cabStatus === 'Approved').length;
+
+      // Platform breakdown
+      const byPlatform = data.rules.reduce((acc, r) => { acc[r.platform] = (acc[r.platform] || 0) + 1; return acc; }, {});
+
+      // Rules needing review (table)
+      const reviewQueue = data.rules.filter(r => r.compliance === 'Needs Review').slice(0, 20);
+
+      c.innerHTML = `
+        <div class="section-title">Dashboard</div>
+        <div class="section-sub">Overview of firewall rule posture across SentinelOne, Azure NSG, and Zscaler.</div>
+
+        <div class="hh-grid hh-grid-4" style="margin-bottom: 24px;">
+          <div class="hh-card stat-frost">
+            <div class="stat-label">Total Rules</div>
+            <div class="stat-value">${total}</div>
+            <div class="stat-sub">${(byPlatform['SentinelOne']||0)} S1 · ${(byPlatform['Azure NSG']||0)} NSG · ${(byPlatform['Zscaler']||0)} Zscaler</div>
+          </div>
+          <div class="hh-card stat-warning">
+            <div class="stat-label">Needs Review</div>
+            <div class="stat-value">${needsReview}</div>
+            <div class="stat-sub">${total > 0 ? Math.round(needsReview/total*100) : 0}% of all rules</div>
+          </div>
+          <div class="hh-card stat-mint">
+            <div class="stat-label">Compliant</div>
+            <div class="stat-value">${compliant}</div>
+            <div class="stat-sub">Reviewed and approved</div>
+          </div>
+          <div class="hh-card stat-danger">
+            <div class="stat-label">Open Findings</div>
+            <div class="stat-value">${openFindings}</div>
+            <div class="stat-sub">${critFindings} critical/high</div>
+          </div>
+        </div>
+
+        <div class="hh-grid hh-grid-2" style="margin-bottom: 24px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">📝 Change Requests</span></div>
+            <div style="display:flex; gap:24px;">
+              <div><div class="stat-label">Pending</div><div style="font-size:24px;font-weight:700;color:var(--hh-warning);">${data.changes.filter(c=>c.cabStatus==='Pending').length}</div></div>
+              <div><div class="stat-label">Approved</div><div style="font-size:24px;font-weight:700;color:var(--hh-frost);">${data.changes.filter(c=>c.cabStatus==='Approved').length}</div></div>
+              <div><div class="stat-label">Completed</div><div style="font-size:24px;font-weight:700;color:var(--hh-mint);">${data.changes.filter(c=>c.cabStatus==='Completed').length}</div></div>
+            </div>
+            <div style="margin-top: 16px;">
+              <button class="hh-btn" onclick="showPage('changes')">View all change requests →</button>
+            </div>
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">📚 Review Activity</span></div>
+            <div style="display:flex; gap:24px;">
+              <div><div class="stat-label">Total Reviews</div><div style="font-size:24px;font-weight:700;color:var(--hh-violet);">${data.reviews.length}</div></div>
+              <div><div class="stat-label">This Month</div><div style="font-size:24px;font-weight:700;color:var(--hh-frost);">${data.reviews.filter(r => { const d = new Date(r.createdAt); const n = new Date(); return d.getMonth() === n.getMonth() && d.getFullYear() === n.getFullYear(); }).length}</div></div>
+            </div>
+            <div style="margin-top: 16px;">
+              <button class="hh-btn" onclick="showPage('reviews')">View review history →</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-header">
+            <span class="hh-card-title">🛡️ Rules Awaiting Review (${needsReview})</span>
+            <button class="hh-btn hh-btn-sm" onclick="showPage('rules')">View all rules</button>
+          </div>
+          ${reviewQueue.length === 0 ? `
+            <div class="hh-state" style="padding: 40px 20px;">
+              <div style="font-size: 40px; margin-bottom: 8px;">✅</div>
+              <p>All rules have been reviewed. Great work.</p>
+            </div>
+          ` : `
+            <div style="overflow-x:auto;">
+              <table class="hh-table">
+                <thead>
+                  <tr>
+                    <th>Platform</th>
+                    <th>Rule ID</th>
+                    <th>Name / Notes</th>
+                    <th>Direction</th>
+                    <th>Source → Destination</th>
+                    <th>Action</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${reviewQueue.map(r => `
+                    <tr>
+                      <td><span class="platform-pill ${platformClass(r.platform)}">${platformShort(r.platform)}</span></td>
+                      <td class="mono">${escapeHtml(r.ruleId)}</td>
+                      <td><strong>${escapeHtml(r.name || '')}</strong>${r.notes ? `<div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.notes)}</div>` : ''}</td>
+                      <td>${escapeHtml(r.direction || 'Any')}</td>
+                      <td><span class="truncate mono" title="${escapeHtml((r.source||'') + ' → ' + (r.destination||''))}">${escapeHtml(r.source || 'Any')} → ${escapeHtml(r.destination || 'Any')}</span>${r.destPort && r.destPort !== 'Any' ? `<div class="mono" style="font-size:11px;color:var(--hh-text-light);">port: ${escapeHtml(r.destPort)}</div>` : ''}</td>
+                      <td><span class="hh-badge ${r.action === 'Allow' ? 'hh-badge-info' : 'hh-badge-danger'}">${escapeHtml(r.action)}</span></td>
+                      <td>
+                        <button class="hh-btn hh-btn-sm hh-btn-primary" onclick="openReviewModal('${r.id}')">Review</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function platformClass(p) {
+      if (p === 'SentinelOne') return 'platform-s1';
+      if (p === 'Azure NSG') return 'platform-azure';
+      if (p === 'Zscaler') return 'platform-zscaler';
+      return 'hh-badge-neutral';
+    }
+    function platformShort(p) {
+      if (p === 'SentinelOne') return 'S1';
+      if (p === 'Azure NSG') return 'Azure';
+      if (p === 'Zscaler') return 'Zscaler';
+      return p;
+    }
+
+    /* ============================================================
+       RULES PAGE
+       ============================================================ */
+    let rulesFilter = { platform: 'all', compliance: 'all', search: '' };
+
+    function renderRulesPage(c, params) {
+      if (params && params.filter) {
+        if (params.filter.platform) rulesFilter.platform = params.filter.platform;
+        if (params.filter.compliance) rulesFilter.compliance = params.filter.compliance;
+      }
+
+      const filtered = data.rules.filter(r => {
+        if (rulesFilter.platform !== 'all' && r.platform !== rulesFilter.platform) return false;
+        if (rulesFilter.compliance !== 'all' && r.compliance !== rulesFilter.compliance) return false;
+        if (rulesFilter.search) {
+          const q = rulesFilter.search.toLowerCase();
+          const blob = JSON.stringify(r).toLowerCase();
+          if (!blob.includes(q)) return false;
+        }
+        return true;
+      });
+
+      c.innerHTML = `
+        <div class="section-title">Firewall Rules</div>
+        <div class="section-sub">All rules across SentinelOne, Azure NSG, and Zscaler. Use filters to narrow the list.</div>
+
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <input type="text" class="hh-input" id="rulesSearch" placeholder="Search rules..." style="width: 240px;" value="${escapeHtml(rulesFilter.search)}" oninput="rulesFilter.search = this.value; showPage('rules');">
+            <select class="hh-select" id="rulesPlatform" style="width: 160px;" onchange="rulesFilter.platform = this.value; showPage('rules');">
+              <option value="all" ${rulesFilter.platform==='all'?'selected':''}>All Platforms</option>
+              <option value="SentinelOne" ${rulesFilter.platform==='SentinelOne'?'selected':''}>SentinelOne</option>
+              <option value="Azure NSG" ${rulesFilter.platform==='Azure NSG'?'selected':''}>Azure NSG</option>
+              <option value="Zscaler" ${rulesFilter.platform==='Zscaler'?'selected':''}>Zscaler</option>
+            </select>
+            <select class="hh-select" id="rulesCompliance" style="width: 180px;" onchange="rulesFilter.compliance = this.value; showPage('rules');">
+              <option value="all" ${rulesFilter.compliance==='all'?'selected':''}>All Compliance States</option>
+              <option value="Needs Review" ${rulesFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
+              <option value="Compliant" ${rulesFilter.compliance==='Compliant'?'selected':''}>Compliant</option>
+              <option value="Non-Compliant" ${rulesFilter.compliance==='Non-Compliant'?'selected':''}>Non-Compliant</option>
+              <option value="Exception Approved" ${rulesFilter.compliance==='Exception Approved'?'selected':''}>Exception Approved</option>
+              <option value="Stale" ${rulesFilter.compliance==='Stale'?'selected':''}>Stale</option>
+            </select>
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" onclick="openRuleModal()">+ Add Rule</button>
+          </div>
+        </div>
+
+        <div class="hh-card" style="padding: 0;">
+          ${filtered.length === 0 ? `
+            <div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">🔍</div><p>No rules match your filters.</p></div>
+          ` : `
+            <div style="overflow-x:auto;">
+              <table class="hh-table">
+                <thead>
+                  <tr>
+                    <th>Platform</th>
+                    <th>Rule ID</th>
+                    <th>Name / Notes</th>
+                    <th>Direction</th>
+                    <th>Proto</th>
+                    <th>Source → Destination</th>
+                    <th>Action</th>
+                    <th>Compliance</th>
+                    <th>Owner</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered.map(r => `
+                    <tr>
+                      <td><span class="platform-pill ${platformClass(r.platform)}">${platformShort(r.platform)}</span></td>
+                      <td class="mono"><a href="#" onclick="event.preventDefault(); showPage('rule-detail', {id: '${r.id}'});">${escapeHtml(r.ruleId)}</a></td>
+                      <td><strong>${escapeHtml(r.name || '')}</strong>${r.notes ? `<div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.notes)}</div>` : ''}</td>
+                      <td>${escapeHtml(r.direction || 'Any')}</td>
+                      <td>${escapeHtml(r.protocol || 'Any')}</td>
+                      <td><span class="truncate mono" title="${escapeHtml((r.source||'') + ' → ' + (r.destination||''))}">${escapeHtml((r.source||'Any').slice(0,40))}${(r.source||'').length>40?'…':''} → ${escapeHtml((r.destination||'Any').slice(0,40))}${(r.destination||'').length>40?'…':''}</span>${r.destPort && r.destPort !== 'Any' ? `<div class="mono" style="font-size:11px;color:var(--hh-text-light);">port: ${escapeHtml(r.destPort)}</div>` : ''}</td>
+                      <td><span class="hh-badge ${r.action === 'Allow' ? 'hh-badge-info' : 'hh-badge-danger'}">${escapeHtml(r.action)}</span></td>
+                      <td>${complianceBadge(r.compliance)}</td>
+                      <td>${escapeHtml(r.owner || '—')}</td>
+                      <td style="white-space:nowrap;">
+                        <button class="hh-btn hh-btn-sm" onclick="openReviewModal('${r.id}')">Review</button>
+                        <button class="hh-btn hh-btn-sm" onclick="editRule('${r.id}')">Edit</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function complianceBadge(c) {
+      if (c === 'Compliant') return '<span class="hh-badge hh-badge-success">Compliant</span>';
+      if (c === 'Needs Review') return '<span class="hh-badge hh-badge-warning">Needs Review</span>';
+      if (c === 'Non-Compliant') return '<span class="hh-badge hh-badge-danger">Non-Compliant</span>';
+      if (c === 'Exception Approved') return '<span class="hh-badge hh-badge-info">Exception</span>';
+      if (c === 'Stale') return '<span class="hh-badge hh-badge-neutral" title="Not found in last sync">⚠ Stale</span>';
+      return `<span class="hh-badge hh-badge-neutral">${escapeHtml(c||'—')}</span>`;
+    }
+
+    /* ============================================================
+       RULE DETAIL
+       ============================================================ */
+    function renderRuleDetail(c, params) {
+      const r = data.rules.find(x => x.id === params.id);
+      if (!r) { c.innerHTML = '<div class="hh-state">Rule not found.</div>'; return; }
+
+      const reviews = data.reviews.filter(rv => rv.ruleInternalId === r.id).sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
+      const findings = data.findings.filter(f => f.ruleId === r.ruleId);
+      const changes = data.changes.filter(ch => (ch.ruleIds || '').includes(r.ruleId));
+
+      c.innerHTML = `
+        <button class="hh-btn" onclick="showPage('rules')" style="margin-bottom: 16px;">← Back to rules</button>
+
+        <div class="section-title">${escapeHtml(r.ruleId)} — ${escapeHtml(r.name || '')}</div>
+        <div class="section-sub">
+          <span class="platform-pill ${platformClass(r.platform)}">${platformShort(r.platform)}</span>
+          ${complianceBadge(r.compliance)}
+          <span style="margin-left:8px;">${escapeHtml(r.notes || '')}</span>
+        </div>
+
+        <div class="hh-grid hh-grid-2" style="margin-bottom: 24px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Rule Configuration</span></div>
+            <table style="width:100%; font-size:14px;">
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0; width: 130px;">Direction</td><td>${escapeHtml(r.direction || 'Any')}</td></tr>
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Protocol</td><td>${escapeHtml(r.protocol || 'Any')}</td></tr>
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Source</td><td class="mono" style="word-break:break-all;">${escapeHtml(r.source || 'Any')}</td></tr>
+              ${r.sourcePort ? `<tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Source Port</td><td class="mono">${escapeHtml(r.sourcePort)}</td></tr>` : ''}
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Destination</td><td class="mono" style="word-break:break-all;">${escapeHtml(r.destination || 'Any')}</td></tr>
+              ${r.destPort ? `<tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Dest Port</td><td class="mono">${escapeHtml(r.destPort)}</td></tr>` : ''}
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Action</td><td>${r.action === 'Allow' ? '<span class="hh-badge hh-badge-info">Allow</span>' : '<span class="hh-badge hh-badge-danger">Deny</span>'}</td></tr>
+              ${r.priority ? `<tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Priority</td><td>${escapeHtml(String(r.priority))}</td></tr>` : ''}
+            </table>
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Ownership & Justification</span></div>
+            <table style="width:100%; font-size:14px;">
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0; width: 130px;">Owner</td><td>${escapeHtml(r.owner || '—')}</td></tr>
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Created</td><td>${fmtDate(r.createdAt)}</td></tr>
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0;">Last Modified</td><td>${fmtDate(r.updatedAt || r.lastModified)}</td></tr>
+              <tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0; vertical-align:top;">Justification</td><td>${escapeHtml(r.justification || '—')}</td></tr>
+              ${r.extraNotes ? `<tr><td style="color:var(--hh-text-light); padding: 4px 8px 4px 0; vertical-align:top;">Notes</td><td>${escapeHtml(r.extraNotes)}</td></tr>` : ''}
+            </table>
+            <div style="margin-top: 16px; display:flex; gap:8px;">
+              <button class="hh-btn hh-btn-primary" onclick="openReviewModal('${r.id}')">Start Review</button>
+              <button class="hh-btn" onclick="editRule('${r.id}')">Edit Rule</button>
+              <button class="hh-btn hh-btn-danger" onclick="deleteRule('${r.id}')">Delete</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hh-card" style="margin-bottom: 24px;">
+          <div class="hh-card-header"><span class="hh-card-title">📚 Review History (${reviews.length})</span></div>
+          ${reviews.length === 0 ? '<div style="color:var(--hh-text-light);font-size:14px;">No reviews yet for this rule.</div>' : `
+            <div class="review-timeline">
+              ${reviews.map(rv => `
+                <div class="review-entry">
+                  <div class="review-meta">
+                    <strong>${escapeHtml(rv.outcome)}</strong> · ${escapeHtml(rv.createdBy || '—')} · ${fmtDate(rv.createdAt)}
+                    ${rv.risk ? ` · <span class="hh-badge risk-${(rv.risk||'').toLowerCase()}">${escapeHtml(rv.risk)}</span>` : ''}
+                  </div>
+                  <div class="review-conclusion">${escapeHtml(rv.conclusion)}</div>
+                  ${rv.linkedFindingId ? `<div style="font-size:12px;margin-top:4px;">→ Linked finding: <a href="#" onclick="event.preventDefault();showPage('findings');">${escapeHtml(rv.linkedFindingId)}</a></div>` : ''}
+                  ${rv.linkedChangeId ? `<div style="font-size:12px;margin-top:4px;">→ Linked change: <a href="#" onclick="event.preventDefault();showPage('changes');">${escapeHtml(rv.linkedChangeId)}</a></div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+
+        <div class="hh-grid hh-grid-2">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">🔍 Related Findings (${findings.length})</span></div>
+            ${findings.length === 0 ? '<div style="color:var(--hh-text-light);font-size:14px;">No findings linked to this rule.</div>' :
+              findings.map(f => `<div style="padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><strong>${escapeHtml(f.findingId || '')}</strong> <span class="hh-badge risk-${(f.risk||'').toLowerCase()}">${escapeHtml(f.risk)}</span><div style="font-size:13px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(f.description || '')}</div></div>`).join('')}
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">📝 Related Change Requests (${changes.length})</span></div>
+            ${changes.length === 0 ? '<div style="color:var(--hh-text-light);font-size:14px;">No change requests linked to this rule.</div>' :
+              changes.map(ch => `<div style="padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><strong>${escapeHtml(ch.crNumber || ch.id)}</strong> <span class="hh-badge ${ch.cabStatus === 'Approved' ? 'hh-badge-success' : ch.cabStatus === 'Pending' ? 'hh-badge-warning' : 'hh-badge-neutral'}">${escapeHtml(ch.cabStatus)}</span><div style="font-size:13px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(ch.changeType)} — ${escapeHtml(ch.description || '')}</div></div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ============================================================
+       FINDINGS PAGE
+       ============================================================ */
+    function renderFindingsPage(c) {
+      c.innerHTML = `
+        <div class="section-title">Audit Findings</div>
+        <div class="section-sub">Issues identified during firewall reviews and audits.</div>
+
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"></div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" onclick="openFindingModal()">+ Add Finding</button>
+          </div>
+        </div>
+
+        <div class="hh-card" style="padding: 0;">
+          ${data.findings.length === 0 ? `
+            <div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">📋</div><p>No findings yet.</p></div>
+          ` : `
+            <div style="overflow-x:auto;">
+              <table class="hh-table">
+                <thead><tr>
+                  <th>Finding ID</th><th>Platform</th><th>Rule ID</th><th>Description</th><th>Risk</th><th>Status</th><th>Assigned</th><th></th>
+                </tr></thead>
+                <tbody>
+                  ${data.findings.map(f => `
+                    <tr>
+                      <td class="mono">${escapeHtml(f.findingId || '')}</td>
+                      <td><span class="platform-pill ${platformClass(f.platform)}">${platformShort(f.platform || '—')}</span></td>
+                      <td class="mono">${escapeHtml(f.ruleId || '—')}</td>
+                      <td><span class="truncate" title="${escapeHtml(f.description||'')}">${escapeHtml((f.description||'').slice(0,80))}${(f.description||'').length>80?'…':''}</span></td>
+                      <td><span class="hh-badge risk-${(f.risk||'').toLowerCase()}">${escapeHtml(f.risk || '—')}</span></td>
+                      <td>${findingStatusBadge(f.status)}</td>
+                      <td>${escapeHtml(f.assigned || '—')}</td>
+                      <td style="white-space:nowrap;">
+                        <button class="hh-btn hh-btn-sm" onclick="editFinding('${f.id}')">Edit</button>
+                        <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteFinding('${f.id}')">Delete</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+    }
+    function findingStatusBadge(s) {
+      if (s === 'Resolved') return '<span class="hh-badge hh-badge-success">Resolved</span>';
+      if (s === 'In Progress') return '<span class="hh-badge hh-badge-info">In Progress</span>';
+      if (s === 'Risk Accepted') return '<span class="hh-badge hh-badge-neutral">Risk Accepted</span>';
+      return '<span class="hh-badge hh-badge-warning">Open</span>';
+    }
+
+    /* ============================================================
+       CHANGES PAGE
+       ============================================================ */
+    function renderChangesPage(c) {
+      c.innerHTML = `
+        <div class="section-title">Change Requests</div>
+        <div class="section-sub">FreshService change tickets tied to firewall rule modifications.</div>
+
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span style="font-size:13px; color:var(--hh-text-light);">${data.config.freshserviceConfigured ? '✅ FreshService connected' : '⚠️ FreshService not configured'}</span>
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" onclick="openChangeModal()">+ New Change Request</button>
+          </div>
+        </div>
+
+        <div class="hh-card" style="padding: 0;">
+          ${data.changes.length === 0 ? `
+            <div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">📝</div><p>No change requests yet.</p></div>
+          ` : `
+            <div style="overflow-x:auto;">
+              <table class="hh-table">
+                <thead><tr>
+                  <th>CR #</th><th>Platform</th><th>Rule(s)</th><th>Type</th><th>Risk</th><th>CAB Status</th><th>Ticket #</th><th>Scheduled</th><th></th>
+                </tr></thead>
+                <tbody>
+                  ${data.changes.map(ch => `
+                    <tr>
+                      <td class="mono">${escapeHtml(ch.crNumber || '—')}</td>
+                      <td><span class="platform-pill ${platformClass(ch.platform)}">${platformShort(ch.platform || '—')}</span></td>
+                      <td class="mono">${escapeHtml(ch.ruleIds || '—')}</td>
+                      <td>${escapeHtml(ch.changeType || '—')}</td>
+                      <td><span class="hh-badge risk-${(ch.risk||'').toLowerCase()}">${escapeHtml(ch.risk || '—')}</span></td>
+                      <td>${cabStatusBadge(ch.cabStatus)}</td>
+                      <td class="mono">${escapeHtml(ch.fsTicket || '—')}</td>
+                      <td>${fmtDate(ch.scheduled)}</td>
+                      <td style="white-space:nowrap;">
+                        <button class="hh-btn hh-btn-sm" onclick="editChange('${ch.id}')">View / Edit</button>
+                        <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteChange('${ch.id}')">Delete</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      `;
+    }
+    function cabStatusBadge(s) {
+      if (s === 'Approved') return '<span class="hh-badge hh-badge-success">Approved</span>';
+      if (s === 'Completed') return '<span class="hh-badge hh-badge-info">Completed</span>';
+      if (s === 'Rejected') return '<span class="hh-badge hh-badge-danger">Rejected</span>';
+      return '<span class="hh-badge hh-badge-warning">Pending</span>';
+    }
+
+    /* ============================================================
+       REVIEWS PAGE
+       ============================================================ */
+    function renderReviewsPage(c) {
+      const sorted = [...data.reviews].sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
+      c.innerHTML = `
+        <div class="section-title">Review History</div>
+        <div class="section-sub">Complete history of firewall rule reviews — every conclusion, justification, and decision.</div>
+
+        ${sorted.length === 0 ? `
+          <div class="hh-card"><div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">📚</div><p>No reviews recorded yet. Go to Firewall Rules → click "Review" on any rule to start.</p></div></div>
+        ` : `
+          <div class="hh-card" style="padding: 0;">
+            <div style="overflow-x:auto;">
+              <table class="hh-table">
+                <thead><tr>
+                  <th>Date</th><th>Reviewer</th><th>Rule</th><th>Platform</th><th>Outcome</th><th>Risk</th><th>Conclusion</th><th>Links</th>
+                </tr></thead>
+                <tbody>
+                  ${sorted.map(rv => {
+                    const rule = data.rules.find(r => r.id === rv.ruleInternalId);
+                    return `
+                    <tr>
+                      <td style="white-space:nowrap;">${fmtDate(rv.createdAt)}</td>
+                      <td>${escapeHtml(rv.createdBy || '—')}</td>
+                      <td class="mono">${rule ? `<a href="#" onclick="event.preventDefault();showPage('rule-detail',{id:'${rule.id}'});">${escapeHtml(rv.ruleId)}</a>` : escapeHtml(rv.ruleId)}</td>
+                      <td><span class="platform-pill ${platformClass(rv.platform)}">${platformShort(rv.platform || '—')}</span></td>
+                      <td><strong>${escapeHtml(rv.outcome)}</strong></td>
+                      <td><span class="hh-badge risk-${(rv.risk||'').toLowerCase()}">${escapeHtml(rv.risk || '—')}</span></td>
+                      <td><span class="truncate" title="${escapeHtml(rv.conclusion || '')}">${escapeHtml((rv.conclusion||'').slice(0,100))}${(rv.conclusion||'').length>100?'…':''}</span></td>
+                      <td style="white-space:nowrap;font-size:12px;">
+                        ${rv.linkedFindingId ? '🔍 ' + escapeHtml(rv.linkedFindingId) + '<br>' : ''}
+                        ${rv.linkedChangeId ? '📝 ' + escapeHtml(rv.linkedChangeId) : ''}
+                      </td>
+                    </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `}
+      `;
+    }
+
+    /* ============================================================
+       SETTINGS PAGE
+       ============================================================ */
+    function renderSettingsPage(c) {
+      c.innerHTML = `
+        <div class="section-title">Settings</div>
+        <div class="section-sub">App configuration and integrations.</div>
+
+        <div class="hh-card" style="margin-bottom: 20px;">
+          <div class="hh-card-header"><span class="hh-card-title">🔌 Source Integrations</span></div>
+          <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:16px;">
+            Toggle these on <strong>only after</strong> IT has provisioned the corresponding proxy action in <code>/api/db</code> and configured credentials in Cosmos. With the toggle off, the Imports & Sync page falls back to file upload and paste.
+          </p>
+          <div class="hh-field">
+            <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+              <input type="checkbox" id="azureSyncEnabled" ${data.config.azureSyncConfigured ? 'checked' : ''}>
+              <strong>Azure NSG sync enabled</strong> — proxy: <code>/api/db?action=azure-nsg</code>
+            </label>
+          </div>
+          <div class="hh-field">
+            <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+              <input type="checkbox" id="s1SyncEnabled" ${data.config.s1SyncConfigured ? 'checked' : ''}>
+              <strong>SentinelOne sync enabled</strong> — proxy: <code>/api/db?action=sentinelone-firewall</code>
+            </label>
+          </div>
+          <div class="hh-field">
+            <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+              <input type="checkbox" id="zscalerSyncEnabled" ${data.config.zscalerSyncConfigured ? 'checked' : ''}>
+              <strong>Zscaler ZIA sync enabled</strong> — proxy: <code>/api/db?action=zscaler-zia</code>
+            </label>
+          </div>
+          <button class="hh-btn hh-btn-primary" onclick="saveSourceSettings()">Save Source Settings</button>
+        </div>
+
+        <div class="hh-card" style="margin-bottom: 20px;">
+          <div class="hh-card-header"><span class="hh-card-title">📤 FreshService Integration</span></div>
+          <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:16px;">
+            ${data.config.freshserviceConfigured ?
+              '✅ Connected. Change requests can be auto-submitted to FreshService.' :
+              '⚠️ Not yet configured. Once IT enables the <code>/api/db?action=freshservice</code> proxy and the API key is set in Cosmos config, this section will activate. Until then, change requests are saved locally and the FreshService ticket number can be added manually after the ticket is created.'
+            }
+          </p>
+          <div class="hh-field">
+            <label class="hh-label">FreshService Domain (e.g., hummingbird.freshservice.com)</label>
+            <input type="text" class="hh-input" id="fsDomain" value="${escapeHtml(data.config.fsDomain || '')}" placeholder="hummingbird.freshservice.com">
+          </div>
+          <div class="hh-field">
+            <label class="hh-label">Default Group / Workspace ID (optional)</label>
+            <input type="text" class="hh-input" id="fsGroup" value="${escapeHtml(data.config.fsGroup || '')}" placeholder="Optional group id">
+          </div>
+          <div class="hh-field">
+            <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
+              <input type="checkbox" id="fsEnabled" ${data.config.freshserviceConfigured ? 'checked' : ''}>
+              Mark FreshService as configured (IT has set up the API proxy)
+            </label>
+          </div>
+          <p style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">
+            <strong>Note:</strong> The actual FreshService API key is stored server-side in Cosmos DB by IT — never in this page. Per HH policy, no API keys go in the HTML.
+          </p>
+          <button class="hh-btn hh-btn-primary" onclick="saveSettings()">Save Settings</button>
+        </div>
+
+        <div class="hh-card" style="margin-bottom: 20px;">
+          <div class="hh-card-header"><span class="hh-card-title">📊 Data Summary</span></div>
+          <div class="hh-grid hh-grid-4">
+            <div><div class="stat-label">Rules</div><div class="stat-value" style="font-size:24px;">${data.rules.length}</div></div>
+            <div><div class="stat-label">Findings</div><div class="stat-value" style="font-size:24px;">${data.findings.length}</div></div>
+            <div><div class="stat-label">Changes</div><div class="stat-value" style="font-size:24px;">${data.changes.length}</div></div>
+            <div><div class="stat-label">Reviews</div><div class="stat-value" style="font-size:24px;">${data.reviews.length}</div></div>
+          </div>
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">⚠️ Danger Zone</span></div>
+          <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:12px;">Reset everything back to the seed data from the original Excel file.</p>
+          <button class="hh-btn hh-btn-danger" onclick="resetData()">Reset to Seed Data</button>
+        </div>
+      `;
+    }
+
+    async function saveSettings() {
+      data.config.fsDomain = document.getElementById('fsDomain').value.trim();
+      data.config.fsGroup = document.getElementById('fsGroup').value.trim();
+      data.config.freshserviceConfigured = document.getElementById('fsEnabled').checked;
+      await saveData();
+      showToast('Settings saved');
+      showPage('settings');
+    }
+
+    async function saveSourceSettings() {
+      data.config.azureSyncConfigured = document.getElementById('azureSyncEnabled').checked;
+      data.config.s1SyncConfigured = document.getElementById('s1SyncEnabled').checked;
+      data.config.zscalerSyncConfigured = document.getElementById('zscalerSyncEnabled').checked;
+      await saveData();
+      showToast('Source settings saved');
+      showPage('settings');
+    }
+
+    async function resetData() {
+      if (!confirm('This will erase ALL data and restore seed data. Continue?')) return;
+      data.rules = stampMetadata(SEED.rules, 'rule');
+      data.findings = stampMetadata(SEED.findings, 'finding');
+      data.changes = [];
+      data.reviews = [];
+      data.syncHistory = [];
+      data.config = { freshserviceConfigured: false, nextCrNumber: 1, azureSyncConfigured: false, s1SyncConfigured: false, zscalerSyncConfigured: false };
+      await saveData();
+      showToast('Data reset to seed');
+      showPage('dashboard');
+    }
+
+    /* ============================================================
+       IMPORTS & API SYNC
+       ============================================================ */
+    function renderImportsPage(c) {
+      const lastSync = (platform) => {
+        const entries = data.syncHistory.filter(s => s.platform === platform).sort((a,b) => new Date(b.runAt) - new Date(a.runAt));
+        return entries[0] || null;
+      };
+      const renderSyncStatus = (platform) => {
+        const s = lastSync(platform);
+        if (!s) return '<span style="color:var(--hh-text-light);font-size:12px;">Never synced</span>';
+        return `<span style="font-size:12px;color:var(--hh-text-light);">Last: ${fmtDate(s.runAt)} · ${s.added} added, ${s.updated} updated, ${s.stale} stale</span>`;
+      };
+
+      c.innerHTML = `
+        <div class="section-title">Imports & Sync</div>
+        <div class="section-sub">Bring firewall rules in from each source. File uploads work today. API sync requires the corresponding proxy to be enabled by IT (see Settings).</div>
+
+        <div class="hh-card" style="margin-bottom: 20px; background: #fffbeb; border-color: #fde68a;">
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <div style="font-size:24px;">ℹ️</div>
+            <div style="font-size:13px;">
+              <strong>How merge works:</strong> Imports match on <code>Platform + Rule ID</code>. Matching rules are <strong>updated</strong> (preserving review history, owner, justification, and compliance state). New rules are <strong>added</strong> with <em>Needs Review</em>. Existing rules that aren't present in the import are flagged <strong>Stale</strong>.
+            </div>
+          </div>
+        </div>
+
+        <div class="hh-tabs">
+          <button class="hh-tab active" data-imp-tab="azure" onclick="switchImpTab('azure')">Azure NSG</button>
+          <button class="hh-tab" data-imp-tab="sentinelone" onclick="switchImpTab('sentinelone')">SentinelOne</button>
+          <button class="hh-tab" data-imp-tab="zscaler" onclick="switchImpTab('zscaler')">Zscaler (ZIA)</button>
+          <button class="hh-tab" data-imp-tab="history" onclick="switchImpTab('history')">Sync History</button>
+        </div>
+
+        <!-- AZURE -->
+        <div class="imp-panel" id="imp-azure">
+          <div class="hh-grid hh-grid-2">
+            <div class="hh-card">
+              <div class="hh-card-header">
+                <span class="hh-card-title">🔌 Azure REST API Sync</span>
+                <span>${data.config.azureSyncConfigured ? '<span class="hh-badge hh-badge-success">Enabled</span>' : '<span class="hh-badge hh-badge-warning">Not configured</span>'}</span>
+              </div>
+              <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+                Pulls all NSG rules across subscriptions the SWA managed identity can read.
+                Proxy endpoint: <code>/api/db?action=azure-nsg</code>
+              </p>
+              <div style="margin-bottom:12px;">${renderSyncStatus('Azure NSG')}</div>
+              <button class="hh-btn hh-btn-primary" onclick="syncAzureNSG()" ${!data.config.azureSyncConfigured ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}>
+                ${data.config.azureSyncConfigured ? '🔄 Sync Now' : '🔌 Awaiting IT setup'}
+              </button>
+              ${!data.config.azureSyncConfigured ? '<div style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">IT needs to: (1) provision the <code>azure-nsg</code> action in <code>/api/db</code>, (2) assign Reader role to the SWA managed identity on the target subscriptions, (3) toggle "Azure NSG sync enabled" in Settings.</div>' : ''}
+            </div>
+
+            <div class="hh-card">
+              <div class="hh-card-header"><span class="hh-card-title">📄 File Import (Azure NSG)</span></div>
+              <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+                Accepts the JSON output of <code>az network nsg rule list --nsg-name &lt;nsg&gt;</code> (single or array), or paste-friendly CSV with these columns: <strong>Rule ID, NSG Name, Notes, Direction, Protocol, Source, Source Port, Destination, Destination Port, Action, Priority</strong>.
+              </p>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <label class="hh-btn hh-btn-primary" style="margin:0;">
+                  📤 Upload File
+                  <input type="file" accept=".json,.csv,.txt" onchange="handleFileImport(event, 'Azure NSG')" style="display:none;">
+                </label>
+                <button class="hh-btn" onclick="openPasteModal('Azure NSG')">📋 Paste Data</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SENTINELONE -->
+        <div class="imp-panel" id="imp-sentinelone" style="display:none;">
+          <div class="hh-grid hh-grid-2">
+            <div class="hh-card">
+              <div class="hh-card-header">
+                <span class="hh-card-title">🔌 SentinelOne API Sync</span>
+                <span>${data.config.s1SyncConfigured ? '<span class="hh-badge hh-badge-success">Enabled</span>' : '<span class="hh-badge hh-badge-warning">Not configured</span>'}</span>
+              </div>
+              <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+                Pulls firewall control rules from your SentinelOne management console.
+                Proxy endpoint: <code>/api/db?action=sentinelone-firewall</code>
+              </p>
+              <div style="margin-bottom:12px;">${renderSyncStatus('SentinelOne')}</div>
+              <button class="hh-btn hh-btn-primary" onclick="syncSentinelOne()" ${!data.config.s1SyncConfigured ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}>
+                ${data.config.s1SyncConfigured ? '🔄 Sync Now' : '🔌 Awaiting IT setup'}
+              </button>
+              ${!data.config.s1SyncConfigured ? '<div style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">IT needs to: (1) generate a SentinelOne API token with firewall-rule read scope, (2) store it server-side in Cosmos config, (3) provision the <code>sentinelone-firewall</code> action in <code>/api/db</code>, (4) toggle "SentinelOne sync enabled" in Settings.</div>' : ''}
+            </div>
+
+            <div class="hh-card">
+              <div class="hh-card-header"><span class="hh-card-title">📄 File Import (SentinelOne)</span></div>
+              <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+                Accepts JSON exports from the SentinelOne console (firewall-control endpoint response) or CSV with: <strong>Rule ID, Rule Name, Direction, Protocol, Source, Destination, Action, Rule Owner, Business Justification</strong>.
+              </p>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <label class="hh-btn hh-btn-primary" style="margin:0;">
+                  📤 Upload File
+                  <input type="file" accept=".json,.csv,.txt" onchange="handleFileImport(event, 'SentinelOne')" style="display:none;">
+                </label>
+                <button class="hh-btn" onclick="openPasteModal('SentinelOne')">📋 Paste Data</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ZSCALER -->
+        <div class="imp-panel" id="imp-zscaler" style="display:none;">
+          <div class="hh-grid hh-grid-2">
+            <div class="hh-card">
+              <div class="hh-card-header">
+                <span class="hh-card-title">🔌 Zscaler ZIA API Sync</span>
+                <span>${data.config.zscalerSyncConfigured ? '<span class="hh-badge hh-badge-success">Enabled</span>' : '<span class="hh-badge hh-badge-warning">Not configured</span>'}</span>
+              </div>
+              <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+                Pulls ZIA firewall filtering rules via the <code>/firewallFilteringRules</code> endpoint.
+                Proxy endpoint: <code>/api/db?action=zscaler-zia</code>
+              </p>
+              <div style="margin-bottom:12px;">${renderSyncStatus('Zscaler')}</div>
+              <button class="hh-btn hh-btn-primary" onclick="syncZscalerZIA()" ${!data.config.zscalerSyncConfigured ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}>
+                ${data.config.zscalerSyncConfigured ? '🔄 Sync Now' : '🔌 Awaiting IT setup'}
+              </button>
+              ${!data.config.zscalerSyncConfigured ? '<div style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">IT needs to: (1) create a Zscaler API key + admin account with policy read scope, (2) handle the ZIA session-auth dance server-side (or use OneAPI if available), (3) store credentials in Cosmos config, (4) provision the <code>zscaler-zia</code> action in <code>/api/db</code>, (5) toggle "Zscaler ZIA sync enabled" in Settings.</div>' : ''}
+            </div>
+
+            <div class="hh-card">
+              <div class="hh-card-header"><span class="hh-card-title">📄 File Import (Zscaler ZIA)</span></div>
+              <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+                Accepts ZIA Policy → Firewall Control exports (JSON) or CSV with: <strong>Rule ID, Rule Name, Order, Source IPs, Destination IPs, Destination Countries, Services, Action, State</strong>.
+              </p>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <label class="hh-btn hh-btn-primary" style="margin:0;">
+                  📤 Upload File
+                  <input type="file" accept=".json,.csv,.txt" onchange="handleFileImport(event, 'Zscaler')" style="display:none;">
+                </label>
+                <button class="hh-btn" onclick="openPasteModal('Zscaler')">📋 Paste Data</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- HISTORY -->
+        <div class="imp-panel" id="imp-history" style="display:none;">
+          <div class="hh-card" style="padding:0;">
+            ${data.syncHistory.length === 0 ? `
+              <div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">🕒</div><p>No imports or syncs yet.</p></div>
+            ` : `
+              <div style="overflow-x:auto;">
+                <table class="hh-table">
+                  <thead><tr>
+                    <th>Date</th><th>Platform</th><th>Source</th><th>Added</th><th>Updated</th><th>Stale</th><th>Triggered By</th>
+                  </tr></thead>
+                  <tbody>
+                    ${[...data.syncHistory].sort((a,b) => new Date(b.runAt) - new Date(a.runAt)).map(s => `
+                      <tr>
+                        <td style="white-space:nowrap;">${fmtDate(s.runAt)}</td>
+                        <td><span class="platform-pill ${platformClass(s.platform)}">${platformShort(s.platform)}</span></td>
+                        <td>${escapeHtml(s.source)}</td>
+                        <td><strong style="color:var(--hh-mint);">+${s.added}</strong></td>
+                        <td><strong style="color:var(--hh-frost);">~${s.updated}</strong></td>
+                        <td><strong style="color:var(--hh-warning);">${s.stale}</strong></td>
+                        <td>${escapeHtml(s.triggeredBy || '—')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function switchImpTab(tab) {
+      document.querySelectorAll('.hh-tab[data-imp-tab]').forEach(t => t.classList.remove('active'));
+      document.querySelector(`.hh-tab[data-imp-tab="${tab}"]`).classList.add('active');
+      document.querySelectorAll('.imp-panel').forEach(p => p.style.display = 'none');
+      document.getElementById('imp-' + tab).style.display = 'block';
+    }
+
+    /* ============================================================
+       MERGE LOGIC — applies imported/synced rows to data.rules
+       Match key: platform + ruleId
+       - Matched: update technical fields; preserve compliance/owner/justification/review state
+       - Unmatched (in import, not in store): add as Needs Review
+       - Missing (in store for this platform, not in import): mark Stale
+       ============================================================ */
+    function mergeRules(platform, incoming, source) {
+      const now = new Date().toISOString();
+      // Normalize incoming
+      incoming = incoming.filter(r => r && r.ruleId);
+      const incomingIds = new Set(incoming.map(r => r.ruleId));
+
+      let added = 0, updated = 0, stale = 0;
+
+      // Update existing & add new
+      for (const inc of incoming) {
+        const existing = data.rules.find(r => r.platform === platform && r.ruleId === inc.ruleId);
+        if (existing) {
+          // Update technical fields only — preserve human decisions
+          existing.name = inc.name ?? existing.name;
+          existing.notes = inc.notes ?? existing.notes;
+          existing.direction = inc.direction ?? existing.direction;
+          existing.protocol = inc.protocol ?? existing.protocol;
+          existing.source = inc.source ?? existing.source;
+          existing.destination = inc.destination ?? existing.destination;
+          existing.sourcePort = inc.sourcePort ?? existing.sourcePort;
+          existing.destPort = inc.destPort ?? existing.destPort;
+          existing.action = inc.action ?? existing.action;
+          existing.priority = inc.priority ?? existing.priority;
+          // If was Stale, restore to Compliant (it came back)
+          if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+          existing.lastSyncedAt = now;
+          existing.lastSyncSource = source;
+          existing.updatedAt = now;
+          existing.updatedBy = currentUser.email;
+          updated++;
+        } else {
+          data.rules.push({
+            id: genId(),
+            platform,
+            ruleId: inc.ruleId,
+            name: inc.name || '',
+            notes: inc.notes || '',
+            direction: inc.direction || 'Any',
+            protocol: inc.protocol || 'Any',
+            source: inc.source || 'Any',
+            destination: inc.destination || 'Any',
+            sourcePort: inc.sourcePort || '',
+            destPort: inc.destPort || '',
+            action: inc.action || 'Allow',
+            priority: inc.priority || '',
+            owner: inc.owner || '',
+            compliance: 'Needs Review',
+            justification: inc.justification || '',
+            extraNotes: '',
+            lastSyncedAt: now,
+            lastSyncSource: source,
+            createdAt: now,
+            createdBy: currentUser.email,
+            updatedAt: now,
+            updatedBy: currentUser.email
+          });
+          added++;
+        }
+      }
+
+      // Flag missing as Stale (only those for this platform)
+      for (const r of data.rules) {
+        if (r.platform === platform && !incomingIds.has(r.ruleId)) {
+          if (r.compliance !== 'Stale') {
+            r.compliance = 'Stale';
+            r.staleSince = now;
+            stale++;
+          }
+        }
+      }
+
+      // Log sync
+      data.syncHistory.push({
+        id: genId(),
+        platform,
+        source,
+        runAt: now,
+        added, updated, stale,
+        triggeredBy: currentUser.email
+      });
+
+      return { added, updated, stale };
+    }
+
+    /* ============================================================
+       FILE IMPORT — handles JSON, CSV from the per-platform widgets
+       ============================================================ */
+    function handleFileImport(event, platform) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async function(e) {
+        try {
+          const text = e.target.result;
+          const incoming = parseImportText(text, platform);
+          if (!incoming.length) { showToast('No rules found in file'); return; }
+          if (!confirm(`Found ${incoming.length} rule(s) for ${platform}. Merge into the existing inventory?`)) return;
+          const result = mergeRules(platform, incoming, 'File: ' + file.name);
+          await saveData();
+          showToast(`Imported: +${result.added} added, ~${result.updated} updated, ${result.stale} now stale`);
+          showPage('imports');
+        } catch (err) {
+          console.error(err);
+          showToast('Failed to parse file: ' + err.message);
+        }
+      };
+      reader.readAsText(file);
+      event.target.value = '';
+    }
+
+    function openPasteModal(platform) {
+      document.getElementById('pasteModalPlatform').textContent = platform;
+      document.getElementById('pasteModalPlatformVal').value = platform;
+      document.getElementById('pasteModalText').value = '';
+      openModal('pasteModal');
+    }
+
+    async function submitPasteImport() {
+      const platform = document.getElementById('pasteModalPlatformVal').value;
+      const text = document.getElementById('pasteModalText').value.trim();
+      if (!text) { showToast('Nothing to import'); return; }
+      try {
+        const incoming = parseImportText(text, platform);
+        if (!incoming.length) { showToast('No rules found in pasted data'); return; }
+        if (!confirm(`Parsed ${incoming.length} rule(s) for ${platform}. Merge into the existing inventory?`)) return;
+        const result = mergeRules(platform, incoming, 'Paste');
+        await saveData();
+        closeModal('pasteModal');
+        showToast(`Imported: +${result.added} added, ~${result.updated} updated, ${result.stale} now stale`);
+        showPage('imports');
+      } catch (err) {
+        console.error(err);
+        showToast('Parse failed: ' + err.message);
+      }
+    }
+
+    /* ============================================================
+       PARSERS — try JSON first, then CSV
+       ============================================================ */
+    function parseImportText(text, platform) {
+      const trimmed = text.trim();
+      if (!trimmed) return [];
+      // Try JSON
+      if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          const arr = Array.isArray(parsed) ? parsed : (parsed.value || parsed.rules || parsed.data || [parsed]);
+          return normalizeRules(arr, platform);
+        } catch (e) {
+          // fall through to CSV
+        }
+      }
+      // CSV
+      const rows = parseCSV(trimmed);
+      if (rows.length < 2) return [];
+      const headers = rows[0].map(h => h.trim());
+      const records = rows.slice(1).map(row => {
+        const obj = {};
+        headers.forEach((h, i) => { obj[h] = row[i] !== undefined ? row[i] : ''; });
+        return obj;
+      });
+      return normalizeRules(records, platform);
+    }
+
+    function parseCSV(text) {
+      const rows = [];
+      let row = [];
+      let cur = '';
+      let inQuotes = false;
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (inQuotes) {
+          if (c === '"' && text[i+1] === '"') { cur += '"'; i++; }
+          else if (c === '"') { inQuotes = false; }
+          else { cur += c; }
+        } else {
+          if (c === '"') { inQuotes = true; }
+          else if (c === ',') { row.push(cur); cur = ''; }
+          else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+          else if (c === '\r') { /* skip */ }
+          else { cur += c; }
+        }
+      }
+      if (cur.length > 0 || row.length > 0) { row.push(cur); rows.push(row); }
+      return rows.filter(r => r.length > 1 || (r.length === 1 && r[0].trim()));
+    }
+
+    function pick(obj, keys) {
+      for (const k of keys) {
+        if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
+        // case-insensitive
+        const lk = k.toLowerCase();
+        for (const ok of Object.keys(obj)) {
+          if (ok.toLowerCase() === lk && obj[ok] !== undefined && obj[ok] !== null && obj[ok] !== '') return obj[ok];
+        }
+      }
+      return undefined;
+    }
+
+    /* Normalize rules from any source into the internal shape.
+       Each platform has its own field aliases. */
+    function normalizeRules(rows, platform) {
+      if (!Array.isArray(rows)) return [];
+      return rows.map(r => normalizeOne(r, platform)).filter(r => r.ruleId);
+    }
+
+    function normalizeOne(r, platform) {
+      // Azure NSG (REST API shape: name, properties.{direction, protocol, sourceAddressPrefix, ...})
+      // Also handles flattened az cli output and CSV
+      const props = r.properties || r;
+
+      // Determine Rule ID — Azure REST returns 'name' as the rule's unique name
+      let ruleId = pick(r, ['Rule ID','ruleId','rule_id','id']) ||
+                   (platform === 'Azure NSG' ? pick(r, ['name','Name']) : pick(r, ['name','Name','rule name','Rule Name']));
+
+      // Azure resource IDs come as long ARM paths — keep just the rule name
+      if (typeof ruleId === 'string' && ruleId.includes('/')) {
+        const parts = ruleId.split('/');
+        ruleId = parts[parts.length - 1];
+      }
+
+      const name = pick(r, ['Rule Name','rule name','NSG Name','nsg_name','displayName','Name']) || ruleId;
+      const notes = pick(r, ['Notes','notes','description','Description']);
+
+      const direction = pick(props, ['direction','Direction']) || pick(r, ['direction','Direction']) || 'Any';
+      const protocol = pick(props, ['protocol','Protocol']) || pick(r, ['protocol','Protocol']) || 'Any';
+
+      const source = pick(props, ['sourceAddressPrefix','sourceAddressPrefixes','source']) ||
+                     pick(r, ['Source','source','Source IPs','sourceIps']) || 'Any';
+      const destination = pick(props, ['destinationAddressPrefix','destinationAddressPrefixes','destination']) ||
+                          pick(r, ['Destination','destination','Destination IPs','destinationIps','Destination Countries']) || 'Any';
+      const sourcePort = pick(props, ['sourcePortRange','sourcePortRanges']) ||
+                         pick(r, ['Source Port','sourcePort','source_port']) || '';
+      const destPort = pick(props, ['destinationPortRange','destinationPortRanges']) ||
+                       pick(r, ['Destination Port','destPort','dest_port','destinationPort','Services']) || '';
+
+      const action = pick(props, ['access','Action']) ||
+                     pick(r, ['Action','action','State']) || 'Allow';
+      const priority = pick(props, ['priority','Priority']) || pick(r, ['Priority','priority','Order']) || '';
+
+      const owner = pick(r, ['Rule Owner','owner','rule_owner','assignee']) || '';
+      const justification = pick(r, ['Business Justification','justification','business_justification']) || '';
+
+      // Stringify arrays for our flat schema
+      const flatten = (v) => Array.isArray(v) ? v.join(', ') : (v == null ? '' : String(v));
+
+      return {
+        ruleId: flatten(ruleId).trim(),
+        name: flatten(name).trim(),
+        notes: flatten(notes).trim(),
+        direction: flatten(direction),
+        protocol: flatten(protocol),
+        source: flatten(source),
+        destination: flatten(destination),
+        sourcePort: flatten(sourcePort),
+        destPort: flatten(destPort),
+        action: flatten(action),
+        priority: flatten(priority),
+        owner: flatten(owner),
+        justification: flatten(justification)
+      };
+    }
+
+    /* ============================================================
+       API SYNC STUBS — call the IT-provisioned proxies
+       Each follows the same pattern: GET /api/db?action=X, normalize, merge
+       ============================================================ */
+    async function syncAzureNSG() {
+      if (!data.config.azureSyncConfigured) { showToast('Azure sync not enabled'); return; }
+      try {
+        showToast('Syncing from Azure...');
+        const res = await fetch('/api/db?action=azure-nsg');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        // Expected: array of NSG rules (REST API shape), or { rules: [...] }
+        const incoming = normalizeRules(payload.rules || payload.value || payload, 'Azure NSG');
+        if (!incoming.length) { showToast('Sync returned no rules'); return; }
+        const result = mergeRules('Azure NSG', incoming, 'API: Azure REST');
+        await saveData();
+        showToast(`Azure synced: +${result.added}, ~${result.updated}, ${result.stale} stale`);
+        showPage('imports');
+      } catch (e) {
+        console.error('Azure sync failed:', e);
+        showToast('Azure sync failed — see console');
+      }
+    }
+
+    async function syncSentinelOne() {
+      if (!data.config.s1SyncConfigured) { showToast('SentinelOne sync not enabled'); return; }
+      try {
+        showToast('Syncing from SentinelOne...');
+        const res = await fetch('/api/db?action=sentinelone-firewall');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        const incoming = normalizeRules(payload.data || payload.rules || payload, 'SentinelOne');
+        if (!incoming.length) { showToast('Sync returned no rules'); return; }
+        const result = mergeRules('SentinelOne', incoming, 'API: SentinelOne');
+        await saveData();
+        showToast(`SentinelOne synced: +${result.added}, ~${result.updated}, ${result.stale} stale`);
+        showPage('imports');
+      } catch (e) {
+        console.error('SentinelOne sync failed:', e);
+        showToast('SentinelOne sync failed — see console');
+      }
+    }
+
+    async function syncZscalerZIA() {
+      if (!data.config.zscalerSyncConfigured) { showToast('Zscaler sync not enabled'); return; }
+      try {
+        showToast('Syncing from Zscaler ZIA...');
+        const res = await fetch('/api/db?action=zscaler-zia');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        const incoming = normalizeRules(payload.list || payload.rules || payload, 'Zscaler');
+        if (!incoming.length) { showToast('Sync returned no rules'); return; }
+        const result = mergeRules('Zscaler', incoming, 'API: Zscaler ZIA');
+        await saveData();
+        showToast(`Zscaler synced: +${result.added}, ~${result.updated}, ${result.stale} stale`);
+        showPage('imports');
+      } catch (e) {
+        console.error('Zscaler sync failed:', e);
+        showToast('Zscaler sync failed — see console');
+      }
+    }
+
+    /* ============================================================
+       RULE CRUD
+       ============================================================ */
+    function onPlatformChange() {
+      const p = document.getElementById('rulePlatform').value;
+      document.querySelectorAll('.azure-only').forEach(el => {
+        el.style.display = (p === 'Azure NSG') ? '' : 'none';
+      });
+    }
+
+    function openRuleModal() {
+      document.getElementById('ruleEditId').value = '';
+      document.getElementById('ruleModalTitle').textContent = 'Add Firewall Rule';
+      ['ruleRuleId','ruleName','ruleNotes','ruleSource','ruleDestination','ruleSourcePort','ruleDestPort','rulePriority','ruleOwner','ruleJustification','ruleExtraNotes'].forEach(id => document.getElementById(id).value = '');
+      document.getElementById('rulePlatform').value = 'SentinelOne';
+      document.getElementById('ruleDirection').value = 'Any';
+      document.getElementById('ruleProtocol').value = 'Any';
+      document.getElementById('ruleAction').value = 'Allow';
+      document.getElementById('ruleCompliance').value = 'Needs Review';
+      onPlatformChange();
+      openModal('ruleModal');
+    }
+
+    function editRule(id) {
+      const r = data.rules.find(x => x.id === id);
+      if (!r) return;
+      document.getElementById('ruleEditId').value = r.id;
+      document.getElementById('ruleModalTitle').textContent = 'Edit Firewall Rule';
+      document.getElementById('rulePlatform').value = r.platform;
+      document.getElementById('ruleRuleId').value = r.ruleId || '';
+      document.getElementById('ruleName').value = r.name || '';
+      document.getElementById('ruleNotes').value = r.notes || '';
+      document.getElementById('ruleDirection').value = r.direction || 'Any';
+      document.getElementById('ruleProtocol').value = r.protocol || 'Any';
+      document.getElementById('ruleSource').value = r.source || '';
+      document.getElementById('ruleDestination').value = r.destination || '';
+      document.getElementById('ruleSourcePort').value = r.sourcePort || '';
+      document.getElementById('ruleDestPort').value = r.destPort || '';
+      document.getElementById('ruleAction').value = r.action || 'Allow';
+      document.getElementById('rulePriority').value = r.priority || '';
+      document.getElementById('ruleOwner').value = r.owner || '';
+      document.getElementById('ruleCompliance').value = r.compliance || 'Needs Review';
+      document.getElementById('ruleJustification').value = r.justification || '';
+      document.getElementById('ruleExtraNotes').value = r.extraNotes || '';
+      onPlatformChange();
+      openModal('ruleModal');
+    }
+
+    async function saveRule() {
+      const ruleId = document.getElementById('ruleRuleId').value.trim();
+      const name = document.getElementById('ruleName').value.trim();
+      if (!ruleId || !name) { showToast('Rule ID and Name are required'); return; }
+
+      const editId = document.getElementById('ruleEditId').value;
+      const now = new Date().toISOString();
+      const fields = {
+        platform: document.getElementById('rulePlatform').value,
+        ruleId,
+        name,
+        notes: document.getElementById('ruleNotes').value.trim(),
+        direction: document.getElementById('ruleDirection').value,
+        protocol: document.getElementById('ruleProtocol').value,
+        source: document.getElementById('ruleSource').value.trim() || 'Any',
+        destination: document.getElementById('ruleDestination').value.trim() || 'Any',
+        sourcePort: document.getElementById('ruleSourcePort').value.trim(),
+        destPort: document.getElementById('ruleDestPort').value.trim(),
+        action: document.getElementById('ruleAction').value,
+        priority: document.getElementById('rulePriority').value,
+        owner: document.getElementById('ruleOwner').value.trim(),
+        compliance: document.getElementById('ruleCompliance').value,
+        justification: document.getElementById('ruleJustification').value.trim(),
+        extraNotes: document.getElementById('ruleExtraNotes').value.trim(),
+        updatedAt: now,
+        updatedBy: currentUser.email
+      };
+
+      if (editId) {
+        const r = data.rules.find(x => x.id === editId);
+        if (r) Object.assign(r, fields);
+      } else {
+        data.rules.push({ id: genId(), ...fields, createdAt: now, createdBy: currentUser.email });
+      }
+      await saveData();
+      closeModal('ruleModal');
+      showToast(editId ? 'Rule updated' : 'Rule added');
+      showPage(currentPage);
+    }
+
+    async function deleteRule(id) {
+      if (!confirm('Delete this rule? Reviews and findings linked to it will remain in history.')) return;
+      data.rules = data.rules.filter(r => r.id !== id);
+      await saveData();
+      showToast('Rule deleted');
+      showPage('rules');
+    }
+
+    /* ============================================================
+       REVIEW WORKFLOW
+       ============================================================ */
+    function openReviewModal(ruleId) {
+      const r = data.rules.find(x => x.id === ruleId);
+      if (!r) return;
+      document.getElementById('reviewRuleId').value = ruleId;
+      document.getElementById('reviewRuleContext').innerHTML = `
+        <strong>${escapeHtml(r.ruleId)}</strong> · ${escapeHtml(r.name || '')}<br>
+        <span class="platform-pill ${platformClass(r.platform)}">${platformShort(r.platform)}</span>
+        <span class="mono" style="margin-left:8px;">${escapeHtml(r.direction || 'Any')} · ${escapeHtml(r.protocol || 'Any')} · ${escapeHtml((r.source||'Any').slice(0,40))} → ${escapeHtml((r.destination||'Any').slice(0,40))}</span><br>
+        <span style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.justification || 'No justification on file')}</span>
+      `;
+      document.getElementById('reviewOutcome').value = 'Keep As-Is';
+      document.getElementById('reviewConclusion').value = '';
+      document.getElementById('reviewRisk').value = 'Low';
+      document.getElementById('reviewCreateFinding').checked = false;
+      document.getElementById('reviewCreateCR').checked = false;
+      openModal('reviewModal');
+    }
+
+    async function saveReview() {
+      const ruleInternalId = document.getElementById('reviewRuleId').value;
+      const rule = data.rules.find(r => r.id === ruleInternalId);
+      if (!rule) { showToast('Rule not found'); return; }
+
+      const outcome = document.getElementById('reviewOutcome').value;
+      const conclusion = document.getElementById('reviewConclusion').value.trim();
+      const risk = document.getElementById('reviewRisk').value;
+      const createFinding = document.getElementById('reviewCreateFinding').checked;
+      const createCR = document.getElementById('reviewCreateCR').checked;
+
+      if (!conclusion) { showToast('Conclusion/justification is required'); return; }
+
+      const now = new Date().toISOString();
+      const review = {
+        id: genId(),
+        ruleInternalId,
+        ruleId: rule.ruleId,
+        platform: rule.platform,
+        outcome, conclusion, risk,
+        createdAt: now,
+        createdBy: currentUser.email,
+        linkedFindingId: null,
+        linkedChangeId: null
+      };
+
+      // Optionally create linked finding
+      if (createFinding) {
+        const fid = 'F-' + String(data.findings.length + 1).padStart(3, '0');
+        const finding = {
+          id: genId(),
+          findingId: fid,
+          platform: rule.platform,
+          ruleId: rule.ruleId,
+          description: `From review (${outcome}): ${conclusion}`,
+          risk,
+          recommendation: outcome,
+          status: 'Open',
+          createdAt: now,
+          createdBy: currentUser.email
+        };
+        data.findings.push(finding);
+        review.linkedFindingId = fid;
+      }
+
+      // Optionally create linked change request
+      if (createCR && (outcome === 'Modify' || outcome === 'Delete')) {
+        const cr = nextCrNumber();
+        const change = {
+          id: genId(),
+          crNumber: cr,
+          platform: rule.platform,
+          ruleIds: rule.ruleId,
+          changeType: outcome === 'Modify' ? 'Modification' : 'Deletion',
+          risk,
+          description: `From review of ${rule.ruleId}: ${conclusion}`,
+          rollback: '',
+          notes: `Auto-generated from review ${review.id}`,
+          cabStatus: 'Pending',
+          scheduled: '',
+          completed: '',
+          fsTicket: '',
+          submittedDate: now,
+          createdAt: now,
+          createdBy: currentUser.email
+        };
+        data.changes.push(change);
+        review.linkedChangeId = cr;
+      }
+
+      // Update rule compliance based on outcome
+      if (outcome === 'Keep As-Is') rule.compliance = 'Compliant';
+      else if (outcome === 'Exception') rule.compliance = 'Exception Approved';
+      else if (outcome === 'Modify' || outcome === 'Delete') rule.compliance = 'Non-Compliant';
+      rule.lastReviewedAt = now;
+      rule.lastReviewedBy = currentUser.email;
+      rule.updatedAt = now;
+      rule.updatedBy = currentUser.email;
+
+      data.reviews.push(review);
+      await saveData();
+      closeModal('reviewModal');
+      showToast('Review saved' + (review.linkedFindingId ? ' + finding created' : '') + (review.linkedChangeId ? ' + CR created' : ''));
+      showPage(currentPage);
+    }
+
+    function nextCrNumber() {
+      const n = data.config.nextCrNumber || 1;
+      data.config.nextCrNumber = n + 1;
+      return 'CR-' + String(n).padStart(5, '0');
+    }
+
+    /* ============================================================
+       FINDINGS CRUD
+       ============================================================ */
+    function openFindingModal() {
+      document.getElementById('findingEditId').value = '';
+      document.getElementById('findingModalTitle').textContent = 'Add Finding';
+      ['findingRuleId','findingDescription','findingRecommendation','findingAssigned','findingTarget','findingResolution'].forEach(id => document.getElementById(id).value = '');
+      document.getElementById('findingPlatform').value = 'Azure NSG';
+      document.getElementById('findingRisk').value = 'Medium';
+      document.getElementById('findingStatus').value = 'Open';
+      openModal('findingModal');
+    }
+
+    function editFinding(id) {
+      const f = data.findings.find(x => x.id === id);
+      if (!f) return;
+      document.getElementById('findingEditId').value = f.id;
+      document.getElementById('findingModalTitle').textContent = 'Edit Finding';
+      document.getElementById('findingPlatform').value = f.platform || 'Azure NSG';
+      document.getElementById('findingRuleId').value = f.ruleId || '';
+      document.getElementById('findingDescription').value = f.description || '';
+      document.getElementById('findingRisk').value = f.risk || 'Medium';
+      document.getElementById('findingStatus').value = f.status || 'Open';
+      document.getElementById('findingRecommendation').value = f.recommendation || '';
+      document.getElementById('findingAssigned').value = f.assigned || '';
+      document.getElementById('findingTarget').value = f.target || '';
+      document.getElementById('findingResolution').value = f.resolution || '';
+      openModal('findingModal');
+    }
+
+    async function saveFinding() {
+      const desc = document.getElementById('findingDescription').value.trim();
+      if (!desc) { showToast('Description is required'); return; }
+      const editId = document.getElementById('findingEditId').value;
+      const now = new Date().toISOString();
+      const fields = {
+        platform: document.getElementById('findingPlatform').value,
+        ruleId: document.getElementById('findingRuleId').value.trim(),
+        description: desc,
+        risk: document.getElementById('findingRisk').value,
+        status: document.getElementById('findingStatus').value,
+        recommendation: document.getElementById('findingRecommendation').value.trim(),
+        assigned: document.getElementById('findingAssigned').value.trim(),
+        target: document.getElementById('findingTarget').value,
+        resolution: document.getElementById('findingResolution').value.trim(),
+        updatedAt: now,
+        updatedBy: currentUser.email
+      };
+      if (editId) {
+        const f = data.findings.find(x => x.id === editId);
+        if (f) Object.assign(f, fields);
+      } else {
+        const fid = 'F-' + String(data.findings.length + 1).padStart(3, '0');
+        data.findings.push({ id: genId(), findingId: fid, ...fields, createdAt: now, createdBy: currentUser.email });
+      }
+      await saveData();
+      closeModal('findingModal');
+      showToast(editId ? 'Finding updated' : 'Finding added');
+      showPage('findings');
+    }
+
+    async function deleteFinding(id) {
+      if (!confirm('Delete this finding?')) return;
+      data.findings = data.findings.filter(f => f.id !== id);
+      await saveData();
+      showToast('Finding deleted');
+      showPage('findings');
+    }
+
+    /* ============================================================
+       CHANGES CRUD
+       ============================================================ */
+    function openChangeModal() {
+      document.getElementById('changeEditId').value = '';
+      document.getElementById('changeModalTitle').textContent = 'Create Change Request';
+      ['changeRuleIds','changeScheduled','changeCompleted','changeDescription','changeRollback','changeNotes','changeTicket'].forEach(id => document.getElementById(id).value = '');
+      document.getElementById('changePlatform').value = 'Azure NSG';
+      document.getElementById('changeType').value = 'Modification';
+      document.getElementById('changeRisk').value = 'Low';
+      document.getElementById('changeCabStatus').value = 'Pending';
+      updateSubmitButton(null);
+      openModal('changeModal');
+    }
+
+    function editChange(id) {
+      const ch = data.changes.find(x => x.id === id);
+      if (!ch) return;
+      document.getElementById('changeEditId').value = ch.id;
+      document.getElementById('changeModalTitle').textContent = 'Edit Change Request — ' + (ch.crNumber || '');
+      document.getElementById('changePlatform').value = ch.platform || 'Azure NSG';
+      document.getElementById('changeRuleIds').value = ch.ruleIds || '';
+      document.getElementById('changeType').value = ch.changeType || 'Modification';
+      document.getElementById('changeRisk').value = ch.risk || 'Low';
+      document.getElementById('changeScheduled').value = ch.scheduled || '';
+      document.getElementById('changeCabStatus').value = ch.cabStatus || 'Pending';
+      document.getElementById('changeDescription').value = ch.description || '';
+      document.getElementById('changeRollback').value = ch.rollback || '';
+      document.getElementById('changeNotes').value = ch.notes || '';
+      document.getElementById('changeTicket').value = ch.fsTicket || '';
+      document.getElementById('changeCompleted').value = ch.completed || '';
+      updateSubmitButton(ch);
+      openModal('changeModal');
+    }
+
+    function updateSubmitButton(ch) {
+      const btn = document.getElementById('changeSubmitFsBtn');
+      if (data.config.freshserviceConfigured && (!ch || !ch.fsTicket)) {
+        btn.style.display = '';
+      } else {
+        btn.style.display = 'none';
+      }
+    }
+
+    async function saveChange() {
+      const ruleIds = document.getElementById('changeRuleIds').value.trim();
+      if (!ruleIds) { showToast('Rule ID(s) are required'); return; }
+      const editId = document.getElementById('changeEditId').value;
+      const now = new Date().toISOString();
+      const fields = {
+        platform: document.getElementById('changePlatform').value,
+        ruleIds,
+        changeType: document.getElementById('changeType').value,
+        risk: document.getElementById('changeRisk').value,
+        scheduled: document.getElementById('changeScheduled').value,
+        cabStatus: document.getElementById('changeCabStatus').value,
+        description: document.getElementById('changeDescription').value.trim(),
+        rollback: document.getElementById('changeRollback').value.trim(),
+        notes: document.getElementById('changeNotes').value.trim(),
+        fsTicket: document.getElementById('changeTicket').value.trim(),
+        completed: document.getElementById('changeCompleted').value,
+        updatedAt: now,
+        updatedBy: currentUser.email
+      };
+      if (editId) {
+        const ch = data.changes.find(x => x.id === editId);
+        if (ch) Object.assign(ch, fields);
+      } else {
+        data.changes.push({ id: genId(), crNumber: nextCrNumber(), submittedDate: now, ...fields, createdAt: now, createdBy: currentUser.email });
+      }
+      await saveData();
+      closeModal('changeModal');
+      showToast(editId ? 'Change request updated' : 'Change request created');
+      showPage('changes');
+    }
+
+    async function deleteChange(id) {
+      if (!confirm('Delete this change request?')) return;
+      data.changes = data.changes.filter(c => c.id !== id);
+      await saveData();
+      showToast('Change request deleted');
+      showPage('changes');
+    }
+
+    /* ============================================================
+       FRESHSERVICE INTEGRATION (via /api/db?action=freshservice proxy)
+       This endpoint must be provisioned by IT — see Settings page.
+       ============================================================ */
+    async function submitToFreshService() {
+      if (!data.config.freshserviceConfigured) {
+        showToast('FreshService not configured — see Settings');
+        return;
+      }
+      const editId = document.getElementById('changeEditId').value;
+      if (!editId) {
+        showToast('Save the change request first, then submit');
+        return;
+      }
+      const ch = data.changes.find(x => x.id === editId);
+      if (!ch) return;
+
+      try {
+        showToast('Submitting to FreshService...');
+        const payload = {
+          subject: `Firewall Change Request ${ch.crNumber}: ${ch.changeType} on ${ch.ruleIds}`,
+          description: (ch.description || '') + '\n\nRollback Plan:\n' + (ch.rollback || 'TBD') + '\n\nNotes:\n' + (ch.notes || ''),
+          priority: ch.risk === 'Critical' || ch.risk === 'High' ? 3 : 2,
+          status: 1,
+          change_type: ch.changeType,
+          risk: ch.risk,
+          custom_fields: {
+            cr_number: ch.crNumber,
+            affected_platform: ch.platform,
+            affected_rules: ch.ruleIds
+          }
+        };
+        const res = await fetch('/api/db?action=freshservice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('FreshService API returned ' + res.status);
+        const result = await res.json();
+        const ticketId = result.change && result.change.id ? String(result.change.id) : (result.id ? String(result.id) : null);
+        if (ticketId) {
+          ch.fsTicket = ticketId;
+          document.getElementById('changeTicket').value = ticketId;
+          await saveData();
+          showToast('Submitted! Ticket #' + ticketId);
+          updateSubmitButton(ch);
+        } else {
+          showToast('Submitted but no ticket ID returned');
+        }
+      } catch (e) {
+        console.error('FreshService submit failed:', e);
+        showToast('FreshService submit failed — check console');
+      }
+    }
+
+    /* ============================================================
+       IMPORT / EXPORT
+       ============================================================ */
+    function exportData() {
+      const payload = JSON.stringify({ ...data, exportedAt: new Date().toISOString() }, null, 2);
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'firewall-data-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Data exported');
+    }
+
+    function importData(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async function(e) {
+        try {
+          const payload = JSON.parse(e.target.result);
+          if (payload.rules && payload.findings) {
+            if (!confirm('Importing will replace ALL current data. Continue?')) return;
+            data = {
+              rules: payload.rules || [],
+              findings: payload.findings || [],
+              changes: payload.changes || [],
+              reviews: payload.reviews || [],
+              syncHistory: payload.syncHistory || [],
+              config: payload.config || { freshserviceConfigured: false, nextCrNumber: 1 }
+            };
+            await saveData();
+            showToast('Data imported');
+            showPage('dashboard');
+          } else {
+            showToast('Invalid file format');
+          }
+        } catch (err) {
+          showToast('Failed to parse file');
+        }
+      };
+      reader.readAsText(file);
+      event.target.value = '';
+    }
+  </script>
+</body>
+</html>
