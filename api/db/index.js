@@ -266,30 +266,70 @@ function s1NormalizeRule(r) {
   };
 }
 
+async function fetchSentinelOneAccountIds(host, token) {
+  const url = `https://${host}/web/api/v2.1/accounts?limit=100`;
+  const res = await curlGet(url, { 'Authorization': 'ApiToken ' + token });
+  if (res.status === 401) throw new Error('S1 401 on /accounts — token invalid or expired');
+  if (res.status === 403) throw new Error('S1 403 on /accounts — token lacks account-read scope');
+  if (res.status !== 200) throw new Error(`S1 /accounts ${res.status}: ${res.body.slice(0, 300)}`);
+  let payload;
+  try { payload = JSON.parse(res.body); }
+  catch (e) { throw new Error('S1 /accounts response not JSON'); }
+  const accounts = (payload.data || []).filter(a => a.state !== 'deleted');
+  return accounts.map(a => ({ id: String(a.id), name: a.name }));
+}
+
 async function fetchSentinelOneFirewallRules(host, token) {
+  // S1 firewall-control rules live at Account scope (or below). The endpoint
+  // returns 0 unless we explicitly tell it which scope. Discover all accounts
+  // the token can see, then query firewall-control for each.
+  const accounts = await fetchSentinelOneAccountIds(host, token);
+  if (!accounts.length) {
+    throw new Error('No accounts visible to this token — check Service User scope');
+  }
+
   const baseUrl = `https://${host}/web/api/v2.1/firewall-control`;
   const headers = { 'Authorization': 'ApiToken ' + token };
   const rules = [];
-  let cursor = null;
-  let page = 0;
-  const maxPages = 50; // safety cap; 50 pages * default 100 = 5000 rules
+  const perAccountSummary = [];
 
-  while (page < maxPages) {
-    const url = baseUrl + '?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
-    const res = await curlGet(url, headers);
-    if (res.status === 401) throw new Error('S1 401 — token invalid or expired');
-    if (res.status === 403) throw new Error('S1 403 — token lacks firewall-control scope');
-    if (res.status !== 200) throw new Error(`S1 ${res.status}: ${res.body.slice(0, 300)}`);
-    let payload;
-    try { payload = JSON.parse(res.body); }
-    catch (e) { throw new Error('S1 response not JSON'); }
-    const data = payload.data || [];
-    for (const r of data) rules.push(r);
-    cursor = (payload.pagination && payload.pagination.nextCursor) || null;
-    if (!cursor) break;
-    page++;
+  for (const acct of accounts) {
+    let cursor = null;
+    let page = 0;
+    const maxPages = 50;
+    let acctCount = 0;
+
+    while (page < maxPages) {
+      const url = baseUrl +
+        '?limit=100' +
+        '&accountIds=' + encodeURIComponent(acct.id) +
+        (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+      const res = await curlGet(url, headers);
+      if (res.status === 401) throw new Error('S1 401 — token invalid or expired');
+      if (res.status === 403) throw new Error('S1 403 — token lacks firewall-control scope');
+      if (res.status !== 200) throw new Error(`S1 ${res.status} on account ${acct.name}: ${res.body.slice(0, 300)}`);
+      let payload;
+      try { payload = JSON.parse(res.body); }
+      catch (e) { throw new Error('S1 response not JSON'); }
+      const data = payload.data || [];
+      for (const r of data) {
+        // Stamp the source account so we can show it in the UI / audit log
+        r._sourceAccountId = acct.id;
+        r._sourceAccountName = acct.name;
+        rules.push(r);
+      }
+      acctCount += data.length;
+      cursor = (payload.pagination && payload.pagination.nextCursor) || null;
+      if (!cursor) break;
+      page++;
+    }
+    perAccountSummary.push(`${acct.name}: ${acctCount}`);
   }
-  return rules.map(s1NormalizeRule);
+
+  // Stash the summary so the response body can show what we queried (useful for debugging)
+  const normalized = rules.map(s1NormalizeRule);
+  normalized._summary = perAccountSummary;
+  return normalized;
 }
 
 async function handleSentinelOneSync(context) {
@@ -301,10 +341,13 @@ async function handleSentinelOneSync(context) {
   }
   try {
     const rules = await fetchSentinelOneFirewallRules(host, token);
+    const summary = rules._summary || [];
+    // Strip the non-enumerable summary so it doesn't pollute the array shape
+    const cleanRules = Array.from(rules);
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: { rules, errors: [], syncedAt: new Date().toISOString() }
+      body: { rules: cleanRules, errors: [], summary, syncedAt: new Date().toISOString() }
     };
   } catch (e) {
     context.log.error('S1 sync failed:', e.message);
