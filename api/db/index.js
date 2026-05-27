@@ -30,15 +30,23 @@ function getContainers() {
 
 function curlGet(url, headers, maxTimeSec = 30) {
   return new Promise((resolve, reject) => {
-    const args = ['-s', '-w', '\n%{http_code}', '--max-time', String(maxTimeSec), url];
+    const args = ['-s', '-S', '-w', '\n%{http_code}', '--max-time', String(maxTimeSec), url];
     for (const [k, v] of Object.entries(headers)) {
       args.push('-H', k + ': ' + v);
     }
     execFile('curl', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err && !stdout) { reject(new Error('curl: ' + (stderr || err.message))); return; }
+      if (err && !stdout) {
+        reject(new Error('curl exec failed: ' + (stderr || err.message)));
+        return;
+      }
       const lines = (stdout || '').trim().split('\n');
-      const statusCode = parseInt(lines.pop(), 10);
-      resolve({ status: statusCode || 500, body: lines.join('\n') });
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      if (!statusCode || isNaN(statusCode)) {
+        resolve({ status: 0, body: 'curl status invalid (statusLine=' + statusLine + ', stderr=' + (stderr || '') + ')' });
+        return;
+      }
+      resolve({ status: statusCode, body: lines.join('\n') });
     });
   });
 }
@@ -541,13 +549,15 @@ async function handleZscalerZiaSync(context) {
   const url = `https://api.${cloud}/zia/api/v1/firewallFilteringRules`;
   try {
     const res = await curlGet(url, { 'Authorization': 'Bearer ' + token });
-    if (res.status === 401) throw new Error('ZIA 401 — token rejected, check client credentials');
-    if (res.status === 403) throw new Error('ZIA 403 — API client lacks Firewall read permission');
-    if (res.status !== 200) throw new Error(`ZIA ${res.status}: ${res.body.slice(0, 300)}`);
+    if (res.status === 401) throw new Error(`ZIA 401 at ${url} — token rejected. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 403) throw new Error(`ZIA 403 at ${url} — API client lacks Firewall read permission. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status !== 200) {
+      const bodyPreview = res.body ? res.body.slice(0, 500) : '(empty body)';
+      throw new Error(`ZIA ${res.status} at ${url}: ${bodyPreview}`);
+    }
     let payload;
     try { payload = JSON.parse(res.body); }
-    catch (e) { throw new Error('ZIA response not JSON'); }
-    // Endpoint returns an array directly, not wrapped
+    catch (e) { throw new Error('ZIA response not JSON: ' + (res.body || '').slice(0, 200)); }
     const rawRules = Array.isArray(payload) ? payload : (payload.list || payload.rules || payload.data || []);
     const rules = rawRules.map(ziaNormalizeRule);
     context.res = {
@@ -559,6 +569,46 @@ async function handleZscalerZiaSync(context) {
     context.log.error('ZIA sync failed:', e.message);
     context.res = { status: 500, body: { error: 'ZIA fetch failed: ' + e.message } };
   }
+}
+
+async function handleZiaDebugRules(context) {
+  const cloud = process.env.ZSCALER_CLOUD;
+  if (!cloud) {
+    context.res = { status: 500, body: { error: 'ZSCALER_CLOUD not configured' } };
+    return;
+  }
+  let token;
+  try { token = await getZiaToken(); }
+  catch (e) {
+    context.res = { status: 500, body: { error: 'token: ' + e.message } };
+    return;
+  }
+
+  // Try several possible endpoint paths — OneAPI tenants may use any of these.
+  // Source: Zscaler help docs vary by tenant generation.
+  const candidates = [
+    `https://api.${cloud}/zia/api/v1/firewallFilteringRules`,
+    `https://api.zsapi.net/zia/api/v1/firewallFilteringRules`,
+    `https://api.${cloud}/zia/api/v1/firewallDnatRules`,
+    `https://api.zsapi.net/zia/api/v1/firewallDnatRules`,
+    // Some tenants expose firewall rules under a /policy path
+    `https://api.${cloud}/zia/api/v1/firewallFilteringRules?pageSize=1`
+  ];
+
+  const results = [];
+  for (const url of candidates) {
+    try {
+      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' });
+      results.push({
+        url,
+        status: res.status,
+        bodyPreview: (res.body || '').slice(0, 250)
+      });
+    } catch (e) {
+      results.push({ url, error: e.message });
+    }
+  }
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: { cloud, attempts: results } };
 }
 
 /* ============================================================
@@ -661,6 +711,10 @@ module.exports = async function (context, req) {
           }
         }
         context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
+        return;
+      }
+      if (action === 'zia-debug-rules') {
+        await handleZiaDebugRules(context);
         return;
       }
       if (action === 'token-status') {
