@@ -568,46 +568,6 @@ async function handleZscalerZiaSync(context) {
   }
 }
 
-async function handleZiaDebugRules(context) {
-  const cloud = process.env.ZSCALER_CLOUD;
-  if (!cloud) {
-    context.res = { status: 500, body: { error: 'ZSCALER_CLOUD not configured' } };
-    return;
-  }
-  let token;
-  try { token = await getZiaToken(); }
-  catch (e) {
-    context.res = { status: 500, body: { error: 'token: ' + e.message } };
-    return;
-  }
-
-  // Try several possible endpoint paths — OneAPI tenants may use any of these.
-  // Source: Zscaler help docs vary by tenant generation.
-  const candidates = [
-    `https://api.${cloud}/zia/api/v1/firewallFilteringRules`,
-    `https://api.zsapi.net/zia/api/v1/firewallFilteringRules`,
-    `https://api.${cloud}/zia/api/v1/firewallDnatRules`,
-    `https://api.zsapi.net/zia/api/v1/firewallDnatRules`,
-    // Some tenants expose firewall rules under a /policy path
-    `https://api.${cloud}/zia/api/v1/firewallFilteringRules?pageSize=1`
-  ];
-
-  const results = [];
-  for (const url of candidates) {
-    try {
-      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' });
-      results.push({
-        url,
-        status: res.status,
-        bodyPreview: (res.body || '').slice(0, 250)
-      });
-    } catch (e) {
-      results.push({ url, error: e.message });
-    }
-  }
-  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: { cloud, attempts: results } };
-}
-
 /* ============================================================
    TOKEN STATUS — surfaces SentinelOne token expiration to the UI.
    Returns days remaining and an alert level. No secrets returned.
@@ -670,48 +630,6 @@ module.exports = async function (context, req) {
       }
       if (action === 'zscaler-zia') {
         await handleZscalerZiaSync(context);
-        return;
-      }
-      if (action === 'zia-debug') {
-        // Diagnostic: show what env vars the SWA sees + raw token response
-        const cid = process.env.ZSCALER_CLIENT_ID || '';
-        const cs = process.env.ZSCALER_CLIENT_SECRET || '';
-        const vd = process.env.ZSCALER_VANITY_DOMAIN || '';
-        const cloud = process.env.ZSCALER_CLOUD || '';
-        const out = {
-          env: {
-            ZSCALER_CLIENT_ID_present: !!cid,
-            ZSCALER_CLIENT_ID_length: cid.length,
-            ZSCALER_CLIENT_ID_first8: cid.slice(0, 8),
-            ZSCALER_CLIENT_SECRET_present: !!cs,
-            ZSCALER_CLIENT_SECRET_length: cs.length,
-            ZSCALER_VANITY_DOMAIN: vd,
-            ZSCALER_CLOUD: cloud
-          },
-          tokenAttempt: null
-        };
-        if (cid && cs && vd) {
-          const tokenUrl = `https://${vd}.zslogin.net/oauth2/v1/token`;
-          const form =
-            'grant_type=client_credentials' +
-            '&client_id=' + encodeURIComponent(cid) +
-            '&client_secret=' + encodeURIComponent(cs);
-          try {
-            const res = await curlPostForm(tokenUrl, form);
-            out.tokenAttempt = {
-              url: tokenUrl,
-              status: res.status,
-              bodyPreview: (res.body || '').slice(0, 500)
-            };
-          } catch (e) {
-            out.tokenAttempt = { url: tokenUrl, error: e.message };
-          }
-        }
-        context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
-        return;
-      }
-      if (action === 'zia-debug-rules') {
-        await handleZiaDebugRules(context);
         return;
       }
       if (action === 'token-status') {
