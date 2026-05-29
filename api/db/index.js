@@ -124,6 +124,173 @@ async function getArmToken() {
 }
 
 /* ============================================================
+   MICROSOFT GRAPH TOKEN — same service principal, different scope.
+   Requires the app registration to have Group.Read.All and
+   GroupMember.Read.All on Microsoft Graph (application permissions,
+   admin-consented).
+   ============================================================ */
+
+let cachedGraphToken = null;
+let cachedGraphTokenExpiry = 0;
+
+async function getGraphToken() {
+  const now = Date.now();
+  if (cachedGraphToken && now < cachedGraphTokenExpiry - 60_000) return cachedGraphToken;
+
+  const tenantId = process.env.AZURE_TENANT_ID;
+  const clientId = process.env.AZURE_CLIENT_ID;
+  const clientSecret = process.env.AZURE_CLIENT_SECRET;
+  if (!tenantId || !clientId || !clientSecret) {
+    throw new Error('Service principal not configured (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET)');
+  }
+
+  const url = `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
+  const form =
+    'grant_type=client_credentials' +
+    '&client_id=' + encodeURIComponent(clientId) +
+    '&client_secret=' + encodeURIComponent(clientSecret) +
+    '&scope=' + encodeURIComponent('https://graph.microsoft.com/.default');
+
+  const res = await curlPostForm(url, form);
+  if (res.status !== 200) {
+    throw new Error('Graph token request failed: HTTP ' + res.status + ' ' + res.body.slice(0, 300));
+  }
+  let parsed;
+  try { parsed = JSON.parse(res.body); }
+  catch (e) { throw new Error('Graph token response was not JSON'); }
+  if (!parsed.access_token) throw new Error('No access_token in Graph response');
+
+  cachedGraphToken = parsed.access_token;
+  cachedGraphTokenExpiry = now + (parsed.expires_in || 3600) * 1000;
+  return cachedGraphToken;
+}
+
+/* ============================================================
+   GRAPH GROUPS SYNC — fetch all security groups with owners
+   and members via Microsoft Graph API.
+
+   Required app registration permissions (application, admin-consented):
+     Group.Read.All
+     GroupMember.Read.All
+     User.Read.All (to resolve member displayNames)
+
+   Returns groups[], each with:
+     groupId, displayName, description, mailNickname,
+     groupTypes, securityEnabled, membershipRuleDescription,
+     owners[], members[]
+   ============================================================ */
+
+async function graphGetAllPages(token, url) {
+  const results = [];
+  let nextUrl = url;
+  let pages = 0;
+  const maxPages = 50;
+  while (nextUrl && pages < maxPages) {
+    const res = await curlGet(nextUrl, {
+      'Authorization': 'Bearer ' + token,
+      'Accept': 'application/json',
+      'ConsistencyLevel': 'eventual'
+    }, 30);
+    if (res.status === 401) throw new Error('Graph 401 — token invalid or app permissions not consented');
+    if (res.status === 403) throw new Error('Graph 403 — app lacks required permissions (Group.Read.All, GroupMember.Read.All, User.Read.All)');
+    if (res.status !== 200) throw new Error(`Graph ${res.status}: ${res.body.slice(0, 300)}`);
+    let payload;
+    try { payload = JSON.parse(res.body); }
+    catch (e) { throw new Error('Graph response not JSON'); }
+    const value = payload.value || [];
+    results.push(...value);
+    nextUrl = payload['@odata.nextLink'] || null;
+    pages++;
+  }
+  return results;
+}
+
+function normalizePrincipal(p) {
+  const type = p['@odata.type'] || '';
+  return {
+    id: p.id,
+    displayName: p.displayName || '(no name)',
+    mail: p.mail || p.userPrincipalName || '',
+    type: type.includes('servicePrincipal') ? 'ServicePrincipal'
+        : type.includes('group') ? 'Group'
+        : 'User'
+  };
+}
+
+async function fetchGraphGroups() {
+  const token = await getGraphToken();
+
+  // Fetch all groups — filter to securityEnabled for relevance, but include
+  // M365 groups too since they often carry access rights.
+  // $select limits payload size; $count+ConsistencyLevel needed for advanced filters.
+  const groupsUrl = 'https://graph.microsoft.com/v1.0/groups'
+    + '?$select=id,displayName,description,mailNickname,groupTypes,securityEnabled,membershipRule,membershipRuleProcessingState,createdDateTime'
+    + '&$top=100';
+
+  const rawGroups = await graphGetAllPages(token, groupsUrl);
+
+  const groups = [];
+  const errors = [];
+
+  for (const g of rawGroups) {
+    // Fetch owners
+    let owners = [];
+    try {
+      const ownersUrl = `https://graph.microsoft.com/v1.0/groups/${g.id}/owners?$select=id,displayName,mail,userPrincipalName`;
+      const rawOwners = await graphGetAllPages(token, ownersUrl);
+      owners = rawOwners.map(normalizePrincipal);
+    } catch (e) {
+      errors.push({ groupId: g.id, groupName: g.displayName, field: 'owners', error: e.message });
+    }
+
+    // Fetch members (users + service principals; nested groups not expanded here)
+    let members = [];
+    try {
+      const membersUrl = `https://graph.microsoft.com/v1.0/groups/${g.id}/members?$select=id,displayName,mail,userPrincipalName`;
+      const rawMembers = await graphGetAllPages(token, membersUrl);
+      members = rawMembers.map(normalizePrincipal);
+    } catch (e) {
+      errors.push({ groupId: g.id, groupName: g.displayName, field: 'members', error: e.message });
+    }
+
+    const isDynamic = Array.isArray(g.groupTypes) && g.groupTypes.includes('DynamicMembership');
+    const isM365 = Array.isArray(g.groupTypes) && g.groupTypes.includes('Unified');
+
+    groups.push({
+      groupId: g.id,
+      displayName: g.displayName || '(unnamed)',
+      description: g.description || '',
+      mailNickname: g.mailNickname || '',
+      securityEnabled: !!g.securityEnabled,
+      isM365,
+      isDynamic,
+      membershipRule: g.membershipRule || '',
+      createdDateTime: g.createdDateTime || '',
+      ownerCount: owners.length,
+      memberCount: members.length,
+      owners,
+      members
+    });
+  }
+
+  return { groups, errors, syncedAt: new Date().toISOString() };
+}
+
+async function handleGraphGroupsSync(context) {
+  try {
+    const result = await fetchGraphGroups();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result)
+    };
+  } catch (e) {
+    context.log.error('Graph groups sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    AZURE NSG SYNC — list rules across each subscription in
    AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs)
    ============================================================ */
@@ -1136,6 +1303,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'auto-sync') {
         await handleAutoSync(context, req);
+        return;
+      }
+      if (action === 'graph-groups') {
+        await handleGraphGroupsSync(context);
         return;
       }
       if (action === 'freshservice') {
