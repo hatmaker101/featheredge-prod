@@ -3066,6 +3066,7 @@
     let idData = {
       groups: [],        // synced from Graph — each has groupId, displayName, members[], owners[], compliance, etc.
       roles: [],         // synced from ARM — Azure RBAC role assignments
+      directoryRoles: [], // synced from Graph — Entra ID directory roles (Global Admin, etc.)
       roleReviews: [],   // per-assignment review records
       reviews: [],       // manual review records
       findings: [],      // audit findings
@@ -3100,6 +3101,7 @@
         idData = stored;
         idData.groups = idData.groups || [];
         idData.roles = idData.roles || [];
+        idData.directoryRoles = idData.directoryRoles || [];
         idData.roleReviews = idData.roleReviews || [];
         idData.reviews = idData.reviews || [];
         idData.findings = idData.findings || [];
@@ -3121,6 +3123,11 @@
           groups: idData.groups.map(g => {
             const { members, owners, ...rest } = g;
             return rest;
+          }),
+          // Strip member arrays from directory roles — they're always re-fetched on sync
+          directoryRoles: (idData.directoryRoles||[]).map(r => {
+            const { members, ...rest } = r;
+            return { ...rest, memberCount: r.memberCount ?? (members||[]).length };
           })
         };
         await IdStorage.save(payload);
@@ -3821,8 +3828,9 @@
       c.innerHTML = `
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
-            <span class="section-title" style="margin-bottom:0;">Azure Role Assignments</span>
-            <span class="hh-badge hh-badge-neutral">${idData.roles.length} total</span>
+            <span class="section-title" style="margin-bottom:0;">Azure Roles</span>
+            <span class="hh-badge hh-badge-neutral">${idData.roles.length} ARM assignments</span>
+            ${(idData.directoryRoles||[]).length ? `<span class="hh-badge hh-badge-danger">${(idData.directoryRoles||[]).filter(r=>r.isPrivileged).length} privileged dir roles</span>` : ''}
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoles()">🔄 Sync Roles</button>
@@ -3845,8 +3853,66 @@
             </select>
           </div>
         </div>
+
+        ${/* ---- Privileged Directory Roles section ---- */
+          (idData.directoryRoles||[]).length === 0 ? '' : (() => {
+            const privileged = (idData.directoryRoles||[]).filter(r => r.isPrivileged).sort((a,b) => (b.memberCount||0) - (a.memberCount||0));
+            const other = (idData.directoryRoles||[]).filter(r => !r.isPrivileged).sort((a,b) => a.roleName.localeCompare(b.roleName));
+            const renderDirRoleCard = (role) => {
+              const comp = role.compliance || 'Needs Review';
+              const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : 'hh-badge-warning';
+              const lastRev = (idData.roleReviews||[]).filter(v => v.assignmentId === role.roleId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
+              const members = role.members || [];
+              return `<div class="hh-card" style="margin-bottom:12px;${role.isPrivileged ? 'border-left:3px solid var(--hh-danger);' : ''}">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
+                  <div>
+                    <div style="font-weight:600;font-size:14px;">${escapeHtml(role.roleName)}${role.isPrivileged ? ' <span class="hh-badge hh-badge-danger" style="font-size:10px;">Privileged</span>' : ''}</div>
+                    ${role.description ? `<div style="font-size:12px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(role.description.slice(0,120))}</div>` : ''}
+                  </div>
+                  <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+                    <span class="hh-badge ${compClass}">${comp}</span>
+                    ${lastRev ? `<span style="font-size:11px;color:var(--hh-text-light);">Reviewed ${fmtDate(lastRev.createdAt)}</span>` : ''}
+                    <button class="hh-btn hh-btn-sm" onclick="approveDirRole('${role.roleId}')">✓ Approve</button>
+                    <button class="hh-btn hh-btn-sm" style="background:var(--hh-danger);color:#fff;" onclick="flagDirRole('${role.roleId}')">⚑ Flag</button>
+                  </div>
+                </div>
+                ${members.length === 0
+                  ? `<div style="margin-top:8px;font-size:12px;color:var(--hh-text-light);">No members</div>`
+                  : `<div style="margin-top:10px;overflow-x:auto;">
+                    <table class="hh-table" style="font-size:12px;">
+                      <thead><tr><th>Name</th><th>UPN / Identity</th><th>Type</th></tr></thead>
+                      <tbody>
+                        ${members.map(m => `<tr>
+                          <td style="font-weight:500;">${escapeHtml(m.displayName || '—')}</td>
+                          <td style="color:var(--hh-text-light);">${escapeHtml(m.upn || '—')}</td>
+                          <td>${m.type === 'User' ? '👤' : m.type === 'Group' ? '👥' : '⚙️'} ${escapeHtml(m.type)}</td>
+                        </tr>`).join('')}
+                      </tbody>
+                    </table>
+                  </div>`
+                }
+              </div>`;
+            };
+            return `
+              <div style="margin-bottom:24px;">
+                <div style="font-size:13px;font-weight:600;color:var(--hh-danger);margin-bottom:10px;display:flex;align-items:center;gap:8px;">
+                  ⚠️ Privileged Directory Roles (${privileged.length})
+                  <span style="font-size:11px;font-weight:400;color:var(--hh-text-light);">Global Admin, Security Admin, and other high-privilege Entra ID roles — require quarterly review</span>
+                </div>
+                ${privileged.map(renderDirRoleCard).join('')}
+                ${other.length > 0 ? `
+                  <details style="margin-top:16px;">
+                    <summary style="cursor:pointer;font-size:13px;font-weight:500;color:var(--hh-text-light);padding:4px 0;">Other Directory Roles (${other.length})</summary>
+                    <div style="margin-top:10px;">${other.map(renderDirRoleCard).join('')}</div>
+                  </details>
+                ` : ''}
+              </div>
+              <div style="font-size:13px;font-weight:600;color:var(--hh-dark);margin-bottom:10px;">Azure ARM Role Assignments (${idData.roles.length})</div>`;
+          })()
+        }
+
         ${filtered.length === 0
-          ? `<div class="hh-state"><span>${idData.roles.length === 0 ? 'No role assignments synced yet — click Sync Roles to pull from Azure ARM.' : 'No assignments match the current filters.'}</span></div>`
+          ? `<div class="hh-state"><span>${idData.roles.length === 0 ? 'No ARM role assignments synced yet — click Sync Roles to pull from Azure.' : 'No assignments match the current filters.'}</span></div>`
           : `<div style="overflow-x:auto;">
             <table class="hh-table">
               <thead><tr>
@@ -3897,24 +3963,23 @@
     async function syncAzureRoles() {
       const btn = document.getElementById('idRolesSyncBtn');
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
-      showToast('Syncing Azure role assignments…');
+      showToast('Syncing Azure role assignments and directory roles…');
       try {
         const res = await fetch('/api/db?action=azure-roles');
         if (!res.ok) throw new Error('Proxy returned ' + res.status);
         const payload = await res.json();
         if (payload.error) throw new Error(payload.error);
 
-        const incoming = payload.assignments || [];
-        if (!incoming.length) { showToast('Sync returned no role assignments'); return; }
-
         const now = new Date().toISOString();
+
+        // --- Merge ARM role assignments ---
+        const incoming = payload.assignments || [];
         let added = 0, updated = 0;
         const incomingIds = new Set(incoming.map(a => a.assignmentId));
 
         for (const inc of incoming) {
           const existing = idData.roles.find(r => r.assignmentId === inc.assignmentId);
           if (existing) {
-            // Update technical fields, preserve compliance/review state
             existing.principalName = inc.principalName;
             existing.principalEmail = inc.principalEmail;
             existing.principalType = inc.principalType;
@@ -3933,18 +3998,34 @@
             added++;
           }
         }
-        // Mark removed assignments as Stale
         for (const r of idData.roles) {
-          if (!incomingIds.has(r.assignmentId) && r.compliance !== 'Stale') {
-            r.compliance = 'Stale';
-            r.staleSince = now;
+          if (!incomingIds.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
+        }
+
+        // --- Merge directory roles (replace wholesale — members are always current) ---
+        const incomingDirRoles = payload.directoryRoles || [];
+        idData.directoryRoles = idData.directoryRoles || [];
+        for (const inc of incomingDirRoles) {
+          const existing = idData.directoryRoles.find(r => r.roleId === inc.roleId);
+          if (existing) {
+            // Preserve compliance/review state; update member list and counts
+            existing.roleName = inc.roleName;
+            existing.description = inc.description;
+            existing.memberCount = inc.memberCount;
+            existing.members = inc.members;
+            existing.isPrivileged = inc.isPrivileged;
+            existing.lastSyncedAt = now;
+          } else {
+            idData.directoryRoles.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
           }
         }
+
         idData.rolesyncHistory = idData.rolesyncHistory || [];
-        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, total: incoming.length, added, updated, errors: (payload.errors || []).length });
+        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, armTotal: incoming.length, armAdded: added, armUpdated: updated, dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
 
         await saveIdData();
-        showToast(`Role sync complete: ${incoming.length} assignments (${added} new, ${updated} updated).`);
+        const dirMsg = incomingDirRoles.length ? ` + ${incomingDirRoles.length} directory roles` : '';
+        showToast(`Sync complete: ${incoming.length} ARM assignments (${added} new)${dirMsg}.`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('Role sync failed:', e);
@@ -3952,6 +4033,37 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Roles'; }
       }
+    }
+
+    function approveDirRole(roleId) {
+      const r = (idData.directoryRoles||[]).find(x => x.roleId === roleId);
+      if (!r) return;
+      const now = new Date().toISOString();
+      r.compliance = 'Compliant';
+      r.lastReviewedAt = now;
+      r.lastReviewedBy = currentUser.email;
+      idData.roleReviews = idData.roleReviews || [];
+      idData.roleReviews.push({ id: idGenId(), assignmentId: roleId, roleName: r.roleName, action: 'Approved — Directory Role', createdAt: now, createdBy: currentUser.email });
+      saveIdData().then(() => {
+        showToast(`Approved: ${r.roleName} (${r.memberCount} members)`);
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      });
+    }
+
+    function flagDirRole(roleId) {
+      const r = (idData.directoryRoles||[]).find(x => x.roleId === roleId);
+      if (!r) return;
+      document.getElementById('idFindingGroupId').value = '';
+      document.getElementById('idFindingGroupName').value = `Directory Role — ${r.roleName}`;
+      document.getElementById('idFindingRisk').value = r.isPrivileged ? 'High' : 'Medium';
+      document.getElementById('idFindingStatus').value = 'Open';
+      document.getElementById('idFindingDescription').value =
+        `Directory role "${r.roleName}" has ${r.memberCount} member(s) and requires review. ` +
+        (r.members||[]).map(m => m.displayName + (m.upn ? ` (${m.upn})` : '')).join(', ');
+      document.getElementById('idFindingRecommendation').value =
+        'Verify all members are authorised to hold this role. Remove any accounts that no longer require it. Confirm break-glass accounts are appropriately secured.';
+      document.getElementById('idFindingModal').dataset.assignmentId = roleId;
+      document.getElementById('idFindingModal').style.display = 'flex';
     }
 
     function approveRoleAssignment(assignmentId) {
