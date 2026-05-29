@@ -624,14 +624,35 @@
 
     async function saveData() { await Storage.save(DOC_NAME, data); }
 
+    // Live integration status from the server (token-status endpoint).
+    // Refreshed on init + when settings page renders. Source of truth for
+    // whether FreshService submit / sync buttons should be enabled.
+    let integrationStatus = { azure: { configured: false }, sentinelone: { configured: false }, zscaler: { configured: false }, freshservice: { configured: false } };
+
+    async function refreshIntegrationStatus() {
+      try {
+        const res = await fetch('/api/db?action=token-status');
+        if (!res.ok) return;
+        const s = await res.json();
+        integrationStatus = {
+          azure: s.azure || { configured: false },
+          sentinelone: s.sentinelone || { configured: false },
+          zscaler: s.zscaler || { configured: false },
+          freshservice: s.freshservice || { configured: false }
+        };
+      } catch (e) { /* leave stale */ }
+    }
+
     async function init() {
       currentUser = await getCurrentUser();
       document.getElementById('userDisplay').textContent = currentUser.name;
 
+      // Fire integration status check in parallel with stored-data load
+      const statusPromise = refreshIntegrationStatus();
+
       const stored = await Storage.load(DOC_NAME);
       if (stored && stored.rules) {
         data = stored;
-        // Ensure all top-level arrays exist
         data.rules = data.rules || [];
         data.findings = data.findings || [];
         data.changes = data.changes || [];
@@ -645,6 +666,8 @@
         data.reviews = [];
         await saveData();
       }
+
+      await statusPromise;
 
       document.getElementById('loadingState').style.display = 'none';
       document.getElementById('mainLayout').style.display = 'grid';
@@ -1088,7 +1111,7 @@
 
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
-            <span style="font-size:13px; color:var(--hh-text-light);">${data.config.freshserviceConfigured ? '✅ FreshService connected' : '⚠️ FreshService not configured'}</span>
+            <span style="font-size:13px; color:var(--hh-text-light);">${integrationStatus.freshservice.configured ? '✅ FreshService connected — change requests can be submitted directly' : '⚠️ FreshService not configured — see Settings to set up the proxy'}</span>
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" onclick="openChangeModal()">+ New Change Request</button>
@@ -1113,7 +1136,7 @@
                       <td>${escapeHtml(ch.changeType || '—')}</td>
                       <td><span class="hh-badge risk-${(ch.risk||'').toLowerCase()}">${escapeHtml(ch.risk || '—')}</span></td>
                       <td>${cabStatusBadge(ch.cabStatus)}</td>
-                      <td class="mono">${escapeHtml(ch.fsTicket || '—')}</td>
+                      <td class="mono">${ch.fsUrl ? `<a href="${escapeHtml(ch.fsUrl)}" target="_blank" rel="noopener">${escapeHtml(ch.fsTicket || '—')}</a>` : escapeHtml(ch.fsTicket || '—')}</td>
                       <td>${fmtDate(ch.scheduled)}</td>
                       <td style="white-space:nowrap;">
                         <button class="hh-btn hh-btn-sm" onclick="editChange('${ch.id}')">View / Edit</button>
@@ -1221,29 +1244,14 @@
         <div class="hh-card" style="margin-bottom: 20px;">
           <div class="hh-card-header"><span class="hh-card-title">📤 FreshService Integration</span></div>
           <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:16px;">
-            ${data.config.freshserviceConfigured ?
-              '✅ Connected. Change requests can be auto-submitted to FreshService.' :
-              '⚠️ Not yet configured. Once IT enables the <code>/api/db?action=freshservice</code> proxy and the API key is set in Cosmos config, this section will activate. Until then, change requests are saved locally and the FreshService ticket number can be added manually after the ticket is created.'
+            ${integrationStatus.freshservice.configured ?
+              '✅ Connected. Change requests submitted from this app will create FreshService Changes directly. Endpoint: <code>POST /api/db?action=freshservice</code>' :
+              '⚠️ Not yet configured. Once <code>FRESHSERVICE_DOMAIN</code> and <code>FRESHSERVICE_API_KEY</code> are set in the SWA Application Settings, this section will activate. Until then, change requests are saved locally and the FreshService ticket number can be added manually after the ticket is created.'
             }
           </p>
-          <div class="hh-field">
-            <label class="hh-label">FreshService Domain (e.g., hummingbird.freshservice.com)</label>
-            <input type="text" class="hh-input" id="fsDomain" value="${escapeHtml(data.config.fsDomain || '')}" placeholder="hummingbird.freshservice.com">
-          </div>
-          <div class="hh-field">
-            <label class="hh-label">Default Group / Workspace ID (optional)</label>
-            <input type="text" class="hh-input" id="fsGroup" value="${escapeHtml(data.config.fsGroup || '')}" placeholder="Optional group id">
-          </div>
-          <div class="hh-field">
-            <label class="hh-label" style="display:flex;align-items:center;gap:8px;font-weight:normal;">
-              <input type="checkbox" id="fsEnabled" ${data.config.freshserviceConfigured ? 'checked' : ''}>
-              Mark FreshService as configured (IT has set up the API proxy)
-            </label>
-          </div>
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">
-            <strong>Note:</strong> The actual FreshService API key is stored server-side in Cosmos DB by IT — never in this page. Per HH policy, no API keys go in the HTML.
+            <strong>How it works:</strong> The proxy maps Featheredge change-request fields to FreshService's <code>/api/v2/changes</code> schema, defaults change_type to <strong>Standard</strong>, and maps risk to FreshService's risk/priority/impact codes. The API key is stored in SWA app settings — never in this page or in browser storage.
           </p>
-          <button class="hh-btn hh-btn-primary" onclick="saveSettings()">Save Settings</button>
         </div>
 
         <div class="hh-card" style="margin-bottom: 20px;">
@@ -1279,6 +1287,13 @@
         const res = await fetch('/api/db?action=token-status');
         if (!res.ok) throw new Error('status ' + res.status);
         const s = await res.json();
+        // Also refresh the global cache so submit buttons etc. update in real time
+        integrationStatus = {
+          azure: s.azure || { configured: false },
+          sentinelone: s.sentinelone || { configured: false },
+          zscaler: s.zscaler || { configured: false },
+          freshservice: s.freshservice || { configured: false }
+        };
         const parts = [];
 
         // Azure
@@ -1312,19 +1327,17 @@
           parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>Zscaler ZIA OneAPI</strong></span><span class="hh-badge hh-badge-neutral">Not configured</span></div>');
         }
 
-        body.innerHTML = parts.join('') + '<div style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">Token rotation: edit the relevant SWA Application Setting (<code>SENTINELONE_API_TOKEN</code>, <code>AZURE_CLIENT_SECRET</code>, <code>ZSCALER_CLIENT_SECRET</code>) when the existing credential is rotated. Update the matching <code>*_EXPIRES_AT</code> setting at the same time.</div>';
+        // FreshService
+        if (s.freshservice && s.freshservice.configured) {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>FreshService</strong> — API key auth on agent profile</span><span class="hh-badge hh-badge-success">Configured</span></div>');
+        } else {
+          parts.push('<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--hh-border-light);"><span><strong>FreshService</strong></span><span class="hh-badge hh-badge-neutral">Not configured</span></div>');
+        }
+
+        body.innerHTML = parts.join('') + '<div style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">Token rotation: edit the relevant SWA Application Setting (<code>SENTINELONE_API_TOKEN</code>, <code>AZURE_CLIENT_SECRET</code>, <code>ZSCALER_CLIENT_SECRET</code>, <code>FRESHSERVICE_API_KEY</code>) when the existing credential is rotated. Update the matching <code>*_EXPIRES_AT</code> setting at the same time.</div>';
       } catch (e) {
         body.innerHTML = '<span style="color:var(--hh-text-light);">Unable to load token status (proxy may not be deployed yet)</span>';
       }
-    }
-
-    async function saveSettings() {
-      data.config.fsDomain = document.getElementById('fsDomain').value.trim();
-      data.config.fsGroup = document.getElementById('fsGroup').value.trim();
-      data.config.freshserviceConfigured = document.getElementById('fsEnabled').checked;
-      await saveData();
-      showToast('Settings saved');
-      showPage('settings');
     }
 
     async function saveSourceSettings() {
@@ -2197,8 +2210,15 @@
 
     function updateSubmitButton(ch) {
       const btn = document.getElementById('changeSubmitFsBtn');
-      if (data.config.freshserviceConfigured && (!ch || !ch.fsTicket)) {
+      if (!btn) return;
+      if (integrationStatus.freshservice.configured && (!ch || !ch.fsTicket)) {
         btn.style.display = '';
+        btn.disabled = false;
+      } else if (ch && ch.fsTicket) {
+        // Already submitted — show but allow re-submit with confirm
+        btn.style.display = '';
+        btn.disabled = false;
+        btn.title = 'Already submitted as #' + ch.fsTicket;
       } else {
         btn.style.display = 'none';
       }
@@ -2246,13 +2266,11 @@
 
     /* ============================================================
        FRESHSERVICE INTEGRATION (via /api/db?action=freshservice proxy)
-       This endpoint must be provisioned by IT — see Settings page.
+       Backend reads FRESHSERVICE_DOMAIN + FRESHSERVICE_API_KEY from
+       SWA app settings. Frontend just sends the CR fields verbatim;
+       proxy does field mapping and ITIL code translation.
        ============================================================ */
     async function submitToFreshService() {
-      if (!data.config.freshserviceConfigured) {
-        showToast('FreshService not configured — see Settings');
-        return;
-      }
       const editId = document.getElementById('changeEditId').value;
       if (!editId) {
         showToast('Save the change request first, then submit');
@@ -2260,33 +2278,44 @@
       }
       const ch = data.changes.find(x => x.id === editId);
       if (!ch) return;
+      if (ch.fsTicket) {
+        if (!confirm('This CR already has FreshService ticket #' + ch.fsTicket + '. Submit again as a new ticket?')) return;
+      }
 
       try {
         showToast('Submitting to FreshService...');
+        // Send the CR fields straight through; proxy maps to FreshService schema.
         const payload = {
-          subject: `Firewall Change Request ${ch.crNumber}: ${ch.changeType} on ${ch.ruleIds}`,
-          description: (ch.description || '') + '\n\nRollback Plan:\n' + (ch.rollback || 'TBD') + '\n\nNotes:\n' + (ch.notes || ''),
-          priority: ch.risk === 'Critical' || ch.risk === 'High' ? 3 : 2,
-          status: 1,
-          change_type: ch.changeType,
+          crNumber: ch.crNumber,
+          platform: ch.platform,
+          ruleIds: ch.ruleIds,
+          changeType: ch.changeType,
           risk: ch.risk,
-          custom_fields: {
-            cr_number: ch.crNumber,
-            affected_platform: ch.platform,
-            affected_rules: ch.ruleIds
-          }
+          scheduled: ch.scheduled,
+          description: ch.description,
+          rollback: ch.rollback,
+          notes: ch.notes
         };
         const res = await fetch('/api/db?action=freshservice', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        if (!res.ok) throw new Error('FreshService API returned ' + res.status);
-        const result = await res.json();
-        const ticketId = result.change && result.change.id ? String(result.change.id) : (result.id ? String(result.id) : null);
+        let result = {};
+        try { result = await res.json(); } catch (e) { /* leave empty */ }
+        if (!res.ok) {
+          const errMsg = (result && result.error) ? result.error : ('HTTP ' + res.status);
+          throw new Error(errMsg);
+        }
+        const ticketId = result.displayId || result.id;
         if (ticketId) {
-          ch.fsTicket = ticketId;
-          document.getElementById('changeTicket').value = ticketId;
+          ch.fsTicket = String(ticketId);
+          ch.fsUrl = result.url || '';
+          ch.cabStatus = 'Pending';
+          ch.submittedDate = result.createdAt || new Date().toISOString();
+          ch.updatedAt = new Date().toISOString();
+          ch.updatedBy = currentUser.email;
+          document.getElementById('changeTicket').value = ch.fsTicket;
           await saveData();
           showToast('Submitted! Ticket #' + ticketId);
           updateSubmitButton(ch);
@@ -2295,7 +2324,7 @@
         }
       } catch (e) {
         console.error('FreshService submit failed:', e);
-        showToast('FreshService submit failed — check console');
+        showToast('FreshService submit failed: ' + (e.message || 'check console'));
       }
     }
 
