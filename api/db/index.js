@@ -277,12 +277,37 @@ async function fetchGraphGroups() {
   for (let i = 0; i < partialGroups.length; i += BATCH) {
     const batch = partialGroups.slice(i, i + BATCH);
     await Promise.all(batch.map(async (pg) => {
-      // Members
+      // Members — fetch users/SPs and devices separately so device-specific
+      // fields (OS, trustType, etc.) are returned. The base /members endpoint
+      // only returns directory object properties regardless of $select.
       try {
-        const url = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/members?$select=id,displayName,mail,userPrincipalName,operatingSystem,operatingSystemVersion,deviceId,trustType&$top=999';
-        const raw = await graphGetAllPages(token, url);
-        pg.members = raw.map(normalizePrincipal);
+        const userUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
+          + '/members/microsoft.graph.user?$select=id,displayName,mail,userPrincipalName&$top=999';
+        const spUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
+          + '/members/microsoft.graph.servicePrincipal?$select=id,displayName,mail&$top=999';
+        const deviceUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
+          + '/members/microsoft.graph.device?$select=id,displayName&$top=999';
+
+        const [users, sps, devices] = await Promise.all([
+          graphGetAllPages(token, userUrl).catch(() => []),
+          graphGetAllPages(token, spUrl).catch(() => []),
+          graphGetAllPages(token, deviceUrl).catch(() => [])
+        ]);
+
+        pg.members = [
+          ...users.map(p => ({ ...normalizePrincipal(p), type: 'User' })),
+          ...sps.map(p => ({ ...normalizePrincipal(p), type: 'ServicePrincipal' })),
+          ...devices.map(p => ({
+            id: p.id,
+            displayName: p.displayName || '(no name)',
+            mail: '',
+            type: 'Device',
+            operatingSystem: '',
+            operatingSystemVersion: '',
+            deviceId: '',
+            trustType: ''
+          }))
+        ];
       } catch (e) {
         errors.push({ groupId: pg.groupId, groupName: pg.displayName, field: 'members', error: e.message });
       }
