@@ -1246,7 +1246,10 @@ async function fetchDirectoryRoles() {
   const token = await getGraphToken();
   const errors = [];
 
-  // 1. Get all activated directory roles
+  // 1. Get all activated directory roles.
+  // NOTE: /directoryRoles only returns roles that have been activated in the tenant.
+  // Global Administrator is always present. Others appear only after first use.
+  // We use /directoryRoles?$select=... — roleTemplateId is the stable cross-tenant ID.
   let allRoles;
   try {
     allRoles = await graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/directoryRoles?$select=id,displayName,description,roleTemplateId');
@@ -1254,7 +1257,9 @@ async function fetchDirectoryRoles() {
     throw new Error('Failed to fetch directory roles: ' + e.message);
   }
 
-  // 2. Fetch members for each role in batches of 5
+  // 2. Fetch members for each role in batches of 5.
+  // Do NOT include @odata.type in $select — Graph returns it automatically
+  // and including it in $select causes a 400 Bad Request.
   const results = [];
   const batchSize = 5;
   for (let i = 0; i < allRoles.length; i += batchSize) {
@@ -1263,7 +1268,7 @@ async function fetchDirectoryRoles() {
       try {
         const members = await graphGetAllPages(
           token,
-          `https://graph.microsoft.com/v1.0/directoryRoles/${encodeURIComponent(role.id)}/members?$select=id,displayName,userPrincipalName,mail,@odata.type`
+          `https://graph.microsoft.com/v1.0/directoryRoles/${encodeURIComponent(role.id)}/members?$select=id,displayName,userPrincipalName,mail`
         );
         const normalisedMembers = members.map(m => {
           const t = (m['@odata.type'] || '').toLowerCase();
