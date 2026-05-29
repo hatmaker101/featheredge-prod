@@ -3172,7 +3172,24 @@
     }
 
     /* ---- groups table ---- */
-    let idGroupsFilter = { search: '', compliance: '', type: '' };
+    let idGroupsFilter = { search: '', compliance: '', type: '', sortCol: 'displayName', sortDir: 1 };
+
+    function sortIdGroups(col) {
+      if (idGroupsFilter.sortCol === col) {
+        idGroupsFilter.sortDir *= -1;
+      } else {
+        idGroupsFilter.sortCol = col;
+        idGroupsFilter.sortDir = 1;
+      }
+      renderIdGroupsPage(document.getElementById('idPageContent'));
+    }
+
+    function idSortIcon(col) {
+      if (idGroupsFilter.sortCol !== col) return '<span style="opacity:0.3;margin-left:4px;">↕</span>';
+      return idGroupsFilter.sortDir === 1
+        ? '<span style="margin-left:4px;">↑</span>'
+        : '<span style="margin-left:4px;">↓</span>';
+    }
 
     function renderIdGroupsPage(c, params) {
       if (params) idGroupsFilter = { ...idGroupsFilter, ...params };
@@ -3184,6 +3201,17 @@
         if (idGroupsFilter.type === 'm365' && !g.isM365) return false;
         if (idGroupsFilter.type === 'dynamic' && !g.isDynamic) return false;
         return true;
+      });
+
+      // Sort
+      const { sortCol, sortDir } = idGroupsFilter;
+      filtered.sort((a, b) => {
+        let av, bv;
+        if (sortCol === 'memberCount') { av = a.memberCount ?? (a.members||[]).length; bv = b.memberCount ?? (b.members||[]).length; return (av - bv) * sortDir; }
+        if (sortCol === 'ownerCount')  { av = a.ownerCount  ?? (a.owners||[]).length;  bv = b.ownerCount  ?? (b.owners||[]).length;  return (av - bv) * sortDir; }
+        if (sortCol === 'compliance')  { av = a.compliance || 'Needs Review'; bv = b.compliance || 'Needs Review'; }
+        else                           { av = (a[sortCol] || '').toLowerCase(); bv = (b[sortCol] || '').toLowerCase(); }
+        return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
 
       c.innerHTML = `
@@ -3215,8 +3243,13 @@
           : `<div style="overflow-x:auto;">
             <table class="hh-table">
               <thead><tr>
-                <th>Group Name</th><th>Type</th><th>Members</th><th>Owners</th>
-                <th>Compliance</th><th>Last Reviewed</th><th>Actions</th>
+                <th style="cursor:pointer;" onclick="sortIdGroups('displayName')">Group Name${idSortIcon('displayName')}</th>
+                <th>Type</th>
+                <th style="cursor:pointer;text-align:right;" onclick="sortIdGroups('memberCount')">Members${idSortIcon('memberCount')}</th>
+                <th style="cursor:pointer;text-align:right;" onclick="sortIdGroups('ownerCount')">Owners${idSortIcon('ownerCount')}</th>
+                <th style="cursor:pointer;" onclick="sortIdGroups('compliance')">Compliance${idSortIcon('compliance')}</th>
+                <th>Last Reviewed</th>
+                <th>Actions</th>
               </tr></thead>
               <tbody>
                 ${filtered.map(g => {
@@ -3318,12 +3351,16 @@
           ${(g.members||[]).length === 0
             ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No members.</div>'
             : `<div style="overflow-x:auto;"><table class="hh-table">
-                <thead><tr><th>Name</th><th>Email / UPN</th><th>Type</th></tr></thead>
+                <thead><tr><th>Name</th><th>Email / UPN</th><th>Type</th><th>Actions</th></tr></thead>
                 <tbody>${(g.members||[]).map(m=>`
                   <tr>
                     <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
                     <td style="font-size:12px;">${escapeHtml(m.mail||'—')}</td>
                     <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.type||'User')}</span></td>
+                    <td style="white-space:nowrap;">
+                      <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
+                      <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','${escapeHtml(m.mail||'').replace(/'/g,"\\'")}')">⚑ Flag</button>
+                    </td>
                   </tr>`).join('')}
                 </tbody>
               </table></div>`}
@@ -3675,6 +3712,45 @@
       await saveIdData();
       showToast('Finding deleted');
       showIdPage('id-findings');
+    }
+
+    /* ---- per-member approve / flag ---- */
+    async function approveMember(groupId, memberId, memberName) {
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+      // Record approval as a lightweight review note on the group
+      const now = new Date().toISOString();
+      idData.reviews.push({
+        id: idGenId(),
+        groupId,
+        groupName: g.displayName,
+        outcome: 'Member Approved',
+        conclusion: `Member approved: ${memberName}`,
+        notes: `Individual member approval — ${memberName} (${memberId})`,
+        memberCount: (g.members||[]).length,
+        createdAt: now,
+        createdBy: currentUser.email
+      });
+      await saveIdData();
+      showToast(`${memberName} approved`);
+      showIdPage('id-group-detail', { groupId });
+    }
+
+    function flagMember(groupId, memberId, memberName, memberMail) {
+      const g = idData.groups.find(x => x.groupId === groupId);
+      // Pre-populate the finding modal with member context
+      document.getElementById('idFindingEditId').value = '';
+      document.getElementById('idFindingGroupId').value = groupId;
+      const sel = document.getElementById('idFindingGroupSelect');
+      sel.innerHTML = '<option value="">— Select group —</option>' +
+        idData.groups.map(grp => `<option value="${grp.groupId}" ${grp.groupId === groupId ? 'selected' : ''}>${escapeHtml(grp.displayName)}</option>`).join('');
+      document.getElementById('idFindingRisk').value = 'Medium';
+      document.getElementById('idFindingStatus').value = 'Open';
+      document.getElementById('idFindingDescription').value =
+        `Inappropriate or unverified group member: ${memberName}${memberMail ? ' (' + memberMail + ')' : ''} in group "${g ? g.displayName : groupId}". Member access requires review and justification.`;
+      document.getElementById('idFindingRecommendation').value =
+        `Verify business justification for ${memberName}'s membership. Remove from group if access is no longer required.`;
+      openModal('idFindingModal');
     }
 
     function exportIdData() {
