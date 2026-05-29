@@ -2294,7 +2294,9 @@
           scheduled: ch.scheduled,
           description: ch.description,
           rollback: ch.rollback,
-          notes: ch.notes
+          notes: ch.notes,
+          // Attribute the ticket to whoever clicked Submit in Featheredge
+          requesterEmail: currentUser && currentUser.email ? currentUser.email : ''
         };
         const res = await fetch('/api/db?action=freshservice', {
           method: 'POST',
