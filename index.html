@@ -3307,8 +3307,8 @@
         </div>
 
         <div class="hh-grid hh-grid-4" style="margin-bottom:24px;">
-          <div class="hh-card stat-card stat-frost"><div class="stat-label">Members</div><div class="stat-value">${(g.members||[]).length}</div></div>
-          <div class="hh-card stat-card stat-violet"><div class="stat-label">Owners</div><div class="stat-value">${(g.owners||[]).length}</div></div>
+          <div class="hh-card stat-card stat-frost"><div class="stat-label">Members</div><div class="stat-value">${g.membersLoaded ? (g.members||[]).length : (g.memberCount ?? '—')}</div>${!g.membersLoaded ? '<div class="stat-sub">not loaded</div>' : ''}</div>
+          <div class="hh-card stat-card stat-violet"><div class="stat-label">Owners</div><div class="stat-value">${g.membersLoaded ? (g.owners||[]).length : (g.ownerCount ?? '—')}</div></div>
           <div class="hh-card stat-card stat-mint"><div class="stat-label">Reviews</div><div class="stat-value">${groupReviews.length}</div></div>
           <div class="hh-card stat-card stat-warning"><div class="stat-label">Findings</div><div class="stat-value">${groupFindings.filter(f=>f.status!=='Resolved').length} open</div></div>
         </div>
@@ -3346,14 +3346,25 @@
           </div>
         </div>
 
-        <div class="hh-card" style="margin-bottom:24px;">
+        <div class="hh-card" style="margin-bottom:24px;" id="membersLoadingArea">
           ${(() => {
+            if (!g.membersLoaded) {
+              return `
+                <div class="hh-card-header"><span class="hh-card-title">Members</span></div>
+                <div style="padding:16px 0;display:flex;align-items:center;gap:12px;">
+                  <button class="hh-btn hh-btn-primary" onclick="loadGroupMembers('${g.groupId}')">📥 Load Members & Owners</button>
+                  <span style="font-size:13px;color:var(--hh-text-light);">Members are loaded on demand — click to fetch from Graph.</span>
+                </div>`;
+            }
             const allMembers = g.members || [];
             const users = allMembers.filter(m => m.type === 'User' || m.type === 'ServicePrincipal' || m.type === 'Group');
             const devices = allMembers.filter(m => m.type === 'Device');
             return `
               <div class="hh-card-header"><span class="hh-card-title">Members (${allMembers.length})</span>
-                <span style="font-size:12px;color:var(--hh-text-light);">${users.length} user/SP · ${devices.length} device${devices.length !== 1 ? 's' : ''}</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span style="font-size:12px;color:var(--hh-text-light);">${users.length} user/SP · ${devices.length} device${devices.length !== 1 ? 's' : ''}</span>
+                  <button class="hh-btn hh-btn-sm" onclick="loadGroupMembers('${g.groupId}')">🔄 Refresh</button>
+                </div>
               </div>
               ${allMembers.length === 0 ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No members.</div>' : ''}
 
@@ -3549,13 +3560,13 @@
       `;
     }
 
-    /* ---- Graph sync ---- */
+    /* ---- Graph sync — group list only ---- */
     async function syncGraphGroups() {
       const btn = document.getElementById('idSyncBtn');
       const status = document.getElementById('idSyncStatus');
       if (btn) btn.disabled = true;
       if (status) status.textContent = 'Syncing…';
-      showToast('Syncing from Microsoft Graph…');
+      showToast('Syncing groups from Microsoft Graph…');
       try {
         const res = await fetch('/api/db?action=graph-groups');
         if (!res.ok) throw new Error('Proxy returned ' + res.status);
@@ -3572,7 +3583,7 @@
         for (const inc of incoming) {
           const existing = idData.groups.find(g => g.groupId === inc.groupId);
           if (existing) {
-            // Update technical fields, preserve compliance/review state
+            // Update metadata, preserve compliance/review state and cached members
             existing.displayName = inc.displayName;
             existing.description = inc.description;
             existing.mailNickname = inc.mailNickname;
@@ -3580,12 +3591,7 @@
             existing.isM365 = inc.isM365;
             existing.isDynamic = inc.isDynamic;
             existing.membershipRule = inc.membershipRule;
-            existing.ownerCount = inc.ownerCount;
-            existing.memberCount = inc.memberCount;
-            existing.owners = inc.owners;
-            existing.members = inc.members;
             existing.lastSyncedAt = now;
-            // If was Stale, restore to Needs Review
             if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
             updated++;
           } else {
@@ -3599,7 +3605,7 @@
           }
         }
 
-        // Mark groups no longer in Graph as Stale
+        // Mark removed groups as Stale
         for (const g of idData.groups) {
           if (!incomingIds.has(g.groupId) && g.compliance !== 'Stale') {
             g.compliance = 'Stale';
@@ -3618,7 +3624,7 @@
         });
 
         await saveIdData();
-        showToast(`Graph sync complete: +${added} added, ~${updated} updated`);
+        showToast(`Sync complete: ${incoming.length} groups (${added} new). Open any group to load its members.`);
         showIdPage('id-sync');
       } catch (e) {
         console.error('Graph sync failed:', e);
@@ -3626,6 +3632,35 @@
         if (status) status.textContent = 'Error: ' + e.message;
       } finally {
         if (btn) btn.disabled = false;
+        if (status) status.textContent = '';
+      }
+    }
+
+    /* ---- Load members for a single group on demand ---- */
+    async function loadGroupMembers(groupId) {
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+      const c = document.getElementById('idPageContent');
+      // Show loading state inside the members card
+      const membersCard = document.getElementById('membersLoadingArea');
+      if (membersCard) membersCard.innerHTML = '<div class="hh-state" style="padding:24px;"><div class="hh-spinner"></div><span>Loading members…</span></div>';
+      try {
+        const res = await fetch('/api/db?action=graph-group-members&groupId=' + encodeURIComponent(groupId));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+        // Update the in-memory group
+        g.members = payload.members || [];
+        g.owners = payload.owners || [];
+        g.memberCount = payload.memberCount || 0;
+        g.ownerCount = payload.ownerCount || 0;
+        g.membersLoaded = true;
+        await saveIdData();
+        // Re-render the detail page with members now loaded
+        showIdPage('id-group-detail', { groupId });
+      } catch (e) {
+        showToast('Failed to load members: ' + e.message);
+        if (membersCard) membersCard.innerHTML = `<div style="color:var(--hh-danger);padding:12px;font-size:13px;">Failed to load members: ${escapeHtml(e.message)}</div>`;
       }
     }
 
