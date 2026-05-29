@@ -3347,23 +3347,52 @@
         </div>
 
         <div class="hh-card" style="margin-bottom:24px;">
-          <div class="hh-card-header"><span class="hh-card-title">Members (${(g.members||[]).length})</span></div>
-          ${(g.members||[]).length === 0
-            ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No members.</div>'
-            : `<div style="overflow-x:auto;"><table class="hh-table">
-                <thead><tr><th>Name</th><th>Email / UPN</th><th>Type</th><th>Actions</th></tr></thead>
-                <tbody>${(g.members||[]).map(m=>`
-                  <tr>
-                    <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
-                    <td style="font-size:12px;">${escapeHtml(m.mail||'—')}</td>
-                    <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.type||'User')}</span></td>
-                    <td style="white-space:nowrap;">
-                      <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
-                      <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','${escapeHtml(m.mail||'').replace(/'/g,"\\'")}')">⚑ Flag</button>
-                    </td>
-                  </tr>`).join('')}
-                </tbody>
-              </table></div>`}
+          ${(() => {
+            const allMembers = g.members || [];
+            const users = allMembers.filter(m => m.type === 'User' || m.type === 'ServicePrincipal' || m.type === 'Group');
+            const devices = allMembers.filter(m => m.type === 'Device');
+            return `
+              <div class="hh-card-header"><span class="hh-card-title">Members (${allMembers.length})</span>
+                <span style="font-size:12px;color:var(--hh-text-light);">${users.length} user/SP · ${devices.length} device${devices.length !== 1 ? 's' : ''}</span>
+              </div>
+              ${allMembers.length === 0 ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No members.</div>' : ''}
+
+              ${users.length > 0 ? `
+                <div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--hh-text-light);margin:12px 0 6px;">👤 Users & Service Principals (${users.length})</div>
+                <div style="overflow-x:auto;"><table class="hh-table">
+                  <thead><tr><th>Name</th><th>Email / UPN</th><th>Type</th><th>Actions</th></tr></thead>
+                  <tbody>${users.map(m => `
+                    <tr>
+                      <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
+                      <td style="font-size:12px;">${escapeHtml(m.mail || '—')}</td>
+                      <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.type)}</span></td>
+                      <td style="white-space:nowrap;">
+                        <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
+                        <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','${escapeHtml(m.mail||'').replace(/'/g,"\\'")}')">⚑ Flag</button>
+                      </td>
+                    </tr>`).join('')}
+                  </tbody>
+                </table></div>` : ''}
+
+              ${devices.length > 0 ? `
+                <div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--hh-text-light);margin:16px 0 6px;">💻 Devices (${devices.length})</div>
+                <div style="overflow-x:auto;"><table class="hh-table">
+                  <thead><tr><th>Device Name</th><th>OS</th><th>Version</th><th>Trust Type</th><th>Actions</th></tr></thead>
+                  <tbody>${devices.map(m => `
+                    <tr>
+                      <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
+                      <td>${escapeHtml(m.operatingSystem || '—')}</td>
+                      <td style="font-size:12px;">${escapeHtml(m.operatingSystemVersion || '—')}</td>
+                      <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.trustType || '—')}</span></td>
+                      <td style="white-space:nowrap;">
+                        <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
+                        <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','Device')">⚑ Flag</button>
+                      </td>
+                    </tr>`).join('')}
+                  </tbody>
+                </table></div>` : ''}
+            `;
+          })()}
         </div>
 
         <div class="hh-card" style="margin-bottom:24px;">
@@ -3736,9 +3765,9 @@
       showIdPage('id-group-detail', { groupId });
     }
 
-    function flagMember(groupId, memberId, memberName, memberMail) {
+    function flagMember(groupId, memberId, memberName, memberMailOrType) {
       const g = idData.groups.find(x => x.groupId === groupId);
-      // Pre-populate the finding modal with member context
+      const isDevice = memberMailOrType === 'Device';
       document.getElementById('idFindingEditId').value = '';
       document.getElementById('idFindingGroupId').value = groupId;
       const sel = document.getElementById('idFindingGroupSelect');
@@ -3746,10 +3775,17 @@
         idData.groups.map(grp => `<option value="${grp.groupId}" ${grp.groupId === groupId ? 'selected' : ''}>${escapeHtml(grp.displayName)}</option>`).join('');
       document.getElementById('idFindingRisk').value = 'Medium';
       document.getElementById('idFindingStatus').value = 'Open';
-      document.getElementById('idFindingDescription').value =
-        `Inappropriate or unverified group member: ${memberName}${memberMail ? ' (' + memberMail + ')' : ''} in group "${g ? g.displayName : groupId}". Member access requires review and justification.`;
-      document.getElementById('idFindingRecommendation').value =
-        `Verify business justification for ${memberName}'s membership. Remove from group if access is no longer required.`;
+      if (isDevice) {
+        document.getElementById('idFindingDescription').value =
+          `Device with unexpected or unreviewed group membership: ${memberName} in group "${g ? g.displayName : groupId}". Device membership requires verification that this device should have the access rights conferred by this group.`;
+        document.getElementById('idFindingRecommendation').value =
+          `Verify that ${memberName} is a managed, compliant device that requires membership in "${g ? g.displayName : groupId}". Remove from group if access is not required or device is unmanaged.`;
+      } else {
+        document.getElementById('idFindingDescription').value =
+          `Inappropriate or unverified group member: ${memberName}${memberMailOrType ? ' (' + memberMailOrType + ')' : ''} in group "${g ? g.displayName : groupId}". Member access requires review and justification.`;
+        document.getElementById('idFindingRecommendation').value =
+          `Verify business justification for ${memberName}'s membership. Remove from group if access is no longer required.`;
+      }
       openModal('idFindingModal');
     }
 
