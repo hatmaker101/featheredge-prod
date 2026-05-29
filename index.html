@@ -119,6 +119,42 @@
     }
 
     /* ============================================================
+       PRINT MODE — used for audit report PDF export.
+       When body.fe-printing is set, hides chrome and renders only
+       the report. User then prints via Ctrl+P → Save as PDF.
+       ============================================================ */
+    @media print {
+      body.fe-printing .hh-header,
+      body.fe-printing .fe-toptabs,
+      body.fe-printing .hh-sidebar,
+      body.fe-printing .fe-no-print,
+      body.fe-printing .hh-toast { display: none !important; }
+      body.fe-printing .hh-layout-sidebar { display: block !important; }
+      body.fe-printing .hh-sidebar-content { padding: 0 !important; max-width: none !important; }
+      body.fe-printing .fe-report { box-shadow: none; border: none; padding: 0; }
+      body.fe-printing { background: white !important; }
+      body.fe-printing .hh-card { box-shadow: none; border: 1px solid #ccc; break-inside: avoid; page-break-inside: avoid; }
+      body.fe-printing .fe-report-section { page-break-inside: avoid; break-inside: avoid; }
+      body.fe-printing h1, body.fe-printing h2, body.fe-printing h3 { page-break-after: avoid; break-after: avoid; }
+      body.fe-printing table { font-size: 11px; }
+      body.fe-printing .hh-table th { background: #f0f0f0 !important; color: #333 !important; }
+      @page { margin: 0.5in; }
+    }
+    .fe-report { background: white; padding: 32px; max-width: 8.5in; margin: 0 auto; }
+    .fe-report h1 { font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 4px; }
+    .fe-report h2 { font-family: var(--hh-font-heading); font-size: 20px; color: var(--hh-dark); margin: 24px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--hh-frost); }
+    .fe-report h3 { font-size: 15px; color: var(--hh-text); margin: 16px 0 8px; }
+    .fe-report p { font-size: 14px; line-height: 1.6; margin-bottom: 10px; color: var(--hh-text); }
+    .fe-report-meta { font-size: 13px; color: var(--hh-text-light); margin-bottom: 16px; }
+    .fe-report-attestation { background: #f9fafb; border-left: 4px solid var(--hh-frost); padding: 16px 20px; margin: 20px 0; font-size: 13px; }
+    .fe-report-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0 24px; }
+    .fe-report-stat { border: 1px solid var(--hh-border); border-radius: 6px; padding: 12px; }
+    .fe-report-stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--hh-text-light); }
+    .fe-report-stat-value { font-size: 24px; font-weight: 700; color: var(--hh-dark); margin-top: 4px; }
+    .fe-report-section { margin-bottom: 28px; }
+    .fe-report-empty { padding: 16px; background: #f9fafb; border-radius: 6px; font-size: 13px; color: var(--hh-text-light); text-align: center; }
+
+    /* ============================================================
        TOP-TAB NAV — suite-level navigation across product areas
        ============================================================ */
     .fe-toptabs {
@@ -261,6 +297,7 @@
         <button class="hh-sidebar-link" data-page="findings" onclick="showPage('findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-page="changes" onclick="showPage('changes')">📝 Change Requests</button>
         <button class="hh-sidebar-link" data-page="reviews" onclick="showPage('reviews')">📚 Review History</button>
+        <button class="hh-sidebar-link" data-page="reports" onclick="showPage('reports')">📄 Reports</button>
         <button class="hh-sidebar-link" data-page="imports" onclick="showPage('imports')">📥 Imports & Sync</button>
       </div>
       <div class="hh-sidebar-section">
@@ -897,6 +934,7 @@
       else if (page === 'reviews') renderReviewsPage(c);
       else if (page === 'settings') renderSettingsPage(c);
       else if (page === 'imports') renderImportsPage(c);
+      else if (page === 'reports') renderReportsPage(c, params);
       else if (page === 'rule-detail') renderRuleDetail(c, params);
     }
 
@@ -1496,6 +1534,299 @@
           </div>
         `}
       `;
+    }
+
+    /* ============================================================
+       REPORTS PAGE — Quarterly Audit Package for SOC 2 / HIPAA
+       Period-bounded report combining: review activity, findings
+       opened/resolved, change requests + ticket linkage.
+       Print-friendly: Ctrl+P → Save as PDF.
+       ============================================================ */
+    function renderReportsPage(c, params) {
+      const now = new Date();
+      const year = (params && params.year) || now.getFullYear();
+      const quarter = (params && params.quarter) || Math.floor(now.getMonth() / 3) + 1;
+      const { start, end } = quarterBounds(year, quarter);
+
+      // Filter all artifacts by period
+      const periodReviews = data.reviews.filter(r => inPeriod(r.createdAt, start, end));
+      const periodFindings = data.findings.filter(f => inPeriod(f.createdAt, start, end));
+      const periodChanges = data.changes.filter(ch => inPeriod(ch.createdAt, start, end));
+      const findingsResolvedInPeriod = data.findings.filter(f =>
+        f.status === 'Resolved' && f.updatedAt && inPeriod(f.updatedAt, start, end)
+      );
+      const findingsStillOpen = data.findings.filter(f => f.status !== 'Resolved' && f.status !== 'Risk Accepted');
+
+      // MTTR — only count findings resolved this period that have both timestamps
+      const mttrDays = [];
+      for (const f of findingsResolvedInPeriod) {
+        if (f.createdAt && f.updatedAt) {
+          const days = (new Date(f.updatedAt) - new Date(f.createdAt)) / (1000 * 60 * 60 * 24);
+          if (days >= 0) mttrDays.push(days);
+        }
+      }
+      const avgMttr = mttrDays.length ? (mttrDays.reduce((a, b) => a + b, 0) / mttrDays.length).toFixed(1) : '—';
+
+      // Reviews by outcome breakdown
+      const outcomeCounts = periodReviews.reduce((acc, r) => {
+        acc[r.outcome] = (acc[r.outcome] || 0) + 1;
+        return acc;
+      }, {});
+
+      // Findings by risk breakdown
+      const riskCounts = periodFindings.reduce((acc, f) => {
+        const k = f.risk || 'Unknown';
+        acc[k] = (acc[k] || 0) + 1;
+        return acc;
+      }, {});
+
+      // Year/quarter options for the dropdown
+      const years = [];
+      const startYear = now.getFullYear() - 2;
+      for (let y = startYear; y <= now.getFullYear() + 1; y++) years.push(y);
+
+      c.innerHTML = `
+        <div class="fe-no-print">
+          <div class="section-title">Reports</div>
+          <div class="section-sub">Generate quarterly audit packages for SOC 2, HIPAA, and internal compliance review.</div>
+
+          <div class="hh-card" style="margin-bottom: 24px;">
+            <div class="hh-card-header"><span class="hh-card-title">📄 Quarterly Audit Package</span></div>
+            <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+              Generates a complete audit report for the selected quarter: review activity, findings raised &amp; resolved, change requests, and attestation. Use your browser's <strong>Print → Save as PDF</strong> to export.
+            </p>
+            <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+              <div>
+                <label class="hh-label">Year</label>
+                <select class="hh-select" id="reportYear" style="width:120px;">
+                  ${years.map(y => `<option value="${y}" ${y === year ? 'selected' : ''}>${y}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="hh-label">Quarter</label>
+                <select class="hh-select" id="reportQuarter" style="width:140px;">
+                  <option value="1" ${quarter === 1 ? 'selected' : ''}>Q1 (Jan–Mar)</option>
+                  <option value="2" ${quarter === 2 ? 'selected' : ''}>Q2 (Apr–Jun)</option>
+                  <option value="3" ${quarter === 3 ? 'selected' : ''}>Q3 (Jul–Sep)</option>
+                  <option value="4" ${quarter === 4 ? 'selected' : ''}>Q4 (Oct–Dec)</option>
+                </select>
+              </div>
+              <button class="hh-btn hh-btn-primary" onclick="reloadReport()">Load Report</button>
+              <button class="hh-btn" onclick="printReport()">🖨️ Print / Save as PDF</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="fe-report" id="feReport">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:24px;">
+            <div>
+              <h1>Firewall Audit Report — ${year} Q${quarter}</h1>
+              <div class="fe-report-meta">
+                Period: ${fmtDate(start.toISOString())} to ${fmtDate(end.toISOString())}<br>
+                Generated: ${fmtDate(now.toISOString())} by ${escapeHtml(currentUser.email || '—')}<br>
+                Report scope: Firewall rule audit (SentinelOne, Azure NSG, Zscaler ZIA)
+              </div>
+            </div>
+            <div style="text-align:right;font-size:11px;color:var(--hh-text-light);">
+              Hummingbird Healthcare<br>
+              Featheredge Security Audit Suite<br>
+              Internal &amp; Confidential
+            </div>
+          </div>
+
+          <p>
+            This report documents firewall rule review activity, audit findings, and remediation
+            actions performed during ${year} Q${quarter}. It is generated from the Featheredge
+            audit log of record and includes all reviews, findings, and change requests with
+            timestamps and reviewer attribution as recorded in the system. This evidence supports
+            SOC 2 (CC6.6, CC7.2, CC8.1) and HIPAA §164.308(a)(8) periodic technical evaluation
+            requirements.
+          </p>
+
+          <div class="fe-report-section">
+            <h2>Period Summary</h2>
+            <div class="fe-report-stats">
+              <div class="fe-report-stat"><div class="fe-report-stat-label">Reviews Performed</div><div class="fe-report-stat-value">${periodReviews.length}</div></div>
+              <div class="fe-report-stat"><div class="fe-report-stat-label">Findings Raised</div><div class="fe-report-stat-value">${periodFindings.length}</div></div>
+              <div class="fe-report-stat"><div class="fe-report-stat-label">Change Requests</div><div class="fe-report-stat-value">${periodChanges.length}</div></div>
+              <div class="fe-report-stat"><div class="fe-report-stat-label">Avg MTTR (days)</div><div class="fe-report-stat-value">${avgMttr}</div></div>
+            </div>
+            <h3>Reviews by Outcome</h3>
+            ${Object.keys(outcomeCounts).length === 0 ? '<div class="fe-report-empty">No reviews performed in this period.</div>' : `
+              <table class="hh-table">
+                <thead><tr><th>Outcome</th><th style="text-align:right;">Count</th></tr></thead>
+                <tbody>
+                  ${Object.entries(outcomeCounts).sort((a,b) => b[1] - a[1]).map(([k, v]) => `
+                    <tr><td>${escapeHtml(k)}</td><td style="text-align:right;font-weight:600;">${v}</td></tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+            <h3 style="margin-top:16px;">Findings by Risk Level</h3>
+            ${Object.keys(riskCounts).length === 0 ? '<div class="fe-report-empty">No findings raised in this period.</div>' : `
+              <table class="hh-table">
+                <thead><tr><th>Risk</th><th style="text-align:right;">Count</th></tr></thead>
+                <tbody>
+                  ${['Critical','High','Medium','Low','Unknown'].filter(r => riskCounts[r]).map(r => `
+                    <tr><td>${escapeHtml(r)}</td><td style="text-align:right;font-weight:600;">${riskCounts[r]}</td></tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+
+          <div class="fe-report-section">
+            <h2>Review Activity</h2>
+            <p>Every review performed during the period, with reviewer, conclusion, and outcome.</p>
+            ${periodReviews.length === 0 ? '<div class="fe-report-empty">No reviews performed in this period.</div>' : `
+              <table class="hh-table">
+                <thead><tr><th>Date</th><th>Reviewer</th><th>Platform</th><th>Rule</th><th>Outcome</th><th>Risk</th><th>Conclusion</th></tr></thead>
+                <tbody>
+                  ${[...periodReviews].sort((a,b) => new Date(a.createdAt) - new Date(b.createdAt)).map(rv => `
+                    <tr>
+                      <td style="white-space:nowrap;">${fmtDate(rv.createdAt)}</td>
+                      <td>${escapeHtml(rv.createdBy || '—')}</td>
+                      <td>${escapeHtml(rv.platform || '—')}</td>
+                      <td class="mono">${escapeHtml(rv.ruleId || '—')}</td>
+                      <td><strong>${escapeHtml(rv.outcome || '—')}</strong></td>
+                      <td>${escapeHtml(rv.risk || '—')}</td>
+                      <td>${escapeHtml(rv.conclusion || '—')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+
+          <div class="fe-report-section">
+            <h2>Findings Raised</h2>
+            <p>All audit findings opened during the period. ${findingsResolvedInPeriod.length} finding(s) were resolved during this period.</p>
+            ${periodFindings.length === 0 ? '<div class="fe-report-empty">No findings raised in this period.</div>' : `
+              <table class="hh-table">
+                <thead><tr><th>Finding ID</th><th>Date Opened</th><th>Platform</th><th>Rule</th><th>Risk</th><th>Status</th><th>Description</th><th>Recommendation</th></tr></thead>
+                <tbody>
+                  ${[...periodFindings].sort((a,b) => new Date(a.createdAt) - new Date(b.createdAt)).map(f => `
+                    <tr>
+                      <td class="mono">${escapeHtml(f.findingId || '—')}</td>
+                      <td style="white-space:nowrap;">${fmtDate(f.createdAt)}</td>
+                      <td>${escapeHtml(f.platform || '—')}</td>
+                      <td class="mono">${escapeHtml(f.ruleId || '—')}</td>
+                      <td>${escapeHtml(f.risk || '—')}</td>
+                      <td>${escapeHtml(f.status || '—')}</td>
+                      <td>${escapeHtml(f.description || '—')}</td>
+                      <td>${escapeHtml(f.recommendation || '—')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+
+          <div class="fe-report-section">
+            <h2>Change Activity</h2>
+            <p>Change requests created during the period and their FreshService ticket linkage.</p>
+            ${periodChanges.length === 0 ? '<div class="fe-report-empty">No change requests created in this period.</div>' : `
+              <table class="hh-table">
+                <thead><tr><th>CR #</th><th>Date</th><th>Platform</th><th>Rule(s)</th><th>Type</th><th>Risk</th><th>CAB Status</th><th>FS Ticket</th><th>Description</th></tr></thead>
+                <tbody>
+                  ${[...periodChanges].sort((a,b) => new Date(a.createdAt) - new Date(b.createdAt)).map(ch => `
+                    <tr>
+                      <td class="mono">${escapeHtml(ch.crNumber || '—')}</td>
+                      <td style="white-space:nowrap;">${fmtDate(ch.createdAt)}</td>
+                      <td>${escapeHtml(ch.platform || '—')}</td>
+                      <td class="mono">${escapeHtml(ch.ruleIds || '—')}</td>
+                      <td>${escapeHtml(ch.changeType || '—')}</td>
+                      <td>${escapeHtml(ch.risk || '—')}</td>
+                      <td>${escapeHtml(ch.cabStatus || '—')}</td>
+                      <td class="mono">${escapeHtml(ch.fsTicket || '—')}</td>
+                      <td>${escapeHtml((ch.description || '').slice(0, 120))}${(ch.description || '').length > 120 ? '…' : ''}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+
+          <div class="fe-report-section">
+            <h2>Open Findings Carried Forward</h2>
+            <p>Findings still open at end of period (regardless of when raised). These items represent the unresolved audit backlog entering the next quarter.</p>
+            ${findingsStillOpen.length === 0 ? '<div class="fe-report-empty">No unresolved findings at end of period.</div>' : `
+              <table class="hh-table">
+                <thead><tr><th>Finding ID</th><th>Age (days)</th><th>Platform</th><th>Rule</th><th>Risk</th><th>Status</th><th>Description</th></tr></thead>
+                <tbody>
+                  ${[...findingsStillOpen].sort((a,b) => (riskOrder(b.risk) - riskOrder(a.risk))).map(f => {
+                    const ageDays = f.createdAt ? Math.floor((Date.now() - new Date(f.createdAt)) / (1000 * 60 * 60 * 24)) : '—';
+                    return `
+                      <tr>
+                        <td class="mono">${escapeHtml(f.findingId || '—')}</td>
+                        <td style="text-align:right;">${ageDays}</td>
+                        <td>${escapeHtml(f.platform || '—')}</td>
+                        <td class="mono">${escapeHtml(f.ruleId || '—')}</td>
+                        <td>${escapeHtml(f.risk || '—')}</td>
+                        <td>${escapeHtml(f.status || '—')}</td>
+                        <td>${escapeHtml((f.description || '').slice(0, 120))}${(f.description || '').length > 120 ? '…' : ''}</td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+
+          <div class="fe-report-attestation">
+            <strong>Attestation</strong><br>
+            I, ${escapeHtml(currentUser.email || '_______________')}, attest that the records contained
+            within this report were generated from the Featheredge audit log on
+            ${fmtDate(now.toISOString())} and represent a complete and accurate accounting of
+            firewall rule review activity, audit findings, and change management actions during the
+            specified reporting period to the best of my knowledge. Source records are retained in
+            the Featheredge application and supporting integrations (Azure ARM, SentinelOne,
+            Zscaler ZIA, FreshService).
+            <br><br>
+            Signature: _________________________________ Date: _________________
+          </div>
+
+          <div style="margin-top:32px;font-size:11px;color:var(--hh-text-light);text-align:center;">
+            End of Report · Hummingbird Healthcare · Featheredge ${year} Q${quarter}
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Reports helpers ---
+    function quarterBounds(year, quarter) {
+      const startMonth = (quarter - 1) * 3;
+      const start = new Date(Date.UTC(year, startMonth, 1, 0, 0, 0));
+      const end = new Date(Date.UTC(year, startMonth + 3, 0, 23, 59, 59));
+      return { start, end };
+    }
+    function inPeriod(iso, start, end) {
+      if (!iso) return false;
+      const d = new Date(iso);
+      return d >= start && d <= end;
+    }
+    function riskOrder(risk) {
+      switch ((risk || '').toLowerCase()) {
+        case 'critical': return 4;
+        case 'high': return 3;
+        case 'medium': return 2;
+        case 'low': return 1;
+        default: return 0;
+      }
+    }
+    function reloadReport() {
+      const year = parseInt(document.getElementById('reportYear').value, 10);
+      const quarter = parseInt(document.getElementById('reportQuarter').value, 10);
+      showPage('reports', { year, quarter });
+    }
+    function printReport() {
+      document.body.classList.add('fe-printing');
+      // Brief delay so the class takes effect before the print dialog opens
+      setTimeout(() => {
+        window.print();
+        // Remove class after the dialog returns (whether user printed or cancelled)
+        setTimeout(() => document.body.classList.remove('fe-printing'), 500);
+      }, 50);
     }
 
     /* ============================================================
