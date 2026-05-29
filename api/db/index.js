@@ -229,22 +229,9 @@ function normalizePrincipal(p) {
 async function fetchGraphGroups() {
   const token = await getGraphToken();
 
-  // Use $expand to pull owners and members in the SAME paginated request as
-  // the group list. This replaces N*2 serial per-group calls with a single
-  // paginated sequence — critical for staying under the 45-second SWA timeout.
-  //
-  // $expand=members and $expand=owners each return up to 20 items inline.
-  // Groups with >20 members/owners are flagged; a follow-up fetch is only done
-  // for those, keeping total calls small.
-  //
-  // Note: $expand on both relationships requires the beta endpoint.
-  // v1.0 only allows one $expand at a time — so we expand members here and
-  // fetch owners in a second paginated pass (one call per page, not per group).
-  // securityEnabled eq true — only pull security groups, skip M365/distribution groups.
-  // $count=true + ConsistencyLevel: eventual required for $filter on this property.
-  // Graph silently drops $expand results when combined with $filter on /groups.
-  // Fetch members and owners both in separate batched passes — 5 groups at a
-  // time in parallel — to stay under the 45-second SWA timeout.
+  // Phase 1 only: pull the group list. Members and owners are fetched
+  // on-demand per group via the graph-group-members action. This keeps
+  // the sync well under the 45-second SWA timeout regardless of tenant size.
   const groupsUrl = 'https://graph.microsoft.com/v1.0/groups'
     + '?$filter=' + encodeURIComponent('securityEnabled eq true')
     + '&$select=id,displayName,description,mailNickname,groupTypes,securityEnabled,membershipRule,membershipRuleProcessingState,createdDateTime'
@@ -252,12 +239,9 @@ async function fetchGraphGroups() {
     + '&$top=100';
 
   const rawGroups = await graphGetAllPages(token, groupsUrl);
-
-  const groups = [];
   const errors = [];
 
-  // Build skeleton groups first
-  const partialGroups = rawGroups.map(g => ({
+  const groups = rawGroups.map(g => ({
     groupId: g.id,
     displayName: g.displayName || '(unnamed)',
     description: g.description || '',
@@ -268,70 +252,50 @@ async function fetchGraphGroups() {
     membershipRule: g.membershipRule || '',
     createdDateTime: g.createdDateTime || '',
     members: [],
-    owners: []
+    owners: [],
+    membersLoaded: false
   }));
 
-  // Fetch members and owners in parallel batches of 3 — smaller batch prevents
-  // timeout on groups with large device memberships (150+ devices).
-  const BATCH = 3;
-  for (let i = 0; i < partialGroups.length; i += BATCH) {
-    const batch = partialGroups.slice(i, i + BATCH);
-    await Promise.all(batch.map(async (pg) => {
-      // Members — fetch users/SPs and devices separately so device-specific
-      // fields (OS, trustType, etc.) are returned. The base /members endpoint
-      // only returns directory object properties regardless of $select.
-      try {
-        const userUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/members/microsoft.graph.user?$select=id,displayName,mail,userPrincipalName&$top=999';
-        const spUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/members/microsoft.graph.servicePrincipal?$select=id,displayName,mail&$top=999';
-        const deviceUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/members/microsoft.graph.device?$select=id,displayName&$top=999';
-
-        const [users, sps, devices] = await Promise.all([
-          graphGetAllPages(token, userUrl).catch(() => []),
-          graphGetAllPages(token, spUrl).catch(() => []),
-          graphGetAllPages(token, deviceUrl).catch(() => [])
-        ]);
-
-        pg.members = [
-          ...users.map(p => ({ ...normalizePrincipal(p), type: 'User' })),
-          ...sps.map(p => ({ ...normalizePrincipal(p), type: 'ServicePrincipal' })),
-          ...devices.map(p => ({
-            id: p.id,
-            displayName: p.displayName || '(no name)',
-            mail: '',
-            type: 'Device',
-            operatingSystem: '',
-            operatingSystemVersion: '',
-            deviceId: '',
-            trustType: ''
-          }))
-        ];
-      } catch (e) {
-        errors.push({ groupId: pg.groupId, groupName: pg.displayName, field: 'members', error: e.message });
-      }
-      // Owners
-      try {
-        const url = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/owners?$select=id,displayName,mail,userPrincipalName&$top=999';
-        const raw = await graphGetAllPages(token, url);
-        pg.owners = raw.map(normalizePrincipal);
-      } catch (e) {
-        errors.push({ groupId: pg.groupId, groupName: pg.displayName, field: 'owners', error: e.message });
-      }
-    }));
-  }
-
-  for (const pg of partialGroups) {
-    groups.push({
-      ...pg,
-      ownerCount: pg.owners.length,
-      memberCount: pg.members.length
-    });
-  }
-
   return { groups, errors, syncedAt: new Date().toISOString() };
+}
+
+// Fetch members + owners for a single group — called on-demand when
+// the user opens a group detail page.
+async function fetchGroupMembers(groupId) {
+  const token = await getGraphToken();
+  const errors = [];
+
+  const userUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+    + '/members/microsoft.graph.user?$select=id,displayName,mail,userPrincipalName&$top=999';
+  const spUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+    + '/members/microsoft.graph.servicePrincipal?$select=id,displayName,mail&$top=999';
+  const deviceUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+    + '/members/microsoft.graph.device?$select=id,displayName&$top=999';
+  const ownersUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+    + '/owners?$select=id,displayName,mail,userPrincipalName&$top=999';
+
+  const [users, sps, devices, owners] = await Promise.all([
+    graphGetAllPages(token, userUrl).catch(e => { errors.push({ field: 'users', error: e.message }); return []; }),
+    graphGetAllPages(token, spUrl).catch(e => { errors.push({ field: 'sps', error: e.message }); return []; }),
+    graphGetAllPages(token, deviceUrl).catch(e => { errors.push({ field: 'devices', error: e.message }); return []; }),
+    graphGetAllPages(token, ownersUrl).catch(e => { errors.push({ field: 'owners', error: e.message }); return []; })
+  ]);
+
+  const members = [
+    ...users.map(p => ({ ...normalizePrincipal(p), type: 'User' })),
+    ...sps.map(p => ({ ...normalizePrincipal(p), type: 'ServicePrincipal' })),
+    ...devices.map(p => ({ id: p.id, displayName: p.displayName || '(no name)', mail: '', type: 'Device', operatingSystem: '', operatingSystemVersion: '', deviceId: '', trustType: '' }))
+  ];
+
+  return {
+    groupId,
+    members,
+    owners: owners.map(normalizePrincipal),
+    memberCount: members.length,
+    ownerCount: owners.length,
+    membersLoaded: true,
+    errors
+  };
 }
 
 async function handleGraphGroupsSync(context) {
@@ -1365,6 +1329,21 @@ module.exports = async function (context, req) {
       }
       if (action === 'graph-groups') {
         await handleGraphGroupsSync(context);
+        return;
+      }
+      if (action === 'graph-group-members') {
+        const groupId = req.query.groupId;
+        if (!groupId) {
+          context.res = { status: 400, body: JSON.stringify({ error: 'groupId required' }) };
+          return;
+        }
+        try {
+          const result = await fetchGroupMembers(groupId);
+          context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+        } catch (e) {
+          context.log.error('graph-group-members failed:', e.message);
+          context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+        }
         return;
       }
       if (action === 'freshservice') {
