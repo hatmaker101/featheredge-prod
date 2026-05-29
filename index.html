@@ -140,8 +140,7 @@
       body.fe-printing .hh-table th { background: #f0f0f0 !important; color: #333 !important; }
       @page { margin: 0.5in; }
     }
-    .fe-report { background: white; padding: 32px; max-width: 100%; width: 100%; box-sizing: border-box; overflow-x: hidden; }
-    .fe-report-table-wrap { overflow-x: auto; width: 100%; }
+    .fe-report { background: white; padding: 32px; max-width: 8.5in; margin: 0 auto; }
     .fe-report h1 { font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 4px; }
     .fe-report h2 { font-family: var(--hh-font-heading); font-size: 20px; color: var(--hh-dark); margin: 24px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--hh-frost); }
     .fe-report h3 { font-size: 15px; color: var(--hh-text); margin: 16px 0 8px; }
@@ -270,9 +269,8 @@
     <button class="fe-toptab active" data-product="firewall" onclick="showProduct('firewall')">
       🛡️ Firewall Audit
     </button>
-    <button class="fe-toptab coming-soon" data-product="identity" onclick="showProduct('identity')">
+    <button class="fe-toptab" data-product="identity" onclick="showProduct('identity')">
       👥 Identity Audit
-      <span class="fe-toptab-badge">Soon</span>
     </button>
     <button class="fe-toptab coming-soon" data-product="dlp" onclick="showProduct('dlp')">
       🔒 DLP Audit
@@ -341,28 +339,27 @@
   </div>
 
   <!-- ========================================================
-       IDENTITY AUDIT — placeholder (Push 2)
+       IDENTITY AUDIT — full product area (Push 2)
        ======================================================== -->
-  <div id="identityLayout" style="display: none; padding: 48px 24px;" data-product-area="identity">
-    <div style="max-width: 720px; margin: 0 auto; text-align: center;">
-      <div style="font-size: 64px; margin-bottom: 16px;">👥</div>
-      <h1 style="font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 8px;">Identity Audit</h1>
-      <p style="font-size: 16px; color: var(--hh-text-light); margin-bottom: 24px;">
-        Privileged role assignments and security group membership review.
-      </p>
-      <div class="hh-card" style="text-align: left; max-width: 520px; margin: 0 auto;">
-        <div style="font-size: 14px; color: var(--hh-text-light); line-height: 1.7;">
-          <strong style="color: var(--hh-text);">Coming soon. This area will cover:</strong>
-          <ul style="margin: 12px 0 0 20px; padding: 0;">
-            <li>Entra ID directory roles (Global Admin, Privileged Role Admin, Security Admin, etc.)</li>
-            <li>Entra ID security group membership (who's in HH-Admins, etc.)</li>
-            <li>Active vs eligible (PIM) assignments</li>
-            <li>Group-based assignment expansion</li>
-            <li>Same review → finding → change request workflow you already use here</li>
-          </ul>
-        </div>
+  <div id="identityLayout" style="display: none;" data-product-area="identity" class="hh-layout-sidebar">
+    <nav class="hh-sidebar">
+      <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">Navigation</div>
+        <button class="hh-sidebar-link active" data-idpage="id-dashboard" onclick="showIdPage('id-dashboard')">📊 Dashboard</button>
+        <button class="hh-sidebar-link" data-idpage="id-groups" onclick="showIdPage('id-groups')">👥 Security Groups</button>
+        <button class="hh-sidebar-link" data-idpage="id-reviews" onclick="showIdPage('id-reviews')">📚 Review History</button>
+        <button class="hh-sidebar-link" data-idpage="id-findings" onclick="showIdPage('id-findings')">🔍 Findings</button>
+        <button class="hh-sidebar-link" data-idpage="id-sync" onclick="showIdPage('id-sync')">📥 Imports & Sync</button>
       </div>
-    </div>
+      <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">Tools</div>
+        <button class="hh-sidebar-link" onclick="exportIdData()">📤 Export All Data</button>
+        <button class="hh-sidebar-link" onclick="showIdPage('id-settings')">⚙️ Settings</button>
+      </div>
+    </nav>
+    <main class="hh-sidebar-content" id="idPageContent">
+      <!-- Identity pages render here -->
+    </main>
   </div>
 
   <!-- ========================================================
@@ -903,7 +900,7 @@
         const el = document.getElementById(elId);
         if (!el) return;
         if (key === product) {
-          el.style.display = (key === 'firewall') ? 'grid' : 'block';
+          el.style.display = (key === 'firewall' || key === 'identity') ? 'grid' : 'block';
         } else {
           el.style.display = 'none';
         }
@@ -915,6 +912,9 @@
       // If switching to firewall, ensure a page is rendered
       if (product === 'firewall') {
         showPage(currentPage || 'dashboard');
+      }
+      if (product === 'identity') {
+        showIdPage(currentIdPage || 'id-dashboard');
       }
     }
 
@@ -1680,7 +1680,6 @@
             <h2>Review Activity</h2>
             <p>Every review performed during the period, with reviewer, conclusion, and outcome.</p>
             ${periodReviews.length === 0 ? '<div class="fe-report-empty">No reviews performed in this period.</div>' : `
-              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>Date</th><th>Reviewer</th><th>Platform</th><th>Rule</th><th>Outcome</th><th>Risk</th><th>Conclusion</th></tr></thead>
                 <tbody>
@@ -1697,7 +1696,6 @@
                   `).join('')}
                 </tbody>
               </table>
-              </div>
             `}
           </div>
 
@@ -1705,7 +1703,6 @@
             <h2>Findings Raised</h2>
             <p>All audit findings opened during the period. ${findingsResolvedInPeriod.length} finding(s) were resolved during this period.</p>
             ${periodFindings.length === 0 ? '<div class="fe-report-empty">No findings raised in this period.</div>' : `
-              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>Finding ID</th><th>Date Opened</th><th>Platform</th><th>Rule</th><th>Risk</th><th>Status</th><th>Description</th><th>Recommendation</th></tr></thead>
                 <tbody>
@@ -1723,7 +1720,6 @@
                   `).join('')}
                 </tbody>
               </table>
-              </div>
             `}
           </div>
 
@@ -1731,7 +1727,6 @@
             <h2>Change Activity</h2>
             <p>Change requests created during the period and their FreshService ticket linkage.</p>
             ${periodChanges.length === 0 ? '<div class="fe-report-empty">No change requests created in this period.</div>' : `
-              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>CR #</th><th>Date</th><th>Platform</th><th>Rule(s)</th><th>Type</th><th>Risk</th><th>CAB Status</th><th>FS Ticket</th><th>Description</th></tr></thead>
                 <tbody>
@@ -1750,7 +1745,6 @@
                   `).join('')}
                 </tbody>
               </table>
-              </div>
             `}
           </div>
 
@@ -1758,7 +1752,6 @@
             <h2>Open Findings Carried Forward</h2>
             <p>Findings still open at end of period (regardless of when raised). These items represent the unresolved audit backlog entering the next quarter.</p>
             ${findingsStillOpen.length === 0 ? '<div class="fe-report-empty">No unresolved findings at end of period.</div>' : `
-              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>Finding ID</th><th>Age (days)</th><th>Platform</th><th>Rule</th><th>Risk</th><th>Status</th><th>Description</th></tr></thead>
                 <tbody>
@@ -1778,7 +1771,6 @@
                   }).join('')}
                 </tbody>
               </table>
-              </div>
             `}
           </div>
 
@@ -3032,6 +3024,747 @@
       reader.readAsText(file);
       event.target.value = '';
     }
+
+    /* ============================================================
+       IDENTITY AUDIT — data model, routing, and all render functions
+       ============================================================ */
+
+    const ID_DOC_NAME = 'identity-data';
+    let idData = {
+      groups: [],        // synced from Graph — each has groupId, displayName, members[], owners[], compliance, etc.
+      reviews: [],       // manual review records
+      findings: [],      // audit findings
+      syncHistory: [],
+      config: { nextFindingNumber: 1 }
+    };
+    let currentIdPage = 'id-dashboard';
+
+    const IdStorage = {
+      async load() {
+        try {
+          const res = await fetch(`/api/db?blob=${ID_DOC_NAME}.json`);
+          if (res.status === 404) return null;
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return await res.json();
+        } catch (e) { return null; }
+      },
+      async save(d) {
+        const res = await fetch(`/api/db?blob=${ID_DOC_NAME}.json`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(d)
+        });
+        if (!res.ok) throw new Error('Save failed: ' + res.status);
+      }
+    };
+
+    async function initIdentity() {
+      const stored = await IdStorage.load();
+      if (stored && stored.groups !== undefined) {
+        idData = stored;
+        idData.groups = idData.groups || [];
+        idData.reviews = idData.reviews || [];
+        idData.findings = idData.findings || [];
+        idData.syncHistory = idData.syncHistory || [];
+        idData.config = idData.config || { nextFindingNumber: 1 };
+      }
+    }
+    // Load identity data in the background on startup
+    initIdentity();
+
+    async function saveIdData() {
+      try { await IdStorage.save(idData); }
+      catch (e) { showToast('Failed to save identity data'); throw e; }
+    }
+
+    function idGenId() {
+      return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    }
+
+    function nextIdFindingNumber() {
+      const n = idData.config.nextFindingNumber || 1;
+      idData.config.nextFindingNumber = n + 1;
+      return 'IDF-' + String(n).padStart(4, '0');
+    }
+
+    /* ---- page routing ---- */
+    function showIdPage(page, params) {
+      currentIdPage = page;
+      document.querySelectorAll('#identityLayout .hh-sidebar-link').forEach(l => l.classList.remove('active'));
+      const link = document.querySelector(`#identityLayout .hh-sidebar-link[data-idpage="${page}"]`);
+      if (link) link.classList.add('active');
+      const c = document.getElementById('idPageContent');
+      if (page === 'id-dashboard') renderIdDashboard(c);
+      else if (page === 'id-groups') renderIdGroupsPage(c, params);
+      else if (page === 'id-group-detail') renderIdGroupDetail(c, params);
+      else if (page === 'id-reviews') renderIdReviewsPage(c);
+      else if (page === 'id-findings') renderIdFindingsPage(c);
+      else if (page === 'id-sync') renderIdSyncPage(c);
+      else if (page === 'id-settings') renderIdSettingsPage(c);
+    }
+
+    /* ---- dashboard ---- */
+    function renderIdDashboard(c) {
+      const totalGroups = idData.groups.length;
+      const needsReview = idData.groups.filter(g => g.compliance === 'Needs Review' || !g.compliance).length;
+      const compliant = idData.groups.filter(g => g.compliance === 'Compliant').length;
+      const openFindings = idData.findings.filter(f => f.status === 'Open' || f.status === 'In Progress').length;
+      const lastSync = idData.syncHistory.length
+        ? [...idData.syncHistory].sort((a, b) => new Date(b.runAt) - new Date(a.runAt))[0]
+        : null;
+
+      c.innerHTML = `
+        <div class="section-title">Identity Audit</div>
+        <div class="section-sub">Entra ID security group membership review — SOC 2 CC6.2 / CC6.3</div>
+        <div class="hh-grid hh-grid-4" style="margin-bottom:24px;">
+          <div class="hh-card stat-card stat-frost">
+            <div class="stat-label">Total Groups</div>
+            <div class="stat-value">${totalGroups}</div>
+          </div>
+          <div class="hh-card stat-card stat-warning">
+            <div class="stat-label">Needs Review</div>
+            <div class="stat-value">${needsReview}</div>
+          </div>
+          <div class="hh-card stat-card stat-mint">
+            <div class="stat-label">Compliant</div>
+            <div class="stat-value">${compliant}</div>
+          </div>
+          <div class="hh-card stat-card stat-danger">
+            <div class="stat-label">Open Findings</div>
+            <div class="stat-value">${openFindings}</div>
+          </div>
+        </div>
+        <div class="hh-grid hh-grid-2">
+          <div class="hh-card">
+            <div class="hh-card-header">
+              <span class="hh-card-title">Recent Reviews</span>
+              <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-reviews')">View all →</button>
+            </div>
+            ${idData.reviews.length === 0
+              ? '<div class="hh-state" style="padding:24px;"><span>No reviews yet</span></div>'
+              : [...idData.reviews].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt)).slice(0,5).map(r => `
+                <div style="padding:8px 0;border-bottom:1px solid var(--hh-border-light);">
+                  <div style="font-size:13px;font-weight:500;">${escapeHtml(r.groupName || '—')}</div>
+                  <div style="font-size:12px;color:var(--hh-text-light);">${fmtDate(r.createdAt)} · ${escapeHtml(r.outcome||'—')} · ${escapeHtml(r.createdBy||'—')}</div>
+                </div>`).join('')
+            }
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header">
+              <span class="hh-card-title">Open Findings</span>
+              <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-findings')">View all →</button>
+            </div>
+            ${idData.findings.filter(f=>f.status!=='Resolved'&&f.status!=='Risk Accepted').length === 0
+              ? '<div class="hh-state" style="padding:24px;"><span>No open findings</span></div>'
+              : idData.findings.filter(f=>f.status!=='Resolved'&&f.status!=='Risk Accepted').slice(0,5).map(f=>`
+                <div style="padding:8px 0;border-bottom:1px solid var(--hh-border-light);display:flex;justify-content:space-between;align-items:center;">
+                  <div>
+                    <div style="font-size:13px;font-weight:500;">${escapeHtml(f.findingId||'—')}: ${escapeHtml((f.description||'').slice(0,60))}</div>
+                    <div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(f.groupName||'—')} · ${fmtDate(f.createdAt)}</div>
+                  </div>
+                  <span class="hh-badge ${f.risk==='Critical'?'hh-badge-danger':f.risk==='High'?'hh-badge-warning':'hh-badge-info'}">${escapeHtml(f.risk||'—')}</span>
+                </div>`).join('')
+            }
+          </div>
+        </div>
+        ${lastSync ? `<div style="margin-top:16px;font-size:12px;color:var(--hh-text-light);">Last sync: ${fmtDate(lastSync.runAt)} · ${lastSync.added||0} added, ${lastSync.updated||0} updated · by ${escapeHtml(lastSync.triggeredBy||'—')}</div>` : ''}
+      `;
+    }
+
+    /* ---- groups table ---- */
+    let idGroupsFilter = { search: '', compliance: '', type: '' };
+
+    function renderIdGroupsPage(c, params) {
+      if (params) idGroupsFilter = { ...idGroupsFilter, ...params };
+      const search = idGroupsFilter.search.toLowerCase();
+      const filtered = idData.groups.filter(g => {
+        if (search && !g.displayName.toLowerCase().includes(search) && !(g.description||'').toLowerCase().includes(search)) return false;
+        if (idGroupsFilter.compliance && (g.compliance || 'Needs Review') !== idGroupsFilter.compliance) return false;
+        if (idGroupsFilter.type === 'security' && !g.securityEnabled) return false;
+        if (idGroupsFilter.type === 'm365' && !g.isM365) return false;
+        if (idGroupsFilter.type === 'dynamic' && !g.isDynamic) return false;
+        return true;
+      });
+
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span class="section-title" style="margin-bottom:0;">Security Groups</span>
+            <span class="hh-badge hh-badge-neutral">${idData.groups.length} total</span>
+          </div>
+          <div class="hh-toolbar-group">
+            <input type="text" class="hh-input" placeholder="Search groups…" style="width:220px;"
+              value="${escapeHtml(idGroupsFilter.search)}"
+              oninput="idGroupsFilter.search=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
+            <select class="hh-select" style="width:160px;" onchange="idGroupsFilter.compliance=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idGroupsFilter.compliance?'selected':''}>All compliance</option>
+              <option value="Needs Review" ${idGroupsFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
+              <option value="Compliant" ${idGroupsFilter.compliance==='Compliant'?'selected':''}>Compliant</option>
+              <option value="Non-Compliant" ${idGroupsFilter.compliance==='Non-Compliant'?'selected':''}>Non-Compliant</option>
+            </select>
+            <select class="hh-select" style="width:140px;" onchange="idGroupsFilter.type=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idGroupsFilter.type?'selected':''}>All types</option>
+              <option value="security" ${idGroupsFilter.type==='security'?'selected':''}>Security</option>
+              <option value="m365" ${idGroupsFilter.type==='m365'?'selected':''}>M365</option>
+              <option value="dynamic" ${idGroupsFilter.type==='dynamic'?'selected':''}>Dynamic</option>
+            </select>
+          </div>
+        </div>
+        ${filtered.length === 0
+          ? `<div class="hh-state"><span>${idData.groups.length === 0 ? 'No groups synced yet — use Imports & Sync to pull from Graph.' : 'No groups match the current filters.'}</span></div>`
+          : `<div style="overflow-x:auto;">
+            <table class="hh-table">
+              <thead><tr>
+                <th>Group Name</th><th>Type</th><th>Members</th><th>Owners</th>
+                <th>Compliance</th><th>Last Reviewed</th><th>Actions</th>
+              </tr></thead>
+              <tbody>
+                ${filtered.map(g => {
+                  const comp = g.compliance || 'Needs Review';
+                  const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : 'hh-badge-warning';
+                  const lastReview = idData.reviews.filter(r => r.groupId === g.groupId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
+                  return `<tr>
+                    <td>
+                      <a href="#" onclick="event.preventDefault();showIdPage('id-group-detail',{groupId:'${g.groupId}'});" style="font-weight:500;">${escapeHtml(g.displayName)}</a>
+                      ${g.description ? `<div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(g.description.slice(0,80))}</div>` : ''}
+                    </td>
+                    <td>
+                      ${g.securityEnabled ? '<span class="platform-pill platform-azure">Security</span>' : ''}
+                      ${g.isM365 ? '<span class="platform-pill" style="background:#f0fdf4;color:#166534;">M365</span>' : ''}
+                      ${g.isDynamic ? '<span class="platform-pill" style="background:#fdf4ff;color:#6b21a8;">Dynamic</span>' : ''}
+                    </td>
+                    <td style="text-align:right;">${g.memberCount ?? (g.members||[]).length}</td>
+                    <td style="text-align:right;">${g.ownerCount ?? (g.owners||[]).length}</td>
+                    <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                    <td style="font-size:12px;color:var(--hh-text-light);">${lastReview ? fmtDate(lastReview.createdAt) : '—'}</td>
+                    <td>
+                      <button class="hh-btn hh-btn-sm" onclick="openIdReviewModal('${g.groupId}')">Review</button>
+                      <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-group-detail',{groupId:'${g.groupId}'})">Detail</button>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>`
+        }
+      `;
+    }
+
+    /* ---- group detail ---- */
+    function renderIdGroupDetail(c, params) {
+      const g = idData.groups.find(x => x.groupId === (params && params.groupId));
+      if (!g) { c.innerHTML = '<div class="hh-state"><span>Group not found</span></div>'; return; }
+      const groupReviews = idData.reviews.filter(r => r.groupId === g.groupId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+      const groupFindings = idData.findings.filter(f => f.groupId === g.groupId);
+      const comp = g.compliance || 'Needs Review';
+      const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : 'hh-badge-warning';
+
+      c.innerHTML = `
+        <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-groups')" style="margin-bottom:16px;">← Back to groups</button>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
+          <div>
+            <div class="section-title">${escapeHtml(g.displayName)}</div>
+            <div class="section-sub">${escapeHtml(g.description || 'No description')}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="hh-badge ${compClass}">${comp}</span>
+            <button class="hh-btn hh-btn-primary" onclick="openIdReviewModal('${g.groupId}')">📋 Review Group</button>
+            <button class="hh-btn" onclick="openIdFindingModal('${g.groupId}')">🔍 Raise Finding</button>
+          </div>
+        </div>
+
+        <div class="hh-grid hh-grid-4" style="margin-bottom:24px;">
+          <div class="hh-card stat-card stat-frost"><div class="stat-label">Members</div><div class="stat-value">${(g.members||[]).length}</div></div>
+          <div class="hh-card stat-card stat-violet"><div class="stat-label">Owners</div><div class="stat-value">${(g.owners||[]).length}</div></div>
+          <div class="hh-card stat-card stat-mint"><div class="stat-label">Reviews</div><div class="stat-value">${groupReviews.length}</div></div>
+          <div class="hh-card stat-card stat-warning"><div class="stat-label">Findings</div><div class="stat-value">${groupFindings.filter(f=>f.status!=='Resolved').length} open</div></div>
+        </div>
+
+        <div class="hh-grid hh-grid-2" style="margin-bottom:24px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Owners (${(g.owners||[]).length})</span></div>
+            ${(g.owners||[]).length === 0
+              ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No owners — this is a finding risk.</div>'
+              : `<table class="hh-table">
+                  <thead><tr><th>Name</th><th>Email</th><th>Type</th></tr></thead>
+                  <tbody>${(g.owners||[]).map(o=>`
+                    <tr>
+                      <td style="font-weight:500;">${escapeHtml(o.displayName)}</td>
+                      <td style="font-size:12px;">${escapeHtml(o.mail||'—')}</td>
+                      <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(o.type||'User')}</span></td>
+                    </tr>`).join('')}
+                  </tbody>
+                </table>`}
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Group Info</span></div>
+            <table class="hh-table">
+              <tbody>
+                <tr><td style="color:var(--hh-text-light);width:140px;">Group ID</td><td class="mono" style="font-size:11px;">${escapeHtml(g.groupId)}</td></tr>
+                <tr><td style="color:var(--hh-text-light);">Mail Nickname</td><td>${escapeHtml(g.mailNickname||'—')}</td></tr>
+                <tr><td style="color:var(--hh-text-light);">Security Enabled</td><td>${g.securityEnabled?'✅ Yes':'No'}</td></tr>
+                <tr><td style="color:var(--hh-text-light);">M365 Group</td><td>${g.isM365?'Yes':'No'}</td></tr>
+                <tr><td style="color:var(--hh-text-light);">Membership</td><td>${g.isDynamic?'Dynamic':'Assigned'}</td></tr>
+                ${g.isDynamic&&g.membershipRule?`<tr><td style="color:var(--hh-text-light);">Rule</td><td class="mono" style="font-size:11px;">${escapeHtml(g.membershipRule.slice(0,120))}</td></tr>`:''}
+                <tr><td style="color:var(--hh-text-light);">Created</td><td>${g.createdDateTime?fmtDate(g.createdDateTime):'—'}</td></tr>
+                <tr><td style="color:var(--hh-text-light);">Last Synced</td><td>${g.lastSyncedAt?fmtDate(g.lastSyncedAt):'—'}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="hh-card" style="margin-bottom:24px;">
+          <div class="hh-card-header"><span class="hh-card-title">Members (${(g.members||[]).length})</span></div>
+          ${(g.members||[]).length === 0
+            ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No members.</div>'
+            : `<div style="overflow-x:auto;"><table class="hh-table">
+                <thead><tr><th>Name</th><th>Email / UPN</th><th>Type</th></tr></thead>
+                <tbody>${(g.members||[]).map(m=>`
+                  <tr>
+                    <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
+                    <td style="font-size:12px;">${escapeHtml(m.mail||'—')}</td>
+                    <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.type||'User')}</span></td>
+                  </tr>`).join('')}
+                </tbody>
+              </table></div>`}
+        </div>
+
+        <div class="hh-card" style="margin-bottom:24px;">
+          <div class="hh-card-header">
+            <span class="hh-card-title">Review History (${groupReviews.length})</span>
+          </div>
+          ${groupReviews.length === 0
+            ? '<div style="font-size:13px;color:var(--hh-text-light);padding:8px 0;">No reviews yet.</div>'
+            : `<div class="review-timeline">${groupReviews.map(rv=>`
+                <div class="review-entry">
+                  <div class="review-meta">${fmtDate(rv.createdAt)} · ${escapeHtml(rv.createdBy||'—')} · <strong>${escapeHtml(rv.outcome||'—')}</strong></div>
+                  <div class="review-conclusion">${escapeHtml(rv.conclusion||'—')}</div>
+                  ${rv.notes?`<div style="font-size:12px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(rv.notes)}</div>`:''}
+                </div>`).join('')}
+              </div>`}
+        </div>
+
+        ${groupFindings.length > 0 ? `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">Findings (${groupFindings.length})</span></div>
+          <div style="overflow-x:auto;"><table class="hh-table">
+            <thead><tr><th>ID</th><th>Risk</th><th>Status</th><th>Description</th><th>Opened</th></tr></thead>
+            <tbody>${groupFindings.map(f=>`
+              <tr>
+                <td class="mono">${escapeHtml(f.findingId||'—')}</td>
+                <td><span class="hh-badge ${f.risk==='Critical'?'hh-badge-danger':f.risk==='High'?'hh-badge-warning':'hh-badge-info'}">${escapeHtml(f.risk||'—')}</span></td>
+                <td><span class="hh-badge hh-badge-neutral">${escapeHtml(f.status||'—')}</span></td>
+                <td>${escapeHtml((f.description||'').slice(0,100))}</td>
+                <td style="font-size:12px;">${fmtDate(f.createdAt)}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>` : ''}
+      `;
+    }
+
+    /* ---- reviews page ---- */
+    function renderIdReviewsPage(c) {
+      const sorted = [...idData.reviews].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <span class="section-title" style="margin-bottom:0;">Review History</span>
+          <span class="hh-badge hh-badge-neutral">${sorted.length} total</span>
+        </div>
+        ${sorted.length === 0
+          ? '<div class="hh-state"><span>No reviews recorded yet.</span></div>'
+          : `<div style="overflow-x:auto;"><table class="hh-table">
+              <thead><tr><th>Date</th><th>Reviewer</th><th>Group</th><th>Outcome</th><th>Members Reviewed</th><th>Conclusion</th></tr></thead>
+              <tbody>${sorted.map(rv=>`
+                <tr>
+                  <td style="white-space:nowrap;">${fmtDate(rv.createdAt)}</td>
+                  <td>${escapeHtml(rv.createdBy||'—')}</td>
+                  <td><a href="#" onclick="event.preventDefault();showIdPage('id-group-detail',{groupId:'${rv.groupId}'});">${escapeHtml(rv.groupName||'—')}</a></td>
+                  <td><strong>${escapeHtml(rv.outcome||'—')}</strong></td>
+                  <td style="text-align:right;">${rv.memberCount??'—'}</td>
+                  <td>${escapeHtml((rv.conclusion||'').slice(0,120))}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>`}
+      `;
+    }
+
+    /* ---- findings page ---- */
+    function renderIdFindingsPage(c) {
+      const sorted = [...idData.findings].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <span class="section-title" style="margin-bottom:0;">Findings</span>
+          <button class="hh-btn hh-btn-primary" onclick="openIdFindingModal(null)">+ New Finding</button>
+        </div>
+        ${sorted.length === 0
+          ? '<div class="hh-state"><span>No findings yet.</span></div>'
+          : `<div style="overflow-x:auto;"><table class="hh-table">
+              <thead><tr><th>Finding ID</th><th>Group</th><th>Risk</th><th>Status</th><th>Description</th><th>Opened</th><th>Actions</th></tr></thead>
+              <tbody>${sorted.map(f=>`
+                <tr>
+                  <td class="mono">${escapeHtml(f.findingId||'—')}</td>
+                  <td>${escapeHtml(f.groupName||'—')}</td>
+                  <td><span class="hh-badge ${f.risk==='Critical'?'hh-badge-danger':f.risk==='High'?'hh-badge-warning':'hh-badge-info'}">${escapeHtml(f.risk||'—')}</span></td>
+                  <td><span class="hh-badge hh-badge-neutral">${escapeHtml(f.status||'—')}</span></td>
+                  <td>${escapeHtml((f.description||'').slice(0,100))}</td>
+                  <td style="font-size:12px;">${fmtDate(f.createdAt)}</td>
+                  <td>
+                    <button class="hh-btn hh-btn-sm" onclick="openIdFindingModal(null,'${f.id}')">Edit</button>
+                    <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteIdFinding('${f.id}')">Delete</button>
+                  </td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>`}
+      `;
+    }
+
+    /* ---- sync page ---- */
+    function renderIdSyncPage(c) {
+      const history = [...idData.syncHistory].sort((a,b)=>new Date(b.runAt)-new Date(a.runAt));
+      c.innerHTML = `
+        <div class="section-title">Imports & Sync</div>
+        <div class="section-sub">Pull group membership from Microsoft Graph (Entra ID).</div>
+
+        <div class="hh-card" style="margin-bottom:24px;">
+          <div class="hh-card-header"><span class="hh-card-title">📡 Graph API Sync</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+            Fetches all Entra ID groups with owners and members via <code>/api/db?action=graph-groups</code>.
+            Requires <strong>Group.Read.All</strong>, <strong>GroupMember.Read.All</strong>, and <strong>User.Read.All</strong>
+            application permissions admin-consented on the app registration.
+          </p>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="hh-btn hh-btn-primary" id="idSyncBtn" onclick="syncGraphGroups()">🔄 Sync Now</button>
+            <span id="idSyncStatus" style="font-size:13px;color:var(--hh-text-light);"></span>
+          </div>
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">Sync History</span></div>
+          ${history.length === 0
+            ? '<div class="hh-state" style="padding:24px;"><span>No syncs yet.</span></div>'
+            : `<table class="hh-table">
+                <thead><tr><th>Date</th><th>Triggered By</th><th>Groups</th><th>Added</th><th>Updated</th></tr></thead>
+                <tbody>${history.map(s=>`
+                  <tr>
+                    <td>${fmtDate(s.runAt)}</td>
+                    <td>${escapeHtml(s.triggeredBy||'—')}</td>
+                    <td style="text-align:right;">${s.total??'—'}</td>
+                    <td style="text-align:right;">${s.added??'—'}</td>
+                    <td style="text-align:right;">${s.updated??'—'}</td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>`}
+        </div>
+      `;
+    }
+
+    /* ---- settings page ---- */
+    function renderIdSettingsPage(c) {
+      c.innerHTML = `
+        <div class="section-title">Identity Audit Settings</div>
+        <div class="hh-card" style="max-width:560px;">
+          <div class="hh-card-header"><span class="hh-card-title">App Registration Requirements</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+            The same service principal used for Azure NSG sync needs these additional Graph permissions:
+          </p>
+          <table class="hh-table">
+            <thead><tr><th>Permission</th><th>Type</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">Group.Read.All</td><td>Application</td><td>List all groups</td></tr>
+              <tr><td class="mono">GroupMember.Read.All</td><td>Application</td><td>Read group members</td></tr>
+              <tr><td class="mono">User.Read.All</td><td>Application</td><td>Resolve member display names &amp; email</td></tr>
+            </tbody>
+          </table>
+          <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
+            All three require admin consent. Grant via Azure Portal → App Registrations → API Permissions → Grant admin consent.
+          </p>
+          <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],reviews:[],findings:[],syncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ---- Graph sync ---- */
+    async function syncGraphGroups() {
+      const btn = document.getElementById('idSyncBtn');
+      const status = document.getElementById('idSyncStatus');
+      if (btn) btn.disabled = true;
+      if (status) status.textContent = 'Syncing…';
+      showToast('Syncing from Microsoft Graph…');
+      try {
+        const res = await fetch('/api/db?action=graph-groups');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+
+        const incoming = payload.groups || [];
+        if (!incoming.length) { showToast('Sync returned no groups'); return; }
+
+        const now = new Date().toISOString();
+        let added = 0, updated = 0;
+        const incomingIds = new Set(incoming.map(g => g.groupId));
+
+        for (const inc of incoming) {
+          const existing = idData.groups.find(g => g.groupId === inc.groupId);
+          if (existing) {
+            // Update technical fields, preserve compliance/review state
+            existing.displayName = inc.displayName;
+            existing.description = inc.description;
+            existing.mailNickname = inc.mailNickname;
+            existing.securityEnabled = inc.securityEnabled;
+            existing.isM365 = inc.isM365;
+            existing.isDynamic = inc.isDynamic;
+            existing.membershipRule = inc.membershipRule;
+            existing.ownerCount = inc.ownerCount;
+            existing.memberCount = inc.memberCount;
+            existing.owners = inc.owners;
+            existing.members = inc.members;
+            existing.lastSyncedAt = now;
+            // If was Stale, restore to Needs Review
+            if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+            updated++;
+          } else {
+            idData.groups.push({
+              ...inc,
+              compliance: 'Needs Review',
+              lastSyncedAt: now,
+              createdAt: now
+            });
+            added++;
+          }
+        }
+
+        // Mark groups no longer in Graph as Stale
+        for (const g of idData.groups) {
+          if (!incomingIds.has(g.groupId) && g.compliance !== 'Stale') {
+            g.compliance = 'Stale';
+            g.staleSince = now;
+          }
+        }
+
+        idData.syncHistory.push({
+          id: idGenId(),
+          runAt: now,
+          triggeredBy: currentUser.email,
+          total: incoming.length,
+          added,
+          updated,
+          errors: (payload.errors || []).length
+        });
+
+        await saveIdData();
+        showToast(`Graph sync complete: +${added} added, ~${updated} updated`);
+        showIdPage('id-sync');
+      } catch (e) {
+        console.error('Graph sync failed:', e);
+        showToast('Graph sync failed — ' + e.message);
+        if (status) status.textContent = 'Error: ' + e.message;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    /* ---- review modal ---- */
+    function openIdReviewModal(groupId) {
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+      document.getElementById('idReviewGroupId').value = groupId;
+      document.getElementById('idReviewGroupName').textContent = g.displayName;
+      document.getElementById('idReviewMemberCount').textContent = (g.members||[]).length;
+      document.getElementById('idReviewOutcome').value = 'All Members Appropriate';
+      document.getElementById('idReviewConclusion').value = '';
+      document.getElementById('idReviewNotes').value = '';
+      openModal('idReviewModal');
+    }
+
+    async function saveIdReview() {
+      const groupId = document.getElementById('idReviewGroupId').value;
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+      const outcome = document.getElementById('idReviewOutcome').value;
+      const conclusion = document.getElementById('idReviewConclusion').value.trim();
+      if (!conclusion) { showToast('Please enter a conclusion'); return; }
+
+      const now = new Date().toISOString();
+      idData.reviews.push({
+        id: idGenId(),
+        groupId,
+        groupName: g.displayName,
+        outcome,
+        conclusion,
+        notes: document.getElementById('idReviewNotes').value.trim(),
+        memberCount: (g.members||[]).length,
+        createdAt: now,
+        createdBy: currentUser.email
+      });
+
+      // Update group compliance state based on outcome
+      g.compliance = outcome === 'All Members Appropriate' ? 'Compliant'
+                   : outcome === 'Issues Found — Finding Raised' ? 'Non-Compliant'
+                   : 'Needs Review';
+      g.lastReviewedAt = now;
+      g.lastReviewedBy = currentUser.email;
+
+      await saveIdData();
+      closeModal('idReviewModal');
+      showToast('Review saved');
+      showIdPage(currentIdPage, currentIdPage === 'id-group-detail' ? { groupId } : undefined);
+    }
+
+    /* ---- finding modal ---- */
+    function openIdFindingModal(groupId, editId) {
+      const f = editId ? idData.findings.find(x => x.id === editId) : null;
+      document.getElementById('idFindingEditId').value = editId || '';
+      document.getElementById('idFindingGroupId').value = groupId || (f ? f.groupId : '');
+
+      // Populate group dropdown
+      const sel = document.getElementById('idFindingGroupSelect');
+      sel.innerHTML = '<option value="">— Select group —</option>' +
+        idData.groups.map(g => `<option value="${g.groupId}" ${(f&&f.groupId===g.groupId)||(groupId===g.groupId)?'selected':''}>${escapeHtml(g.displayName)}</option>`).join('');
+
+      document.getElementById('idFindingRisk').value = f ? f.risk : 'Medium';
+      document.getElementById('idFindingStatus').value = f ? f.status : 'Open';
+      document.getElementById('idFindingDescription').value = f ? f.description : '';
+      document.getElementById('idFindingRecommendation').value = f ? f.recommendation : '';
+      openModal('idFindingModal');
+    }
+
+    async function saveIdFinding() {
+      const editId = document.getElementById('idFindingEditId').value;
+      const groupId = document.getElementById('idFindingGroupSelect').value;
+      const g = idData.groups.find(x => x.groupId === groupId);
+      const description = document.getElementById('idFindingDescription').value.trim();
+      if (!description) { showToast('Description required'); return; }
+
+      const now = new Date().toISOString();
+      const fields = {
+        groupId,
+        groupName: g ? g.displayName : groupId,
+        risk: document.getElementById('idFindingRisk').value,
+        status: document.getElementById('idFindingStatus').value,
+        description,
+        recommendation: document.getElementById('idFindingRecommendation').value.trim(),
+        updatedAt: now,
+        updatedBy: currentUser.email
+      };
+
+      if (editId) {
+        const existing = idData.findings.find(x => x.id === editId);
+        if (existing) Object.assign(existing, fields);
+      } else {
+        idData.findings.push({
+          id: idGenId(),
+          findingId: nextIdFindingNumber(),
+          createdAt: now,
+          createdBy: currentUser.email,
+          ...fields
+        });
+      }
+
+      await saveIdData();
+      closeModal('idFindingModal');
+      showToast(editId ? 'Finding updated' : 'Finding raised');
+      showIdPage('id-findings');
+    }
+
+    async function deleteIdFinding(id) {
+      if (!confirm('Delete this finding?')) return;
+      idData.findings = idData.findings.filter(f => f.id !== id);
+      await saveIdData();
+      showToast('Finding deleted');
+      showIdPage('id-findings');
+    }
+
+    function exportIdData() {
+      const payload = JSON.stringify({ ...idData, exportedAt: new Date().toISOString() }, null, 2);
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'identity-data-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Identity data exported');
+    }
   </script>
+
+  <!-- ========== IDENTITY REVIEW MODAL ========== -->
+  <div class="hh-modal-overlay" id="idReviewModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title">Review Group: <span id="idReviewGroupName"></span></div>
+      <input type="hidden" id="idReviewGroupId">
+      <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+        Members at time of review: <strong id="idReviewMemberCount">—</strong>
+      </p>
+      <div class="hh-field">
+        <label class="hh-label">Outcome *</label>
+        <select class="hh-select" id="idReviewOutcome">
+          <option value="All Members Appropriate">All Members Appropriate</option>
+          <option value="Issues Found — Finding Raised">Issues Found — Finding Raised</option>
+          <option value="Pending Investigation">Pending Investigation</option>
+          <option value="Access Removed">Access Removed</option>
+        </select>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Conclusion *</label>
+        <textarea class="hh-textarea" id="idReviewConclusion" placeholder="Summarise the review — who was checked, what was verified, any actions taken"></textarea>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Internal Notes</label>
+        <input type="text" class="hh-input" id="idReviewNotes" placeholder="Optional">
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('idReviewModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveIdReview()">Save Review</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== IDENTITY FINDING MODAL ========== -->
+  <div class="hh-modal-overlay" id="idFindingModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title">Identity Audit Finding</div>
+      <input type="hidden" id="idFindingEditId">
+      <input type="hidden" id="idFindingGroupId">
+      <div class="hh-field">
+        <label class="hh-label">Group</label>
+        <select class="hh-select" id="idFindingGroupSelect"></select>
+      </div>
+      <div class="grid-form">
+        <div class="hh-field">
+          <label class="hh-label">Risk</label>
+          <select class="hh-select" id="idFindingRisk">
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="Low">Low</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Status</label>
+          <select class="hh-select" id="idFindingStatus">
+            <option value="Open">Open</option>
+            <option value="In Progress">In Progress</option>
+            <option value="Resolved">Resolved</option>
+            <option value="Risk Accepted">Risk Accepted</option>
+          </select>
+        </div>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Description *</label>
+        <textarea class="hh-textarea" id="idFindingDescription" placeholder="Describe the finding — what is the issue and why it matters"></textarea>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Recommendation</label>
+        <textarea class="hh-textarea" id="idFindingRecommendation" placeholder="Recommended remediation action"></textarea>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('idFindingModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveIdFinding()">Save Finding</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
