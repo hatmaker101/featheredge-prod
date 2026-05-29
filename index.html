@@ -3200,6 +3200,14 @@
         if (idGroupsFilter.type === 'security' && !g.securityEnabled) return false;
         if (idGroupsFilter.type === 'm365' && !g.isM365) return false;
         if (idGroupsFilter.type === 'dynamic' && !g.isDynamic) return false;
+        if (idGroupsFilter.contains && g.membersLoaded) {
+          const types = g.memberTypes || [];
+          const hasUsers = types.includes('User') || types.includes('ServicePrincipal');
+          const hasDevices = types.includes('Device');
+          if (idGroupsFilter.contains === 'users' && !(hasUsers && !hasDevices)) return false;
+          if (idGroupsFilter.contains === 'devices' && !(hasDevices && !hasUsers)) return false;
+          if (idGroupsFilter.contains === 'mixed' && !(hasUsers && hasDevices)) return false;
+        }
         return true;
       });
 
@@ -3236,6 +3244,12 @@
               <option value="m365" ${idGroupsFilter.type==='m365'?'selected':''}>M365</option>
               <option value="dynamic" ${idGroupsFilter.type==='dynamic'?'selected':''}>Dynamic</option>
             </select>
+            <select class="hh-select" style="width:140px;" onchange="idGroupsFilter.contains=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idGroupsFilter.contains?'selected':''}>All members</option>
+              <option value="users" ${idGroupsFilter.contains==='users'?'selected':''}>Users only</option>
+              <option value="devices" ${idGroupsFilter.contains==='devices'?'selected':''}>Devices only</option>
+              <option value="mixed" ${idGroupsFilter.contains==='mixed'?'selected':''}>Mixed</option>
+            </select>
           </div>
         </div>
         ${filtered.length === 0
@@ -3245,6 +3259,7 @@
               <thead><tr>
                 <th style="cursor:pointer;" onclick="sortIdGroups('displayName')">Group Name${idSortIcon('displayName')}</th>
                 <th>Type</th>
+                <th>Contains</th>
                 <th style="cursor:pointer;text-align:right;" onclick="sortIdGroups('memberCount')">Members${idSortIcon('memberCount')}</th>
                 <th style="cursor:pointer;text-align:right;" onclick="sortIdGroups('ownerCount')">Owners${idSortIcon('ownerCount')}</th>
                 <th style="cursor:pointer;" onclick="sortIdGroups('compliance')">Compliance${idSortIcon('compliance')}</th>
@@ -3256,6 +3271,14 @@
                   const comp = g.compliance || 'Needs Review';
                   const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : 'hh-badge-warning';
                   const lastReview = idData.reviews.filter(r => r.groupId === g.groupId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
+                  const types = g.memberTypes || [];
+                  const hasUsers = types.includes('User') || types.includes('ServicePrincipal');
+                  const hasDevices = types.includes('Device');
+                  const containsLabel = !g.membersLoaded ? '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'
+                    : hasUsers && hasDevices ? '<span class="hh-badge hh-badge-warning">Mixed</span>'
+                    : hasDevices ? '<span class="hh-badge hh-badge-info">Devices</span>'
+                    : hasUsers ? '<span class="hh-badge hh-badge-neutral">Users</span>'
+                    : '<span style="color:var(--hh-text-light);font-size:12px;">Empty</span>';
                   return `<tr>
                     <td>
                       <a href="#" onclick="event.preventDefault();showIdPage('id-group-detail',{groupId:'${g.groupId}'});" style="font-weight:500;">${escapeHtml(g.displayName)}</a>
@@ -3266,6 +3289,7 @@
                       ${g.isM365 ? '<span class="platform-pill" style="background:#f0fdf4;color:#166534;">M365</span>' : ''}
                       ${g.isDynamic ? '<span class="platform-pill" style="background:#fdf4ff;color:#6b21a8;">Dynamic</span>' : ''}
                     </td>
+                    <td>${containsLabel}</td>
                     <td style="text-align:right;">${g.memberCount ?? (g.members||[]).length}</td>
                     <td style="text-align:right;">${g.ownerCount ?? (g.owners||[]).length}</td>
                     <td><span class="hh-badge ${compClass}">${comp}</span></td>
@@ -3655,6 +3679,9 @@
         g.memberCount = payload.memberCount || 0;
         g.ownerCount = payload.ownerCount || 0;
         g.membersLoaded = true;
+        // Summarise what types of principals are in the group
+        const types = new Set((g.members).map(m => m.type));
+        g.memberTypes = [...types];
         await saveIdData();
         // Re-render the detail page with members now loaded
         showIdPage('id-group-detail', { groupId });
