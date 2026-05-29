@@ -922,6 +922,7 @@
                     <th>Source → Destination</th>
                     <th>Action</th>
                     <th>Compliance</th>
+                    <th>Review Status</th>
                     <th>Owner</th>
                     <th></th>
                   </tr>
@@ -937,6 +938,7 @@
                       <td><span class="truncate mono" title="${escapeHtml((r.source||'') + ' → ' + (r.destination||''))}">${escapeHtml((r.source||'Any').slice(0,40))}${(r.source||'').length>40?'…':''} → ${escapeHtml((r.destination||'Any').slice(0,40))}${(r.destination||'').length>40?'…':''}</span>${r.destPort && r.destPort !== 'Any' ? `<div class="mono" style="font-size:11px;color:var(--hh-text-light);">port: ${escapeHtml(r.destPort)}</div>` : ''}</td>
                       <td><span class="hh-badge ${r.action === 'Allow' ? 'hh-badge-info' : 'hh-badge-danger'}">${escapeHtml(r.action)}</span></td>
                       <td>${complianceBadge(r.compliance)}</td>
+                      <td>${reviewStatusCell(r)}</td>
                       <td>${escapeHtml(r.owner || '—')}</td>
                       <td style="white-space:nowrap;">
                         <button class="hh-btn hh-btn-sm" onclick="openReviewModal('${r.id}')">Review</button>
@@ -959,6 +961,39 @@
       if (c === 'Exception Approved') return '<span class="hh-badge hh-badge-info">Exception</span>';
       if (c === 'Stale') return '<span class="hh-badge hh-badge-neutral" title="Not found in last sync">⚠ Stale</span>';
       return `<span class="hh-badge hh-badge-neutral">${escapeHtml(c||'—')}</span>`;
+    }
+
+    // Map a review outcome to a colored badge style. Keeps colors aligned with
+    // semantic meaning: green = settled good, blue = pending workflow,
+    // orange = needs attention, neutral = exception/granted.
+    function outcomeBadgeClass(outcome) {
+      switch (outcome) {
+        case 'Keep As-Is': return 'hh-badge-success';
+        case 'Modify': return 'hh-badge-info';
+        case 'Delete': return 'hh-badge-info';
+        case 'Exception': return 'hh-badge-neutral';
+        case 'Pending Investigation': return 'hh-badge-warning';
+        default: return 'hh-badge-neutral';
+      }
+    }
+
+    // Returns the latest review's outcome + date for a rule, or "—" if never
+    // reviewed. Linked to the rule detail page so the user can see full
+    // history with one click.
+    function reviewStatusCell(rule) {
+      const reviews = data.reviews.filter(rv => rv.ruleInternalId === rule.id);
+      if (!reviews.length) {
+        return '<span style="color:var(--hh-text-light);font-size:12px;">— never reviewed</span>';
+      }
+      reviews.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      const latest = reviews[0];
+      const cls = outcomeBadgeClass(latest.outcome);
+      const dateStr = fmtDate(latest.createdAt);
+      const reviewer = (latest.createdBy || '').split('@')[0]; // user prefix only, keep it compact
+      return `<a href="#" onclick="event.preventDefault(); showPage('rule-detail', {id: '${rule.id}'});" style="text-decoration:none;">
+        <span class="hh-badge ${cls}">${escapeHtml(latest.outcome)}</span>
+        <div style="font-size:11px;color:var(--hh-text-light);margin-top:2px;">${dateStr}${reviewer ? ' · ' + escapeHtml(reviewer) : ''}</div>
+      </a>`;
     }
 
     /* ============================================================
