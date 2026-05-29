@@ -119,6 +119,57 @@
     }
 
     /* ============================================================
+       TOP-TAB NAV — suite-level navigation across product areas
+       ============================================================ */
+    .fe-toptabs {
+      background: var(--hh-white);
+      border-bottom: 1px solid var(--hh-border);
+      padding: 0 24px;
+      display: flex;
+      gap: 4px;
+      align-items: stretch;
+      position: sticky;
+      top: 57px;
+      z-index: 90;
+      overflow-x: auto;
+    }
+    .fe-toptab {
+      padding: 12px 18px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--hh-text);
+      background: none;
+      border: none;
+      border-bottom: 3px solid transparent;
+      cursor: pointer;
+      font-family: inherit;
+      white-space: nowrap;
+      transition: all var(--hh-transition);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .fe-toptab:hover { background: var(--hh-bg); color: var(--hh-frost); }
+    .fe-toptab.active { color: var(--hh-frost); border-bottom-color: var(--hh-frost); }
+    .fe-toptab.coming-soon { color: var(--hh-text-light); cursor: not-allowed; }
+    .fe-toptab.coming-soon:hover { background: none; color: var(--hh-text-light); }
+    .fe-toptab-badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 8px;
+      background: var(--hh-bg);
+      color: var(--hh-text-light);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    @media (max-width: 768px) {
+      .fe-toptabs { padding: 0 12px; }
+      .fe-toptab { padding: 10px 12px; font-size: 13px; }
+    }
+
+    /* ============================================================
        APP STYLES
        ============================================================ */
     .stat-card { border-top: 3px solid var(--hh-frost); }
@@ -173,14 +224,35 @@
     </div>
   </header>
 
+  <!-- Suite-level top tabs -->
+  <nav class="fe-toptabs" id="feTopTabs">
+    <button class="fe-toptab coming-soon" data-product="exec" onclick="showProduct('exec')">
+      📈 Executive Dashboard
+      <span class="fe-toptab-badge">Soon</span>
+    </button>
+    <button class="fe-toptab active" data-product="firewall" onclick="showProduct('firewall')">
+      🛡️ Firewall Audit
+    </button>
+    <button class="fe-toptab coming-soon" data-product="identity" onclick="showProduct('identity')">
+      👥 Identity Audit
+      <span class="fe-toptab-badge">Soon</span>
+    </button>
+    <button class="fe-toptab coming-soon" data-product="dlp" onclick="showProduct('dlp')">
+      🔒 DLP Audit
+      <span class="fe-toptab-badge">Soon</span>
+    </button>
+  </nav>
+
   <!-- Loading state -->
   <div id="loadingState" class="hh-state" style="padding-top: 120px;">
     <div class="hh-spinner"></div>
     <span>Loading firewall data...</span>
   </div>
 
-  <!-- Main layout -->
-  <div id="mainLayout" class="hh-layout-sidebar" style="display: none;">
+  <!-- ========================================================
+       FIREWALL PRODUCT AREA — existing layout, unchanged
+       ======================================================== -->
+  <div id="mainLayout" class="hh-layout-sidebar" style="display: none;" data-product-area="firewall">
     <nav class="hh-sidebar">
       <div class="hh-sidebar-section">
         <div class="hh-sidebar-label">Navigation</div>
@@ -203,6 +275,80 @@
     <main class="hh-sidebar-content" id="pageContent">
       <!-- Pages render here -->
     </main>
+  </div>
+
+  <!-- ========================================================
+       EXECUTIVE DASHBOARD — placeholder (Push 2+)
+       ======================================================== -->
+  <div id="execLayout" style="display: none; padding: 48px 24px;" data-product-area="exec">
+    <div style="max-width: 720px; margin: 0 auto; text-align: center;">
+      <div style="font-size: 64px; margin-bottom: 16px;">📈</div>
+      <h1 style="font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 8px;">Executive Dashboard</h1>
+      <p style="font-size: 16px; color: var(--hh-text-light); margin-bottom: 24px;">
+        Cross-product security posture for leadership and board reporting.
+      </p>
+      <div class="hh-card" style="text-align: left; max-width: 520px; margin: 0 auto;">
+        <div style="font-size: 14px; color: var(--hh-text-light); line-height: 1.7;">
+          <strong style="color: var(--hh-text);">Coming soon. This view will roll up:</strong>
+          <ul style="margin: 12px 0 0 20px; padding: 0;">
+            <li>Open findings + remediation status across all audit products</li>
+            <li>Critical/High risk exposures by source</li>
+            <li>MTTR (mean time to remediate) trends</li>
+            <li>Rule/role/policy review coverage over time</li>
+            <li>PDF and Excel exports for board packets and auditors</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       IDENTITY AUDIT — placeholder (Push 2)
+       ======================================================== -->
+  <div id="identityLayout" style="display: none; padding: 48px 24px;" data-product-area="identity">
+    <div style="max-width: 720px; margin: 0 auto; text-align: center;">
+      <div style="font-size: 64px; margin-bottom: 16px;">👥</div>
+      <h1 style="font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 8px;">Identity Audit</h1>
+      <p style="font-size: 16px; color: var(--hh-text-light); margin-bottom: 24px;">
+        Privileged role assignments and security group membership review.
+      </p>
+      <div class="hh-card" style="text-align: left; max-width: 520px; margin: 0 auto;">
+        <div style="font-size: 14px; color: var(--hh-text-light); line-height: 1.7;">
+          <strong style="color: var(--hh-text);">Coming soon. This area will cover:</strong>
+          <ul style="margin: 12px 0 0 20px; padding: 0;">
+            <li>Entra ID directory roles (Global Admin, Privileged Role Admin, Security Admin, etc.)</li>
+            <li>Entra ID security group membership (who's in HH-Admins, etc.)</li>
+            <li>Active vs eligible (PIM) assignments</li>
+            <li>Group-based assignment expansion</li>
+            <li>Same review → finding → change request workflow you already use here</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================
+       DLP AUDIT — placeholder (Push 3)
+       ======================================================== -->
+  <div id="dlpLayout" style="display: none; padding: 48px 24px;" data-product-area="dlp">
+    <div style="max-width: 720px; margin: 0 auto; text-align: center;">
+      <div style="font-size: 64px; margin-bottom: 16px;">🔒</div>
+      <h1 style="font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 8px;">DLP Audit</h1>
+      <p style="font-size: 16px; color: var(--hh-text-light); margin-bottom: 24px;">
+        Zscaler AI prompt DLP review and policy posture.
+      </p>
+      <div class="hh-card" style="text-align: left; max-width: 520px; margin: 0 auto;">
+        <div style="font-size: 14px; color: var(--hh-text-light); line-height: 1.7;">
+          <strong style="color: var(--hh-text);">Coming soon. This area will cover:</strong>
+          <ul style="margin: 12px 0 0 20px; padding: 0;">
+            <li>Zscaler ZIA AI/GenAI prompt DLP policies</li>
+            <li>Trigger event review and triage</li>
+            <li>False-positive feedback loop</li>
+            <li>Same review → finding → change request workflow you already use here</li>
+          </ul>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ========== RULE MODAL ========== -->
@@ -624,7 +770,24 @@
       }));
     }
 
-    async function saveData() { await Storage.save(DOC_NAME, data); }
+    async function saveData() {
+      // Stamp productArea='firewall' on all records that don't have it.
+      // Future products (Identity, DLP) will write to their own storage blob
+      // with their own productArea value. This makes the data model
+      // future-ready for the suite-wide rollup dashboard without forcing
+      // a migration pass.
+      const stampArea = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (const item of arr) {
+          if (item && !item.productArea) item.productArea = 'firewall';
+        }
+      };
+      stampArea(data.rules);
+      stampArea(data.findings);
+      stampArea(data.changes);
+      stampArea(data.reviews);
+      await Storage.save(DOC_NAME, data);
+    }
 
     // Live integration status from the server (token-status endpoint).
     // Refreshed on init + when settings page renders. Source of truth for
@@ -672,13 +835,53 @@
       await statusPromise;
 
       document.getElementById('loadingState').style.display = 'none';
-      document.getElementById('mainLayout').style.display = 'grid';
-      showPage('dashboard');
+      showProduct('firewall');
     }
     init();
 
     /* ============================================================
-       PAGE ROUTING
+       SUITE-LEVEL PRODUCT ROUTING (top tabs)
+       Each product area has its own DOM root + its own sidebar.
+       Push 1: only Firewall is fully implemented. Other tabs show
+       a "coming soon" placeholder. We track the active product so
+       showPage() still routes within the active product correctly.
+       ============================================================ */
+    let currentProduct = 'firewall';
+    const PRODUCT_LAYOUTS = {
+      firewall: 'mainLayout',
+      exec: 'execLayout',
+      identity: 'identityLayout',
+      dlp: 'dlpLayout'
+    };
+
+    function showProduct(product) {
+      // Block clicks on coming-soon tabs for now — they're informational only.
+      // (We still let the user see the placeholder by clicking — that's the
+      // whole point of having the page exist. We just keep currentProduct
+      // pinned to firewall so that's not unexpectedly stateful.)
+      currentProduct = product;
+      // Show/hide product layouts
+      Object.entries(PRODUCT_LAYOUTS).forEach(([key, elId]) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        if (key === product) {
+          el.style.display = (key === 'firewall') ? 'grid' : 'block';
+        } else {
+          el.style.display = 'none';
+        }
+      });
+      // Update active tab styling
+      document.querySelectorAll('.fe-toptab').forEach(t => t.classList.remove('active'));
+      const tab = document.querySelector(`.fe-toptab[data-product="${product}"]`);
+      if (tab) tab.classList.add('active');
+      // If switching to firewall, ensure a page is rendered
+      if (product === 'firewall') {
+        showPage(currentPage || 'dashboard');
+      }
+    }
+
+    /* ============================================================
+       PAGE ROUTING (within Firewall product, for now)
        ============================================================ */
     function showPage(page, params) {
       currentPage = page;
