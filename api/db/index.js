@@ -744,6 +744,15 @@ async function handleFreshServiceSubmit(context, req) {
     customFields.lf_impacted_service = impactedService;
   }
   customFields.communication_needed = process.env.FRESHSERVICE_COMMUNICATION_NEEDED || 'No';
+  // effort_grading: tenant requires one of:
+  //   'Major (40 - 100 Hours)' | 'Minor (< 40 Hours)' | 'Project (> 100 Hours)'
+  // Firewall changes are almost always Minor.
+  customFields.effort_grading = process.env.FRESHSERVICE_EFFORT_GRADING || 'Minor (< 40 Hours)';
+  // risk_category: tenant field, observed null on existing changes (optional).
+  // Skipped unless explicitly set via env, since we don't know the valid values.
+  if (process.env.FRESHSERVICE_RISK_CATEGORY) {
+    customFields.risk_category = process.env.FRESHSERVICE_RISK_CATEGORY;
+  }
   if (Object.keys(customFields).length) change.custom_fields = customFields;
 
   if (process.env.FRESHSERVICE_REQUESTER_EMAIL) {
