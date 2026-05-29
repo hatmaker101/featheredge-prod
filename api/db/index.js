@@ -190,7 +190,7 @@ async function graphGetAllPages(token, url) {
       'Authorization': 'Bearer ' + token,
       'Accept': 'application/json',
       'ConsistencyLevel': 'eventual'
-    }, 30);
+    }, 40);
     if (res.status === 401) throw new Error('Graph 401 — token invalid or app permissions not consented');
     if (res.status === 403) throw new Error('Graph 403 — app lacks required permissions (Group.Read.All, GroupMember.Read.All, User.Read.All)');
     if (res.status !== 200) throw new Error(`Graph ${res.status}: ${res.body.slice(0, 300)}`);
@@ -233,65 +233,58 @@ async function fetchGraphGroups() {
   // fetch owners in a second paginated pass (one call per page, not per group).
   // securityEnabled eq true — only pull security groups, skip M365/distribution groups.
   // $count=true + ConsistencyLevel: eventual required for $filter on this property.
-  // Graph v1.0 only allows one $expand per query — expand members inline,
-  // then fetch owners in a separate pass. We batch owner fetches 5 at a time
-  // to stay well under the 45-second SWA timeout.
+  // Graph silently drops $expand results when combined with $filter on /groups.
+  // Fetch members and owners both in separate batched passes — 5 groups at a
+  // time in parallel — to stay under the 45-second SWA timeout.
   const groupsUrl = 'https://graph.microsoft.com/v1.0/groups'
     + '?$filter=' + encodeURIComponent('securityEnabled eq true')
     + '&$select=id,displayName,description,mailNickname,groupTypes,securityEnabled,membershipRule,membershipRuleProcessingState,createdDateTime'
-    + '&$expand=' + encodeURIComponent('members($select=id,displayName,mail,userPrincipalName)')
     + '&$count=true'
-    + '&$top=50';
+    + '&$top=100';
 
   const rawGroups = await graphGetAllPages(token, groupsUrl);
 
   const groups = [];
   const errors = [];
 
-  // --- Step 1: build groups with members from inline expand ---
-  const partialGroups = [];
-  for (const g of rawGroups) {
-    const isDynamic = Array.isArray(g.groupTypes) && g.groupTypes.includes('DynamicMembership');
-    const isM365 = Array.isArray(g.groupTypes) && g.groupTypes.includes('Unified');
+  // Build skeleton groups first
+  const partialGroups = rawGroups.map(g => ({
+    groupId: g.id,
+    displayName: g.displayName || '(unnamed)',
+    description: g.description || '',
+    mailNickname: g.mailNickname || '',
+    securityEnabled: !!g.securityEnabled,
+    isM365: Array.isArray(g.groupTypes) && g.groupTypes.includes('Unified'),
+    isDynamic: Array.isArray(g.groupTypes) && g.groupTypes.includes('DynamicMembership'),
+    membershipRule: g.membershipRule || '',
+    createdDateTime: g.createdDateTime || '',
+    members: [],
+    owners: []
+  }));
 
-    let members = (g.members || []).map(normalizePrincipal);
-    const membersNextLink = g['members@odata.nextLink'];
-    if (membersNextLink) {
-      try {
-        const extra = await graphGetAllPages(token, membersNextLink);
-        members = members.concat(extra.map(normalizePrincipal));
-      } catch (e) {
-        errors.push({ groupId: g.id, groupName: g.displayName, field: 'members', error: e.message });
-      }
-    }
-
-    partialGroups.push({
-      groupId: g.id,
-      displayName: g.displayName || '(unnamed)',
-      description: g.description || '',
-      mailNickname: g.mailNickname || '',
-      securityEnabled: !!g.securityEnabled,
-      isM365,
-      isDynamic,
-      membershipRule: g.membershipRule || '',
-      createdDateTime: g.createdDateTime || '',
-      members
-    });
-  }
-
-  // --- Step 2: fetch owners in batches of 5 (parallel within each batch) ---
+  // Fetch members and owners in parallel batches of 5
+  // $top=999 minimizes pagination — Graph caps at 999 per page for members
   const BATCH = 5;
   for (let i = 0; i < partialGroups.length; i += BATCH) {
     const batch = partialGroups.slice(i, i + BATCH);
     await Promise.all(batch.map(async (pg) => {
+      // Members
       try {
-        const ownersUrl = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/owners?$select=id,displayName,mail,userPrincipalName';
-        const rawOwners = await graphGetAllPages(token, ownersUrl);
-        pg.owners = rawOwners.map(normalizePrincipal);
+        const url = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
+          + '/members?$select=id,displayName,mail,userPrincipalName&$top=999';
+        const raw = await graphGetAllPages(token, url);
+        pg.members = raw.map(normalizePrincipal);
+      } catch (e) {
+        errors.push({ groupId: pg.groupId, groupName: pg.displayName, field: 'members', error: e.message });
+      }
+      // Owners
+      try {
+        const url = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
+          + '/owners?$select=id,displayName,mail,userPrincipalName&$top=999';
+        const raw = await graphGetAllPages(token, url);
+        pg.owners = raw.map(normalizePrincipal);
       } catch (e) {
         errors.push({ groupId: pg.groupId, groupName: pg.displayName, field: 'owners', error: e.message });
-        pg.owners = [];
       }
     }));
   }
@@ -299,7 +292,7 @@ async function fetchGraphGroups() {
   for (const pg of partialGroups) {
     groups.push({
       ...pg,
-      ownerCount: (pg.owners || []).length,
+      ownerCount: pg.owners.length,
       memberCount: pg.members.length
     });
   }
