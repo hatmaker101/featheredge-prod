@@ -1120,15 +1120,15 @@ async function fetchAzureRoles() {
   const subsEnv = process.env.AZURE_NSG_SUBSCRIPTIONS || '';
   const subs = subsEnv.split(',').map(s => s.trim()).filter(Boolean);
   if (!subs.length) throw new Error('AZURE_NSG_SUBSCRIPTIONS not configured');
-  const token = await getArmToken();
+  const armToken = await getArmToken();
   const allAssignments = [];
   const errors = [];
 
   for (const subId of subs) {
     try {
       const [assignments, roleMap] = await Promise.all([
-        fetchRoleAssignmentsForSubscription(subId, token),
-        fetchRoleDefinitionsForSubscription(subId, token)
+        fetchRoleAssignmentsForSubscription(subId, armToken),
+        fetchRoleDefinitionsForSubscription(subId, armToken)
       ]);
 
       for (const a of assignments) {
@@ -1142,7 +1142,7 @@ async function fetchAzureRoles() {
           principalId: props.principalId || '',
           principalName: principal.displayName || props.principalId || 'Unknown',
           principalType: normalisePrincipalType(principal.type || props.principalType),
-          principalEmail: principal.email || '',
+          principalEmail: principal.email || '',  // may be empty — resolved below via Graph
           roleId: roleDefId,
           roleName: roleMap[roleDefId] || roleDefId || 'Unknown Role',
           scope: props.scope || '',
@@ -1159,16 +1159,155 @@ async function fetchAzureRoles() {
     }
   }
 
+  // Resolve UPNs for User-type principals via Graph.
+  // ARM's expandedProperties.principal.email is often blank for users.
+  try {
+    const graphToken = await getGraphToken();
+    const userIds = [...new Set(
+      allAssignments
+        .filter(a => a.principalType === 'User' && a.principalId && !a.principalEmail)
+        .map(a => a.principalId)
+    )];
+    // Fetch in batches of 10 in parallel
+    const upnMap = {};
+    const batchSize = 10;
+    for (let i = 0; i < userIds.length; i += batchSize) {
+      const batch = userIds.slice(i, i + batchSize);
+      await Promise.all(batch.map(async uid => {
+        try {
+          const res = await curlGet(
+            `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(uid)}?%24select=id%2CdisplayName%2CuserPrincipalName%2Cmail`,
+            { 'Authorization': 'Bearer ' + graphToken, 'Accept': 'application/json' },
+            15
+          );
+          if (res.status === 200) {
+            const u = JSON.parse(res.body);
+            upnMap[uid] = { displayName: u.displayName || '', upn: u.userPrincipalName || u.mail || '' };
+          }
+        } catch (_) { /* individual lookup failure is non-fatal */ }
+      }));
+    }
+    // Patch assignments with resolved UPNs
+    for (const a of allAssignments) {
+      if (a.principalType === 'User' && upnMap[a.principalId]) {
+        const u = upnMap[a.principalId];
+        if (!a.principalEmail && u.upn) a.principalEmail = u.upn;
+        if (a.principalName === a.principalId && u.displayName) a.principalName = u.displayName;
+      }
+    }
+  } catch (e) {
+    errors.push({ subscription: 'upn-resolution', error: e.message });
+  }
+
   return { assignments: allAssignments, errors };
+}
+
+/* ============================================================
+   ENTRA ID DIRECTORY ROLES — Global Admin, Privileged Role Admin,
+   Security Admin, etc. These are NOT Azure ARM roles; they live in
+   the Entra ID (AAD) directory and are only accessible via Graph.
+
+   Required Graph app permissions (already needed for group sync):
+     RoleManagement.Read.Directory   ← new requirement
+     User.Read.All (already consented)
+
+   We fetch all activated directory roles + their members, then
+   filter to the privileged / security-relevant subset so the list
+   stays manageable. Full list is also available if needed.
+   ============================================================ */
+
+// Roles we always want to surface regardless of other filters
+const PRIVILEGED_ROLE_IDS = new Set([
+  '62e90394-69f5-4237-9190-012177145e10', // Global Administrator
+  'e8611ab8-c189-46e8-94e1-60213ab1f814', // Privileged Role Administrator
+  '7be44c8a-adaf-4e2a-84d6-ab2649e08a13', // Privileged Authentication Administrator
+  '194ae4cb-b126-40b2-bd5b-6091b380977d', // Security Administrator
+  'f28a1f50-f6e7-4571-818b-6a12f2af6b6c', // SharePoint Administrator
+  '29232cdf-9323-42fd-ade2-1d097af3e4de', // Exchange Administrator
+  '9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3', // Application Administrator
+  '158c047a-c907-4556-b7ef-446551a6b5f7', // Cloud Application Administrator
+  'b0f54661-2d74-4c50-afa3-1ec803f12efe', // Billing Administrator
+  '4a5d8f65-41da-4de4-8968-e035b65339cf', // Azure AD Joined Device Local Administrator
+  '5d6b6bb7-de71-4623-b4af-96380a352509', // Security Reader
+  '17315797-102d-40b4-93e0-432062caca18', // Compliance Administrator
+  '9f06204d-73c1-4d4c-880a-6edb90606fd8', // Azure Information Protection Administrator
+  '7495fdc4-34c4-4d15-a289-98788ce399fd', // Azure DevOps Administrator
+  '0526716b-113d-4c15-b2c8-68e3c22b9f80', // Authentication Administrator
+  'be2f45a1-457d-42af-a067-6ec1fa63bc45', // External Identity Provider Administrator
+  '44367163-eba1-44c3-98af-f5787879f96a', // CRM Service Administrator (Dynamics)
+  'f70938a0-fc10-4177-9e90-2178f8765737', // Search Administrator
+  '966707d0-3269-4727-9be2-8c3a10f19b9d', // Password Administrator
+  '88d8e3e3-8f55-4a1e-953a-9b9898b8876b', // Directory Readers
+  'fe930be7-5e62-47db-91af-98c3a49a38b1', // User Administrator
+  '729827e3-9c14-49f7-bb1b-9608f156bbb8', // Helpdesk Administrator
+]);
+
+async function fetchDirectoryRoles() {
+  const token = await getGraphToken();
+  const errors = [];
+
+  // 1. Get all activated directory roles
+  let allRoles;
+  try {
+    allRoles = await graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/directoryRoles?$select=id,displayName,description,roleTemplateId');
+  } catch (e) {
+    throw new Error('Failed to fetch directory roles: ' + e.message);
+  }
+
+  // 2. Fetch members for each role in batches of 5
+  const results = [];
+  const batchSize = 5;
+  for (let i = 0; i < allRoles.length; i += batchSize) {
+    const batch = allRoles.slice(i, i + batchSize);
+    await Promise.all(batch.map(async role => {
+      try {
+        const members = await graphGetAllPages(
+          token,
+          `https://graph.microsoft.com/v1.0/directoryRoles/${encodeURIComponent(role.id)}/members?$select=id,displayName,userPrincipalName,mail,@odata.type`
+        );
+        const normalisedMembers = members.map(m => {
+          const t = (m['@odata.type'] || '').toLowerCase();
+          const type = t.includes('serviceprincipal') ? 'Service Principal' : t.includes('group') ? 'Group' : 'User';
+          return {
+            id: m.id,
+            displayName: m.displayName || '',
+            upn: m.userPrincipalName || m.mail || '',
+            type
+          };
+        });
+        results.push({
+          roleId: role.id,
+          roleTemplateId: role.roleTemplateId || role.id,
+          roleName: role.displayName || '',
+          description: role.description || '',
+          isPrivileged: PRIVILEGED_ROLE_IDS.has(role.roleTemplateId || role.id),
+          memberCount: normalisedMembers.length,
+          members: normalisedMembers
+        });
+      } catch (e) {
+        errors.push({ role: role.displayName, error: e.message });
+      }
+    }));
+  }
+
+  return { roles: results, errors };
 }
 
 async function handleAzureRolesSync(context) {
   try {
-    const { assignments, errors } = await fetchAzureRoles();
+    const [{ assignments, errors: armErrors }, { roles: dirRoles, errors: dirErrors }] = await Promise.all([
+      fetchAzureRoles(),
+      fetchDirectoryRoles().catch(e => ({ roles: [], errors: [{ role: 'all', error: e.message }] }))
+    ]);
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ assignments, errors, syncedAt: new Date().toISOString() })
+      body: JSON.stringify({
+        assignments,
+        directoryRoles: dirRoles,
+        errors: [...armErrors, ...dirErrors],
+        syncedAt: new Date().toISOString()
+      })
     };
   } catch (e) {
     context.log.error('Azure roles sync failed:', e.message);
