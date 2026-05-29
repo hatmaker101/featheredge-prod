@@ -207,13 +207,22 @@ async function graphGetAllPages(token, url) {
 
 function normalizePrincipal(p) {
   const type = p['@odata.type'] || '';
+  let kind;
+  if (type.includes('servicePrincipal')) kind = 'ServicePrincipal';
+  else if (type.includes('device'))      kind = 'Device';
+  else if (type.includes('group'))       kind = 'Group';
+  else                                   kind = 'User';
+
   return {
     id: p.id,
     displayName: p.displayName || '(no name)',
     mail: p.mail || p.userPrincipalName || '',
-    type: type.includes('servicePrincipal') ? 'ServicePrincipal'
-        : type.includes('group') ? 'Group'
-        : 'User'
+    type: kind,
+    // Device-specific fields (empty for users/SPs)
+    operatingSystem: p.operatingSystem || '',
+    operatingSystemVersion: p.operatingSystemVersion || '',
+    deviceId: p.deviceId || '',
+    trustType: p.trustType || ''
   };
 }
 
@@ -271,7 +280,7 @@ async function fetchGraphGroups() {
       // Members
       try {
         const url = 'https://graph.microsoft.com/v1.0/groups/' + pg.groupId
-          + '/members?$select=id,displayName,mail,userPrincipalName&$top=999';
+          + '/members?$select=id,displayName,mail,userPrincipalName,operatingSystem,operatingSystemVersion,deviceId,trustType&$top=999';
         const raw = await graphGetAllPages(token, url);
         pg.members = raw.map(normalizePrincipal);
       } catch (e) {
