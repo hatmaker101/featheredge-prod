@@ -1060,6 +1060,122 @@ function genId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+/* ============================================================
+   AZURE RBAC — role assignment sync
+   Uses the existing ARM service principal (management.azure.com scope).
+   Pulls all role assignments per subscription, resolves role definition
+   names, and normalises principal display names/types via ARM.
+
+   Required env vars (reuses existing):
+     AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+     AZURE_NSG_SUBSCRIPTIONS  (reuses same comma-separated subscription list)
+
+   Required ARM RBAC on the app registration / managed identity:
+     Reader on each subscription (already needed for NSG sync)
+   ============================================================ */
+
+async function fetchRoleAssignmentsForSubscription(subId, token) {
+  const apiVersion = '2022-04-01';
+  // Fetch all role assignments, expand principal details
+  const url = `https://management.azure.com/subscriptions/${encodeURIComponent(subId)}/providers/Microsoft.Authorization/roleAssignments?api-version=${apiVersion}&%24expand=principalWithDetails`;
+  const res = await curlGet(url, { 'Authorization': 'Bearer ' + token });
+  if (res.status !== 200) throw new Error(`ARM ${res.status}: ${res.body.slice(0, 300)}`);
+  let payload;
+  try { payload = JSON.parse(res.body); } catch (e) { throw new Error('ARM response not JSON'); }
+  return payload.value || [];
+}
+
+async function fetchRoleDefinitionsForSubscription(subId, token) {
+  const apiVersion = '2022-04-01';
+  const url = `https://management.azure.com/subscriptions/${encodeURIComponent(subId)}/providers/Microsoft.Authorization/roleDefinitions?api-version=${apiVersion}`;
+  const res = await curlGet(url, { 'Authorization': 'Bearer ' + token });
+  if (res.status !== 200) return {};
+  let payload;
+  try { payload = JSON.parse(res.body); } catch (e) { return {}; }
+  const map = {};
+  for (const rd of (payload.value || [])) {
+    map[rd.name] = (rd.properties || {}).roleName || rd.name;
+  }
+  return map;
+}
+
+function parseRoleScope(scope, subId) {
+  // scope: /subscriptions/{sub} | /subscriptions/{sub}/resourceGroups/{rg} | /subscriptions/{sub}/resourceGroups/{rg}/providers/...
+  const parts = scope.split('/').filter(Boolean);
+  if (parts.length === 2) return { scopeLevel: 'Subscription', resourceGroup: null, resource: null };
+  if (parts.length === 4) return { scopeLevel: 'Resource Group', resourceGroup: parts[3], resource: null };
+  if (parts.length >= 6) return { scopeLevel: 'Resource', resourceGroup: parts[3], resource: parts.slice(4).join('/') };
+  return { scopeLevel: 'Unknown', resourceGroup: null, resource: null };
+}
+
+function normalisePrincipalType(t) {
+  if (!t) return 'Unknown';
+  if (t === 'User') return 'User';
+  if (t === 'Group') return 'Group';
+  if (t === 'ServicePrincipal') return 'Service Principal';
+  return t;
+}
+
+async function fetchAzureRoles() {
+  const subsEnv = process.env.AZURE_NSG_SUBSCRIPTIONS || '';
+  const subs = subsEnv.split(',').map(s => s.trim()).filter(Boolean);
+  if (!subs.length) throw new Error('AZURE_NSG_SUBSCRIPTIONS not configured');
+  const token = await getArmToken();
+  const allAssignments = [];
+  const errors = [];
+
+  for (const subId of subs) {
+    try {
+      const [assignments, roleMap] = await Promise.all([
+        fetchRoleAssignmentsForSubscription(subId, token),
+        fetchRoleDefinitionsForSubscription(subId, token)
+      ]);
+
+      for (const a of assignments) {
+        const props = a.properties || {};
+        const roleDefId = (props.roleDefinitionId || '').split('/').pop();
+        const principal = props.expandedProperties?.principal || {};
+        const { scopeLevel, resourceGroup, resource } = parseRoleScope(props.scope || '', subId);
+
+        allAssignments.push({
+          assignmentId: a.name || a.id,
+          principalId: props.principalId || '',
+          principalName: principal.displayName || props.principalId || 'Unknown',
+          principalType: normalisePrincipalType(principal.type || props.principalType),
+          principalEmail: principal.email || '',
+          roleId: roleDefId,
+          roleName: roleMap[roleDefId] || roleDefId || 'Unknown Role',
+          scope: props.scope || '',
+          scopeLevel,
+          resourceGroup: resourceGroup || '',
+          resource: resource || '',
+          subscriptionId: subId,
+          createdOn: props.createdOn || null,
+          condition: props.condition || null
+        });
+      }
+    } catch (e) {
+      errors.push({ subscription: subId, error: e.message });
+    }
+  }
+
+  return { assignments: allAssignments, errors };
+}
+
+async function handleAzureRolesSync(context) {
+  try {
+    const { assignments, errors } = await fetchAzureRoles();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assignments, errors, syncedAt: new Date().toISOString() })
+    };
+  } catch (e) {
+    context.log.error('Azure roles sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 // Pure merge — mirrors the client's mergeRules() in index.html.
 // Mutates store in place; returns counts.
 function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
@@ -1325,6 +1441,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'auto-sync') {
         await handleAutoSync(context, req);
+        return;
+      }
+      if (action === 'azure-roles') {
+        await handleAzureRolesSync(context);
         return;
       }
       if (action === 'graph-groups') {
