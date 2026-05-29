@@ -735,10 +735,17 @@ async function handleFreshServiceSubmit(context, req) {
     planned_end_date: plannedEnd.toISOString()
   };
   if (groupId && !isNaN(groupId)) change.group_id = groupId;
+
+  // 4) Custom fields: lf_impacted_service (mapped per-platform) and
+  //    communication_needed (yes/no string). FreshService accumulates
+  //    all tenant-required custom fields under change.custom_fields.
+  const customFields = {};
   if (impactedService && !isNaN(impactedService)) {
-    // Custom fields go under custom_fields on /api/v2/changes
-    change.custom_fields = Object.assign({}, change.custom_fields, { lf_impacted_service: impactedService });
+    customFields.lf_impacted_service = impactedService;
   }
+  customFields.communication_needed = process.env.FRESHSERVICE_COMMUNICATION_NEEDED || 'No';
+  if (Object.keys(customFields).length) change.custom_fields = customFields;
+
   if (process.env.FRESHSERVICE_REQUESTER_EMAIL) {
     change.email = process.env.FRESHSERVICE_REQUESTER_EMAIL;
   }
