@@ -271,9 +271,9 @@ async function fetchGraphGroups() {
     owners: []
   }));
 
-  // Fetch members and owners in parallel batches of 5
-  // $top=999 minimizes pagination — Graph caps at 999 per page for members
-  const BATCH = 5;
+  // Fetch members and owners in parallel batches of 3 — smaller batch prevents
+  // timeout on groups with large device memberships (150+ devices).
+  const BATCH = 3;
   for (let i = 0; i < partialGroups.length; i += BATCH) {
     const batch = partialGroups.slice(i, i + BATCH);
     await Promise.all(batch.map(async (pg) => {
