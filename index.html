@@ -1106,10 +1106,12 @@
             <div style="overflow-x:auto;">
               <table class="hh-table">
                 <thead><tr>
-                  <th>Finding ID</th><th>Platform</th><th>Rule ID</th><th>Description</th><th>Risk</th><th>Status</th><th>Assigned</th><th></th>
+                  <th>Finding ID</th><th>Platform</th><th>Rule ID</th><th>Description</th><th>Risk</th><th>Status</th><th>CR Status</th><th>Assigned</th><th></th>
                 </tr></thead>
                 <tbody>
-                  ${data.findings.map(f => `
+                  ${data.findings.map(f => {
+                    const linkedChange = findChangeForFinding(f);
+                    return `
                     <tr>
                       <td class="mono">${escapeHtml(f.findingId || '')}</td>
                       <td><span class="platform-pill ${platformClass(f.platform)}">${platformShort(f.platform || '—')}</span></td>
@@ -1117,13 +1119,15 @@
                       <td><span class="truncate" title="${escapeHtml(f.description||'')}">${escapeHtml((f.description||'').slice(0,80))}${(f.description||'').length>80?'…':''}</span></td>
                       <td><span class="hh-badge risk-${(f.risk||'').toLowerCase()}">${escapeHtml(f.risk || '—')}</span></td>
                       <td>${findingStatusBadge(f.status)}</td>
+                      <td>${changeStatusCell(linkedChange)}</td>
                       <td>${escapeHtml(f.assigned || '—')}</td>
                       <td style="white-space:nowrap;">
+                        ${linkedChange ? '' : `<button class="hh-btn hh-btn-sm hh-btn-primary" onclick="createChangeFromFinding('${f.id}')" title="Create change request to remediate this finding">+ CR</button>`}
                         <button class="hh-btn hh-btn-sm" onclick="editFinding('${f.id}')">Edit</button>
                         <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteFinding('${f.id}')">Delete</button>
                       </td>
                     </tr>
-                  `).join('')}
+                  `;}).join('')}
                 </tbody>
               </table>
             </div>
@@ -1136,6 +1140,58 @@
       if (s === 'In Progress') return '<span class="hh-badge hh-badge-info">In Progress</span>';
       if (s === 'Risk Accepted') return '<span class="hh-badge hh-badge-neutral">Risk Accepted</span>';
       return '<span class="hh-badge hh-badge-warning">Open</span>';
+    }
+
+    // Find the most recent Change linked to a Finding (by linkedFindingId stamped
+    // at creation, or fallback: matching platform + ruleId).
+    function findChangeForFinding(finding) {
+      if (!finding) return null;
+      // 1) Exact link by ID stored on the change
+      let match = data.changes.find(ch => ch.linkedFindingId === finding.id);
+      if (match) return match;
+      // 2) Fallback heuristic: same platform + same ruleId
+      const ruleMatches = data.changes.filter(ch =>
+        ch.platform === finding.platform &&
+        ch.ruleIds && finding.ruleId &&
+        ch.ruleIds.split(',').map(s => s.trim()).includes(finding.ruleId)
+      );
+      if (ruleMatches.length) {
+        ruleMatches.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        return ruleMatches[0];
+      }
+      return null;
+    }
+
+    function changeStatusCell(change) {
+      if (!change) return '<span style="color:var(--hh-text-light);font-size:12px;">— no CR yet</span>';
+      const cab = cabStatusBadge(change.cabStatus);
+      const ticket = change.fsTicket
+        ? `<div style="font-size:11px;color:var(--hh-text-light);margin-top:2px;">${change.fsUrl ? `<a href="${escapeHtml(change.fsUrl)}" target="_blank" rel="noopener">#${escapeHtml(change.fsTicket)}</a>` : '#' + escapeHtml(change.fsTicket)}</div>`
+        : `<div style="font-size:11px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(change.crNumber || '')}</div>`;
+      return `<a href="#" onclick="event.preventDefault();showPage('changes');" style="text-decoration:none;">${cab}${ticket}</a>`;
+    }
+
+    // Open the Change Request modal pre-filled with data from a Finding.
+    // The modal already exists; this just primes its fields. On save, we stamp
+    // the change with linkedFindingId so we can render the bidirectional link.
+    function createChangeFromFinding(findingId) {
+      const f = data.findings.find(x => x.id === findingId);
+      if (!f) { showToast('Finding not found'); return; }
+      openChangeModal();
+      // Pre-populate fields from finding
+      document.getElementById('changePlatform').value = f.platform || 'Azure NSG';
+      document.getElementById('changeRuleIds').value = f.ruleId || '';
+      // Default to Modification — most findings drive rule changes rather than additions
+      document.getElementById('changeType').value = (f.recommendation && /delete/i.test(f.recommendation)) ? 'Deletion' : 'Modification';
+      document.getElementById('changeRisk').value = f.risk || 'Low';
+      const desc = `From Finding ${f.findingId || ''}: ${f.description || ''}` +
+        (f.recommendation ? `\n\nRecommended action: ${f.recommendation}` : '');
+      document.getElementById('changeDescription').value = desc;
+      // Stash the source finding id so saveChange can stamp the linked relationship
+      document.getElementById('changeEditId').value = '';
+      // Stash on a custom attribute we can read in saveChange
+      document.getElementById('changeModal').setAttribute('data-source-finding', f.id);
+      document.getElementById('changeModalTitle').textContent = `Create Change Request — from Finding ${f.findingId || ''}`;
     }
 
     /* ============================================================
@@ -2221,6 +2277,8 @@
       document.getElementById('changeType').value = 'Modification';
       document.getElementById('changeRisk').value = 'Low';
       document.getElementById('changeCabStatus').value = 'Pending';
+      // Clear any source-finding link from a prior "Create from Finding" flow
+      document.getElementById('changeModal').removeAttribute('data-source-finding');
       updateSubmitButton(null);
       openModal('changeModal');
     }
@@ -2266,6 +2324,8 @@
       if (!ruleIds) { showToast('Rule ID(s) are required'); return; }
       const editId = document.getElementById('changeEditId').value;
       const now = new Date().toISOString();
+      // If this change was opened from a Finding, capture the link
+      const sourceFindingId = document.getElementById('changeModal').getAttribute('data-source-finding');
       const fields = {
         platform: document.getElementById('changePlatform').value,
         ruleIds,
@@ -2281,15 +2341,32 @@
         updatedAt: now,
         updatedBy: currentUser.email
       };
+      let savedChange;
       if (editId) {
         const ch = data.changes.find(x => x.id === editId);
-        if (ch) Object.assign(ch, fields);
+        if (ch) {
+          Object.assign(ch, fields);
+          savedChange = ch;
+        }
       } else {
-        data.changes.push({ id: genId(), crNumber: nextCrNumber(), submittedDate: now, ...fields, createdAt: now, createdBy: currentUser.email });
+        savedChange = { id: genId(), crNumber: nextCrNumber(), submittedDate: now, ...fields, createdAt: now, createdBy: currentUser.email };
+        if (sourceFindingId) savedChange.linkedFindingId = sourceFindingId;
+        data.changes.push(savedChange);
       }
+      // If created from a Finding, advance the Finding's status so users see
+      // the remediation lifecycle moving forward.
+      if (sourceFindingId && !editId) {
+        const finding = data.findings.find(x => x.id === sourceFindingId);
+        if (finding && finding.status === 'Open') {
+          finding.status = 'In Progress';
+          finding.updatedAt = now;
+          finding.updatedBy = currentUser.email;
+        }
+      }
+      document.getElementById('changeModal').removeAttribute('data-source-finding');
       await saveData();
       closeModal('changeModal');
-      showToast(editId ? 'Change request updated' : 'Change request created');
+      showToast(editId ? 'Change request updated' : (sourceFindingId ? 'Change created + Finding linked' : 'Change request created'));
       showPage('changes');
     }
 
