@@ -4024,8 +4024,10 @@
         idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, armTotal: incoming.length, armAdded: added, armUpdated: updated, dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
 
         await saveIdData();
-        const dirMsg = incomingDirRoles.length ? ` + ${incomingDirRoles.length} directory roles` : '';
-        showToast(`Sync complete: ${incoming.length} ARM assignments (${added} new)${dirMsg}.`);
+        const dirMsg = incomingDirRoles.length ? ` + ${incomingDirRoles.length} directory roles` : ' (0 directory roles — check errors)';
+        const errCount = (payload.errors || []).length;
+        const errMsg = errCount ? ` ⚠️ ${errCount} error(s): ${(payload.errors||[]).map(e=>e.error||e.role).slice(0,2).join('; ')}` : '';
+        showToast(`Sync complete: ${incoming.length} ARM assignments (${added} new)${dirMsg}.${errMsg}`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('Role sync failed:', e);
