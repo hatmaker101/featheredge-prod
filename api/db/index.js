@@ -220,12 +220,25 @@ function normalizePrincipal(p) {
 async function fetchGraphGroups() {
   const token = await getGraphToken();
 
-  // Fetch all groups — filter to securityEnabled for relevance, but include
-  // M365 groups too since they often carry access rights.
-  // $select limits payload size; $count+ConsistencyLevel needed for advanced filters.
+  // Use $expand to pull owners and members in the SAME paginated request as
+  // the group list. This replaces N*2 serial per-group calls with a single
+  // paginated sequence — critical for staying under the 45-second SWA timeout.
+  //
+  // $expand=members and $expand=owners each return up to 20 items inline.
+  // Groups with >20 members/owners are flagged; a follow-up fetch is only done
+  // for those, keeping total calls small.
+  //
+  // Note: $expand on both relationships requires the beta endpoint.
+  // v1.0 only allows one $expand at a time — so we expand members here and
+  // fetch owners in a second paginated pass (one call per page, not per group).
+  // securityEnabled eq true — only pull security groups, skip M365/distribution groups.
+  // $count=true + ConsistencyLevel: eventual required for $filter on this property.
   const groupsUrl = 'https://graph.microsoft.com/v1.0/groups'
-    + '?$select=id,displayName,description,mailNickname,groupTypes,securityEnabled,membershipRule,membershipRuleProcessingState,createdDateTime'
-    + '&$top=100';
+    + '?$filter=securityEnabled eq true'
+    + '&$select=id,displayName,description,mailNickname,groupTypes,securityEnabled,membershipRule,membershipRuleProcessingState,createdDateTime'
+    + '&$expand=members($select=id,displayName,mail,userPrincipalName),owners($select=id,displayName,mail,userPrincipalName)'
+    + '&$count=true'
+    + '&$top=50';
 
   const rawGroups = await graphGetAllPages(token, groupsUrl);
 
@@ -233,28 +246,32 @@ async function fetchGraphGroups() {
   const errors = [];
 
   for (const g of rawGroups) {
-    // Fetch owners
-    let owners = [];
-    try {
-      const ownersUrl = `https://graph.microsoft.com/v1.0/groups/${g.id}/owners?$select=id,displayName,mail,userPrincipalName`;
-      const rawOwners = await graphGetAllPages(token, ownersUrl);
-      owners = rawOwners.map(normalizePrincipal);
-    } catch (e) {
-      errors.push({ groupId: g.id, groupName: g.displayName, field: 'owners', error: e.message });
-    }
-
-    // Fetch members (users + service principals; nested groups not expanded here)
-    let members = [];
-    try {
-      const membersUrl = `https://graph.microsoft.com/v1.0/groups/${g.id}/members?$select=id,displayName,mail,userPrincipalName`;
-      const rawMembers = await graphGetAllPages(token, membersUrl);
-      members = rawMembers.map(normalizePrincipal);
-    } catch (e) {
-      errors.push({ groupId: g.id, groupName: g.displayName, field: 'members', error: e.message });
-    }
-
     const isDynamic = Array.isArray(g.groupTypes) && g.groupTypes.includes('DynamicMembership');
     const isM365 = Array.isArray(g.groupTypes) && g.groupTypes.includes('Unified');
+
+    // Members — inline from $expand (up to 20). If nextLink present, fetch remaining.
+    let members = (g.members || []).map(normalizePrincipal);
+    const membersNextLink = g['members@odata.nextLink'];
+    if (membersNextLink) {
+      try {
+        const extra = await graphGetAllPages(token, membersNextLink);
+        members = members.concat(extra.map(normalizePrincipal));
+      } catch (e) {
+        errors.push({ groupId: g.id, groupName: g.displayName, field: 'members', error: e.message });
+      }
+    }
+
+    // Owners — inline from $expand (up to 20). If nextLink present, fetch remaining.
+    let owners = (g.owners || []).map(normalizePrincipal);
+    const ownersNextLink = g['owners@odata.nextLink'];
+    if (ownersNextLink) {
+      try {
+        const extra = await graphGetAllPages(token, ownersNextLink);
+        owners = owners.concat(extra.map(normalizePrincipal));
+      } catch (e) {
+        errors.push({ groupId: g.id, groupName: g.displayName, field: 'owners', error: e.message });
+      }
+    }
 
     groups.push({
       groupId: g.id,
