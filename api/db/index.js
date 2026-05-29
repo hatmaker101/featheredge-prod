@@ -30,7 +30,7 @@ function getContainers() {
 
 function curlGet(url, headers, maxTimeSec = 30) {
   return new Promise((resolve, reject) => {
-    const args = ['-s', '-S', '-w', '\n%{http_code}', '--max-time', String(maxTimeSec), url];
+    const args = ['-s', '-S', '-g', '--globoff', '-w', '\n%{http_code}', '--max-time', String(maxTimeSec), url];
     for (const [k, v] of Object.entries(headers)) {
       args.push('-H', k + ': ' + v);
     }
@@ -233,10 +233,12 @@ async function fetchGraphGroups() {
   // fetch owners in a second paginated pass (one call per page, not per group).
   // securityEnabled eq true — only pull security groups, skip M365/distribution groups.
   // $count=true + ConsistencyLevel: eventual required for $filter on this property.
+  // Build the URL with encoded parameters — curl chokes on bare parentheses
+  // in query strings (they're technically illegal in URLs without encoding).
   const groupsUrl = 'https://graph.microsoft.com/v1.0/groups'
-    + '?$filter=securityEnabled eq true'
+    + '?$filter=' + encodeURIComponent('securityEnabled eq true')
     + '&$select=id,displayName,description,mailNickname,groupTypes,securityEnabled,membershipRule,membershipRuleProcessingState,createdDateTime'
-    + '&$expand=members($select=id,displayName,mail,userPrincipalName),owners($select=id,displayName,mail,userPrincipalName)'
+    + '&$expand=' + encodeURIComponent('members($select=id,displayName,mail,userPrincipalName),owners($select=id,displayName,mail,userPrincipalName)')
     + '&$count=true'
     + '&$top=50';
 
