@@ -3377,13 +3377,10 @@
               ${devices.length > 0 ? `
                 <div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--hh-text-light);margin:16px 0 6px;">💻 Devices (${devices.length})</div>
                 <div style="overflow-x:auto;"><table class="hh-table">
-                  <thead><tr><th>Device Name</th><th>OS</th><th>Version</th><th>Trust Type</th><th>Actions</th></tr></thead>
+                  <thead><tr><th>Device Name</th><th>Actions</th></tr></thead>
                   <tbody>${devices.map(m => `
                     <tr>
                       <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
-                      <td>${escapeHtml(m.operatingSystem || '—')}</td>
-                      <td style="font-size:12px;">${escapeHtml(m.operatingSystemVersion || '—')}</td>
-                      <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.trustType || '—')}</span></td>
                       <td style="white-space:nowrap;">
                         <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
                         <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','Device')">⚑ Flag</button>
