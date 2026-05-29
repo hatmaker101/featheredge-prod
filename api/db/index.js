@@ -569,6 +569,193 @@ async function handleZscalerZiaSync(context) {
 }
 
 /* ============================================================
+   FRESHSERVICE CHANGE REQUEST SUBMIT — creates a Change in
+   FreshService via POST /api/v2/changes. Basic Auth with API key.
+
+   Required env vars:
+     FRESHSERVICE_DOMAIN   e.g. hummingbird.freshservice.com
+     FRESHSERVICE_API_KEY  Agent API key (recommend a dedicated
+                           service agent, not a person's key)
+
+   POST body (req.body) expected from front-end:
+   {
+     crNumber, platform, ruleIds, changeType, risk, scheduled,
+     description, rollback, notes
+   }
+   These come straight from the change request modal.
+   ============================================================ */
+
+function fsCurlPostJson(url, jsonBody, basicAuthHeader, maxTimeSec = 30) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-s', '-S', '-w', '\n%{http_code}',
+      '--max-time', String(maxTimeSec),
+      '-X', 'POST',
+      '-H', 'Content-Type: application/json',
+      '-H', 'Accept: application/json',
+      '-H', 'Authorization: ' + basicAuthHeader,
+      '--data', jsonBody,
+      url
+    ];
+    execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && !stdout) {
+        reject(new Error('curl exec failed: ' + (stderr || err.message)));
+        return;
+      }
+      const lines = (stdout || '').trim().split('\n');
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      if (!statusCode || isNaN(statusCode)) {
+        resolve({ status: 0, body: 'curl status invalid (statusLine=' + statusLine + ', stderr=' + (stderr || '') + ')' });
+        return;
+      }
+      resolve({ status: statusCode, body: lines.join('\n') });
+    });
+  });
+}
+
+// Map our Risk strings to FreshService's risk enum
+// FreshService: 1=Low, 2=Medium, 3=High, 4=Very High
+function fsRiskCode(risk) {
+  switch ((risk || '').toLowerCase()) {
+    case 'low': return 1;
+    case 'medium': return 2;
+    case 'high': return 3;
+    case 'critical': return 4;
+    default: return 1;
+  }
+}
+
+// FreshService impact enum: 1=Low, 2=Medium, 3=High
+// Default to Medium since firewall changes typically touch shared infrastructure
+function fsImpactCode(risk) {
+  switch ((risk || '').toLowerCase()) {
+    case 'low': return 1;
+    case 'medium': return 2;
+    case 'high': return 3;
+    case 'critical': return 3;
+    default: return 2;
+  }
+}
+
+// FreshService change_type: 1=Minor, 2=Standard, 3=Major, 4=Emergency
+// We default to Standard (2) per user preference.
+function fsChangeTypeCode() {
+  return 2;
+}
+
+// FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent
+function fsPriorityCode(risk) {
+  switch ((risk || '').toLowerCase()) {
+    case 'low': return 1;
+    case 'medium': return 2;
+    case 'high': return 3;
+    case 'critical': return 4;
+    default: return 2;
+  }
+}
+
+async function handleFreshServiceSubmit(context, req) {
+  const domain = process.env.FRESHSERVICE_DOMAIN;
+  const apiKey = process.env.FRESHSERVICE_API_KEY;
+  if (!domain || !apiKey) {
+    context.res = { status: 500, body: { error: 'FreshService not configured (FRESHSERVICE_DOMAIN, FRESHSERVICE_API_KEY required)' } };
+    return;
+  }
+
+  const cr = req.body || {};
+  if (!cr.ruleIds || !cr.changeType) {
+    context.res = { status: 400, body: { error: 'ruleIds and changeType are required in the request body' } };
+    return;
+  }
+
+  // Build the description payload — combines the user-entered description with
+  // rollback plan and notes, so the change manager has everything in one view.
+  const descriptionParts = [];
+  descriptionParts.push(`<p><strong>Featheredge CR:</strong> ${cr.crNumber || '(unassigned)'}</p>`);
+  descriptionParts.push(`<p><strong>Platform:</strong> ${cr.platform || 'Unknown'}</p>`);
+  descriptionParts.push(`<p><strong>Affected Rule(s):</strong> ${cr.ruleIds}</p>`);
+  descriptionParts.push(`<p><strong>Change Type:</strong> ${cr.changeType}</p>`);
+  if (cr.description) descriptionParts.push(`<p><strong>Description / Scope:</strong><br>${escapeHtml(cr.description).replace(/\n/g, '<br>')}</p>`);
+  if (cr.rollback)    descriptionParts.push(`<p><strong>Rollback Plan:</strong><br>${escapeHtml(cr.rollback).replace(/\n/g, '<br>')}</p>`);
+  if (cr.notes)       descriptionParts.push(`<p><strong>Notes:</strong><br>${escapeHtml(cr.notes).replace(/\n/g, '<br>')}</p>`);
+  descriptionParts.push(`<p><em>Submitted from Featheredge audit app.</em></p>`);
+  const description = descriptionParts.join('\n');
+
+  const subject = `[Featheredge ${cr.crNumber || ''}] ${cr.changeType} on ${cr.platform || 'firewall'} — ${cr.ruleIds}`.trim();
+
+  // FreshService /api/v2/changes payload — the change wrapper is required.
+  const payload = {
+    change: {
+      subject,
+      description,
+      status: 1,             // Open
+      priority: fsPriorityCode(cr.risk),
+      risk: fsRiskCode(cr.risk),
+      impact: fsImpactCode(cr.risk),
+      change_type: fsChangeTypeCode(),
+      // The service agent's own email becomes the requester since we don't have
+      // per-user identity in the proxy. Set FRESHSERVICE_REQUESTER_EMAIL to
+      // override if you want a different requester.
+      ...(process.env.FRESHSERVICE_REQUESTER_EMAIL ? { email: process.env.FRESHSERVICE_REQUESTER_EMAIL } : {})
+    }
+  };
+
+  // Optional scheduled window — if scheduled date present, set planned_start_date
+  // to that date at 09:00 and planned_end_date 4 hours later (FreshService
+  // requires these as ISO 8601 with timezone).
+  if (cr.scheduled) {
+    try {
+      const start = new Date(cr.scheduled + 'T09:00:00Z');
+      const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
+      payload.change.planned_start_date = start.toISOString();
+      payload.change.planned_end_date = end.toISOString();
+    } catch (e) { /* ignore malformed date */ }
+  }
+
+  const url = `https://${domain}/api/v2/changes`;
+  const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+
+  try {
+    const res = await fsCurlPostJson(url, JSON.stringify(payload), basicAuth);
+    if (res.status === 401) throw new Error(`FreshService 401 — API key rejected. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 403) throw new Error(`FreshService 403 — service agent lacks Change Create permission. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 429) throw new Error(`FreshService 429 — rate limit hit. Retry-After: ${res.body.slice(0, 100)}`);
+    if (res.status < 200 || res.status >= 300) {
+      const bodyPreview = res.body ? res.body.slice(0, 500) : '(empty body)';
+      throw new Error(`FreshService ${res.status}: ${bodyPreview}`);
+    }
+    let parsed;
+    try { parsed = JSON.parse(res.body); }
+    catch (e) { throw new Error('FreshService response not JSON: ' + (res.body || '').slice(0, 200)); }
+
+    const created = parsed.change || parsed;
+    const ticketUrl = `https://${domain}/a/changes/${created.id || ''}`;
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        id: created.id,
+        displayId: created.display_id || created.id,
+        url: ticketUrl,
+        subject: created.subject,
+        status: created.status,
+        createdAt: created.created_at || new Date().toISOString()
+      }
+    };
+  } catch (e) {
+    context.log.error('FreshService submit failed:', e.message);
+    context.res = { status: 500, body: { error: 'FreshService submit failed: ' + e.message } };
+  }
+}
+
+// Lightweight HTML escape — keeps user-entered text safe in the rich-text description
+function escapeHtml(s) {
+  if (s == null) return '';
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/* ============================================================
    TOKEN STATUS — surfaces SentinelOne token expiration to the UI.
    Returns days remaining and an alert level. No secrets returned.
    ============================================================ */
@@ -603,6 +790,10 @@ function handleTokenStatus(context) {
   // but ZIdentity admins can set expiration policies. Surface configuration only.
   out.zscaler = { configured: !!(process.env.ZSCALER_CLIENT_ID && process.env.ZSCALER_CLIENT_SECRET && process.env.ZSCALER_VANITY_DOMAIN && process.env.ZSCALER_CLOUD) };
 
+  // FreshService — API key auth; the key inherits whatever permissions the
+  // owning agent has. No auto-expiry tracking here.
+  out.freshservice = { configured: !!(process.env.FRESHSERVICE_DOMAIN && process.env.FRESHSERVICE_API_KEY) };
+
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
 }
 
@@ -630,6 +821,14 @@ module.exports = async function (context, req) {
       }
       if (action === 'zscaler-zia') {
         await handleZscalerZiaSync(context);
+        return;
+      }
+      if (action === 'freshservice') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') {
+          context.res = { status: 405, body: { error: 'freshservice action requires POST' } };
+          return;
+        }
+        await handleFreshServiceSubmit(context, req);
         return;
       }
       if (action === 'token-status') {
