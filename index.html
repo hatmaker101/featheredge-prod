@@ -347,6 +347,7 @@
         <div class="hh-sidebar-label">Navigation</div>
         <button class="hh-sidebar-link active" data-idpage="id-dashboard" onclick="showIdPage('id-dashboard')">📊 Dashboard</button>
         <button class="hh-sidebar-link" data-idpage="id-groups" onclick="showIdPage('id-groups')">👥 Security Groups</button>
+        <button class="hh-sidebar-link" data-idpage="id-roles" onclick="showIdPage('id-roles')">🔑 Azure Roles</button>
         <button class="hh-sidebar-link" data-idpage="id-reviews" onclick="showIdPage('id-reviews')">📚 Review History</button>
         <button class="hh-sidebar-link" data-idpage="id-findings" onclick="showIdPage('id-findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-idpage="id-sync" onclick="showIdPage('id-sync')">📥 Imports & Sync</button>
@@ -3064,9 +3065,12 @@
     const ID_DOC_NAME = 'identity-data';
     let idData = {
       groups: [],        // synced from Graph — each has groupId, displayName, members[], owners[], compliance, etc.
+      roles: [],         // synced from ARM — Azure RBAC role assignments
+      roleReviews: [],   // per-assignment review records
       reviews: [],       // manual review records
       findings: [],      // audit findings
       syncHistory: [],
+      rolesyncHistory: [],
       config: { nextFindingNumber: 1 }
     };
     let currentIdPage = 'id-dashboard';
@@ -3095,9 +3099,12 @@
       if (stored && stored.groups !== undefined) {
         idData = stored;
         idData.groups = idData.groups || [];
+        idData.roles = idData.roles || [];
+        idData.roleReviews = idData.roleReviews || [];
         idData.reviews = idData.reviews || [];
         idData.findings = idData.findings || [];
         idData.syncHistory = idData.syncHistory || [];
+        idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.config = idData.config || { nextFindingNumber: 1 };
       }
     }
@@ -3130,6 +3137,7 @@
       if (page === 'id-dashboard') renderIdDashboard(c);
       else if (page === 'id-groups') renderIdGroupsPage(c, params);
       else if (page === 'id-group-detail') renderIdGroupDetail(c, params);
+      else if (page === 'id-roles') renderIdRolesPage(c, params);
       else if (page === 'id-reviews') renderIdReviewsPage(c);
       else if (page === 'id-findings') renderIdFindingsPage(c);
       else if (page === 'id-sync') renderIdSyncPage(c);
@@ -3145,26 +3153,39 @@
       const lastSync = idData.syncHistory.length
         ? [...idData.syncHistory].sort((a, b) => new Date(b.runAt) - new Date(a.runAt))[0]
         : null;
+      const totalRoles = idData.roles.length;
+      const rolesNeedReview = idData.roles.filter(r => r.compliance === 'Needs Review' || !r.compliance).length;
 
       c.innerHTML = `
         <div class="section-title">Identity Audit</div>
-        <div class="section-sub">Entra ID security group membership review — SOC 2 CC6.2 / CC6.3</div>
-        <div class="hh-grid hh-grid-4" style="margin-bottom:24px;">
+        <div class="section-sub">Entra ID security group membership and Azure RBAC role assignment review — SOC 2 CC6.2 / CC6.3</div>
+        <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
           <div class="hh-card stat-card stat-frost">
             <div class="stat-label">Total Groups</div>
             <div class="stat-value">${totalGroups}</div>
           </div>
           <div class="hh-card stat-card stat-warning">
-            <div class="stat-label">Needs Review</div>
+            <div class="stat-label">Groups Need Review</div>
             <div class="stat-value">${needsReview}</div>
           </div>
           <div class="hh-card stat-card stat-mint">
-            <div class="stat-label">Compliant</div>
+            <div class="stat-label">Compliant Groups</div>
             <div class="stat-value">${compliant}</div>
           </div>
           <div class="hh-card stat-card stat-danger">
             <div class="stat-label">Open Findings</div>
             <div class="stat-value">${openFindings}</div>
+          </div>
+        </div>
+        <div class="hh-grid hh-grid-2" style="margin-bottom:24px;">
+          <div class="hh-card stat-card stat-frost" style="cursor:pointer;" onclick="showIdPage('id-roles')">
+            <div class="stat-label">Azure Role Assignments</div>
+            <div class="stat-value">${totalRoles}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${rolesNeedReview} need review → click to audit</div>
+          </div>
+          <div class="hh-card" style="display:flex;flex-direction:column;justify-content:center;gap:8px;padding:16px;">
+            <button class="hh-btn hh-btn-primary" onclick="showIdPage('id-groups')">👥 Review Groups</button>
+            <button class="hh-btn" onclick="showIdPage('id-roles')">🔑 Review Azure Roles</button>
           </div>
         </div>
         <div class="hh-grid hh-grid-2">
@@ -3746,6 +3767,221 @@
       }
     }
 
+    /* ================================================================
+       AZURE ROLES PAGE — role assignment audit
+       ================================================================ */
+    let idRolesFilter = { search: '', scopeLevel: '', principalType: '', compliance: '', sortCol: 'roleName', sortDir: 1 };
+
+    function sortIdRoles(col) {
+      if (idRolesFilter.sortCol === col) { idRolesFilter.sortDir *= -1; }
+      else { idRolesFilter.sortCol = col; idRolesFilter.sortDir = 1; }
+      renderIdRolesPage(document.getElementById('idPageContent'));
+    }
+    function idRolesSortIcon(col) {
+      if (idRolesFilter.sortCol !== col) return '<span style="opacity:0.3;margin-left:4px;">↕</span>';
+      return idRolesFilter.sortDir === 1 ? '<span style="margin-left:4px;">↑</span>' : '<span style="margin-left:4px;">↓</span>';
+    }
+
+    function renderIdRolesPage(c, params) {
+      if (params) idRolesFilter = { ...idRolesFilter, ...params };
+      const search = idRolesFilter.search.toLowerCase();
+      const filtered = idData.roles.filter(r => {
+        if (idRolesFilter.compliance && (r.compliance || 'Needs Review') !== idRolesFilter.compliance) return false;
+        if (idRolesFilter.scopeLevel && r.scopeLevel !== idRolesFilter.scopeLevel) return false;
+        if (idRolesFilter.principalType && r.principalType !== idRolesFilter.principalType) return false;
+        if (search) {
+          const blob = [r.principalName, r.principalEmail, r.roleName, r.resourceGroup, r.subscriptionId].join(' ').toLowerCase();
+          if (!blob.includes(search)) return false;
+        }
+        return true;
+      }).sort((a, b) => {
+        const { sortCol, sortDir } = idRolesFilter;
+        let av, bv;
+        if (sortCol === 'compliance') { av = a.compliance || 'Needs Review'; bv = b.compliance || 'Needs Review'; }
+        else { av = (a[sortCol] || '').toString().toLowerCase(); bv = (b[sortCol] || '').toString().toLowerCase(); }
+        return av < bv ? -sortDir : av > bv ? sortDir : 0;
+      });
+
+      const scopeLevels = [...new Set(idData.roles.map(r => r.scopeLevel).filter(Boolean))].sort();
+      const principalTypes = [...new Set(idData.roles.map(r => r.principalType).filter(Boolean))].sort();
+
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span class="section-title" style="margin-bottom:0;">Azure Role Assignments</span>
+            <span class="hh-badge hh-badge-neutral">${idData.roles.length} total</span>
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoles()">🔄 Sync Roles</button>
+            <input type="text" class="hh-input" placeholder="Search roles…" style="width:200px;"
+              value="${escapeHtml(idRolesFilter.search)}"
+              oninput="idRolesFilter.search=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
+            <select class="hh-select" style="width:150px;" onchange="idRolesFilter.compliance=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idRolesFilter.compliance?'selected':''}>All compliance</option>
+              <option value="Needs Review" ${idRolesFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
+              <option value="Compliant" ${idRolesFilter.compliance==='Compliant'?'selected':''}>Compliant</option>
+              <option value="Non-Compliant" ${idRolesFilter.compliance==='Non-Compliant'?'selected':''}>Non-Compliant</option>
+            </select>
+            <select class="hh-select" style="width:150px;" onchange="idRolesFilter.scopeLevel=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idRolesFilter.scopeLevel?'selected':''}>All scopes</option>
+              ${scopeLevels.map(s => `<option value="${escapeHtml(s)}" ${idRolesFilter.scopeLevel===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
+            </select>
+            <select class="hh-select" style="width:150px;" onchange="idRolesFilter.principalType=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idRolesFilter.principalType?'selected':''}>All principal types</option>
+              ${principalTypes.map(t => `<option value="${escapeHtml(t)}" ${idRolesFilter.principalType===t?'selected':''}>${escapeHtml(t)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${filtered.length === 0
+          ? `<div class="hh-state"><span>${idData.roles.length === 0 ? 'No role assignments synced yet — click Sync Roles to pull from Azure ARM.' : 'No assignments match the current filters.'}</span></div>`
+          : `<div style="overflow-x:auto;">
+            <table class="hh-table">
+              <thead><tr>
+                <th style="cursor:pointer;" onclick="sortIdRoles('principalName')">Principal${idRolesSortIcon('principalName')}</th>
+                <th style="cursor:pointer;" onclick="sortIdRoles('principalType')">Type${idRolesSortIcon('principalType')}</th>
+                <th style="cursor:pointer;" onclick="sortIdRoles('roleName')">Role${idRolesSortIcon('roleName')}</th>
+                <th style="cursor:pointer;" onclick="sortIdRoles('scopeLevel')">Scope${idRolesSortIcon('scopeLevel')}</th>
+                <th style="cursor:pointer;" onclick="sortIdRoles('resourceGroup')">Resource Group${idRolesSortIcon('resourceGroup')}</th>
+                <th style="cursor:pointer;" onclick="sortIdRoles('compliance')">Compliance${idRolesSortIcon('compliance')}</th>
+                <th>Last Reviewed</th>
+                <th>Actions</th>
+              </tr></thead>
+              <tbody>
+                ${filtered.map(r => {
+                  const comp = r.compliance || 'Needs Review';
+                  const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : 'hh-badge-warning';
+                  const lastRev = (idData.roleReviews || []).filter(v => v.assignmentId === r.assignmentId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
+                  const typeIcon = r.principalType === 'User' ? '👤' : r.principalType === 'Group' ? '👥' : r.principalType === 'Service Principal' ? '⚙️' : '❓';
+                  const scopePill = r.scopeLevel === 'Subscription'
+                    ? `<span class="platform-pill platform-azure">Sub</span>`
+                    : r.scopeLevel === 'Resource Group'
+                    ? `<span class="platform-pill" style="background:#f0fdf4;color:#166534;">RG</span>`
+                    : `<span class="platform-pill" style="background:#fdf4ff;color:#6b21a8;">Resource</span>`;
+                  return `<tr>
+                    <td>
+                      <strong>${escapeHtml(r.principalName)}</strong>
+                      ${r.principalEmail ? `<div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.principalEmail)}</div>` : ''}
+                    </td>
+                    <td>${typeIcon} ${escapeHtml(r.principalType)}</td>
+                    <td><strong>${escapeHtml(r.roleName)}</strong></td>
+                    <td>${scopePill}</td>
+                    <td style="font-size:12px;">${escapeHtml(r.resourceGroup || '—')}</td>
+                    <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                    <td style="font-size:12px;color:var(--hh-text-light);">${lastRev ? fmtDate(lastRev.createdAt) : '—'}</td>
+                    <td style="white-space:nowrap;">
+                      <button class="hh-btn hh-btn-sm" onclick="approveRoleAssignment('${escapeHtml(r.assignmentId)}')">✓ Approve</button>
+                      <button class="hh-btn hh-btn-sm" style="background:var(--hh-danger);color:#fff;" onclick="flagRoleAssignment('${escapeHtml(r.assignmentId)}')">⚑ Flag</button>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>`
+        }
+      `;
+    }
+
+    async function syncAzureRoles() {
+      const btn = document.getElementById('idRolesSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing Azure role assignments…');
+      try {
+        const res = await fetch('/api/db?action=azure-roles');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+
+        const incoming = payload.assignments || [];
+        if (!incoming.length) { showToast('Sync returned no role assignments'); return; }
+
+        const now = new Date().toISOString();
+        let added = 0, updated = 0;
+        const incomingIds = new Set(incoming.map(a => a.assignmentId));
+
+        for (const inc of incoming) {
+          const existing = idData.roles.find(r => r.assignmentId === inc.assignmentId);
+          if (existing) {
+            // Update technical fields, preserve compliance/review state
+            existing.principalName = inc.principalName;
+            existing.principalEmail = inc.principalEmail;
+            existing.principalType = inc.principalType;
+            existing.roleName = inc.roleName;
+            existing.roleId = inc.roleId;
+            existing.scope = inc.scope;
+            existing.scopeLevel = inc.scopeLevel;
+            existing.resourceGroup = inc.resourceGroup;
+            existing.resource = inc.resource;
+            existing.subscriptionId = inc.subscriptionId;
+            existing.lastSyncedAt = now;
+            if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+            updated++;
+          } else {
+            idData.roles.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
+            added++;
+          }
+        }
+        // Mark removed assignments as Stale
+        for (const r of idData.roles) {
+          if (!incomingIds.has(r.assignmentId) && r.compliance !== 'Stale') {
+            r.compliance = 'Stale';
+            r.staleSince = now;
+          }
+        }
+        idData.rolesyncHistory = idData.rolesyncHistory || [];
+        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, total: incoming.length, added, updated, errors: (payload.errors || []).length });
+
+        await saveIdData();
+        showToast(`Role sync complete: ${incoming.length} assignments (${added} new, ${updated} updated).`);
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      } catch (e) {
+        console.error('Role sync failed:', e);
+        showToast('Role sync failed — ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Roles'; }
+      }
+    }
+
+    function approveRoleAssignment(assignmentId) {
+      const r = idData.roles.find(x => x.assignmentId === assignmentId);
+      if (!r) return;
+      const now = new Date().toISOString();
+      r.compliance = 'Compliant';
+      r.lastReviewedAt = now;
+      r.lastReviewedBy = currentUser.email;
+      idData.roleReviews = idData.roleReviews || [];
+      idData.roleReviews.push({
+        id: idGenId(),
+        assignmentId,
+        principalName: r.principalName,
+        roleName: r.roleName,
+        action: 'Approved',
+        createdAt: now,
+        createdBy: currentUser.email
+      });
+      saveIdData().then(() => {
+        showToast(`Approved: ${r.principalName} — ${r.roleName}`);
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      });
+    }
+
+    function flagRoleAssignment(assignmentId) {
+      const r = idData.roles.find(x => x.assignmentId === assignmentId);
+      if (!r) return;
+      // Pre-populate finding modal
+      document.getElementById('idFindingGroupId').value = '';
+      document.getElementById('idFindingGroupName').value = `Azure Role — ${r.roleName}`;
+      document.getElementById('idFindingRisk').value = r.roleName.includes('Owner') || r.roleName.includes('Contributor') ? 'High' : 'Medium';
+      document.getElementById('idFindingStatus').value = 'Open';
+      document.getElementById('idFindingDescription').value =
+        `Role assignment requires review: ${r.principalName} (${r.principalType}) holds the "${r.roleName}" role at ${r.scopeLevel} scope` +
+        (r.resourceGroup ? ` (resource group: ${r.resourceGroup})` : '') + '.';
+      document.getElementById('idFindingRecommendation').value =
+        'Verify that this role assignment is still required and that least-privilege principles have been applied. Remove or downscope if no longer justified.';
+      // Store the assignmentId so we can mark it Non-Compliant on save
+      document.getElementById('idFindingModal').dataset.assignmentId = assignmentId;
+      document.getElementById('idFindingModal').style.display = 'flex';
+    }
+
     /* ---- Load members for a single group on demand ---- */
     async function loadGroupMembers(groupId) {
       const g = idData.groups.find(x => x.groupId === groupId);
@@ -3829,6 +4065,8 @@
       const f = editId ? idData.findings.find(x => x.id === editId) : null;
       document.getElementById('idFindingEditId').value = editId || '';
       document.getElementById('idFindingGroupId').value = groupId || (f ? f.groupId : '');
+      document.getElementById('idFindingGroupName').value = '';
+      document.getElementById('idFindingModal').dataset.assignmentId = '';
 
       // Populate group dropdown
       const sel = document.getElementById('idFindingGroupSelect');
@@ -3850,9 +4088,14 @@
       if (!description) { showToast('Description required'); return; }
 
       const now = new Date().toISOString();
+      // Check if this finding came from flagging a role assignment
+      const assignmentId = document.getElementById('idFindingModal').dataset.assignmentId || '';
+      const groupNameOverride = document.getElementById('idFindingGroupName') ? document.getElementById('idFindingGroupName').value : '';
+
       const fields = {
         groupId,
-        groupName: g ? g.displayName : groupId,
+        groupName: groupNameOverride || (g ? g.displayName : groupId),
+        assignmentId: assignmentId || undefined,
         risk: document.getElementById('idFindingRisk').value,
         status: document.getElementById('idFindingStatus').value,
         description,
@@ -3874,10 +4117,22 @@
         });
       }
 
+      // If flagging a role assignment, mark it Non-Compliant
+      if (assignmentId) {
+        const ra = idData.roles.find(x => x.assignmentId === assignmentId);
+        if (ra) {
+          ra.compliance = 'Non-Compliant';
+          ra.lastReviewedAt = now;
+          ra.lastReviewedBy = currentUser.email;
+        }
+        document.getElementById('idFindingModal').dataset.assignmentId = '';
+      }
+
       await saveIdData();
       closeModal('idFindingModal');
       showToast(editId ? 'Finding updated' : 'Finding raised');
-      showIdPage('id-findings');
+      // Return to roles page if we came from there, otherwise findings
+      if (assignmentId) { showIdPage('id-roles'); } else { showIdPage('id-findings'); }
     }
 
     async function deleteIdFinding(id) {
@@ -3985,6 +4240,7 @@
       <div class="hh-modal-title">Identity Audit Finding</div>
       <input type="hidden" id="idFindingEditId">
       <input type="hidden" id="idFindingGroupId">
+      <input type="hidden" id="idFindingGroupName">
       <div class="hh-field">
         <label class="hh-label">Group</label>
         <select class="hh-select" id="idFindingGroupSelect"></select>
