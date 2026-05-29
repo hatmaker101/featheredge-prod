@@ -870,7 +870,17 @@
       await statusPromise;
 
       document.getElementById('loadingState').style.display = 'none';
-      showProduct('firewall');
+      // Restore last-used product + page from localStorage (UI state only — no PHI/data)
+      const lastProduct = localStorage.getItem('fe_product') || 'firewall';
+      const lastPage    = localStorage.getItem('fe_page')    || 'dashboard';
+      const lastIdPage  = localStorage.getItem('fe_idpage')  || 'id-dashboard';
+      if (lastProduct === 'identity') {
+        currentIdPage = lastIdPage;
+        showProduct('identity');
+      } else {
+        currentPage = lastPage;
+        showProduct('firewall');
+      }
     }
     init();
 
@@ -895,6 +905,7 @@
       // whole point of having the page exist. We just keep currentProduct
       // pinned to firewall so that's not unexpectedly stateful.)
       currentProduct = product;
+      localStorage.setItem('fe_product', product);
       // Show/hide product layouts
       Object.entries(PRODUCT_LAYOUTS).forEach(([key, elId]) => {
         const el = document.getElementById(elId);
@@ -923,6 +934,7 @@
        ============================================================ */
     function showPage(page, params) {
       currentPage = page;
+      localStorage.setItem('fe_page', page);
       document.querySelectorAll('.hh-sidebar-link').forEach(l => l.classList.remove('active'));
       const link = document.querySelector(`.hh-sidebar-link[data-page="${page}"]`);
       if (link) link.classList.add('active');
@@ -1104,7 +1116,17 @@
     /* ============================================================
        RULES PAGE
        ============================================================ */
-    let rulesFilter = { platform: 'all', compliance: 'all', search: '' };
+    let rulesFilter = { platform: 'all', compliance: 'all', search: '', sortCol: 'ruleId', sortDir: 1 };
+
+    function sortRules(col) {
+      if (rulesFilter.sortCol === col) { rulesFilter.sortDir *= -1; }
+      else { rulesFilter.sortCol = col; rulesFilter.sortDir = 1; }
+      showPage('rules');
+    }
+    function rulesSortIcon(col) {
+      if (rulesFilter.sortCol !== col) return '<span style="opacity:0.3;margin-left:4px;">↕</span>';
+      return rulesFilter.sortDir === 1 ? '<span style="margin-left:4px;">↑</span>' : '<span style="margin-left:4px;">↓</span>';
+    }
 
     function renderRulesPage(c, params) {
       if (params && params.filter) {
@@ -1121,6 +1143,16 @@
           if (!blob.includes(q)) return false;
         }
         return true;
+      }).sort((a, b) => {
+        const { sortCol, sortDir } = rulesFilter;
+        let av, bv;
+        if (sortCol === 'platform') { av = a.platform || ''; bv = b.platform || ''; }
+        else if (sortCol === 'action') { av = a.action || ''; bv = b.action || ''; }
+        else if (sortCol === 'compliance') { av = a.compliance || ''; bv = b.compliance || ''; }
+        else if (sortCol === 'owner') { av = a.owner || ''; bv = b.owner || ''; }
+        else if (sortCol === 'direction') { av = a.direction || ''; bv = b.direction || ''; }
+        else { av = (a.ruleId || '').toLowerCase(); bv = (b.ruleId || '').toLowerCase(); }
+        return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
 
       c.innerHTML = `
@@ -1158,16 +1190,16 @@
               <table class="hh-table">
                 <thead>
                   <tr>
-                    <th>Platform</th>
-                    <th>Rule ID</th>
+                    <th style="cursor:pointer;" onclick="sortRules('platform')">Platform${rulesSortIcon('platform')}</th>
+                    <th style="cursor:pointer;" onclick="sortRules('ruleId')">Rule ID${rulesSortIcon('ruleId')}</th>
                     <th>Name / Notes</th>
-                    <th>Direction</th>
+                    <th style="cursor:pointer;" onclick="sortRules('direction')">Direction${rulesSortIcon('direction')}</th>
                     <th>Proto</th>
                     <th>Source → Destination</th>
-                    <th>Action</th>
-                    <th>Compliance</th>
+                    <th style="cursor:pointer;" onclick="sortRules('action')">Action${rulesSortIcon('action')}</th>
+                    <th style="cursor:pointer;" onclick="sortRules('compliance')">Compliance${rulesSortIcon('compliance')}</th>
                     <th>Review Status</th>
-                    <th>Owner</th>
+                    <th style="cursor:pointer;" onclick="sortRules('owner')">Owner${rulesSortIcon('owner')}</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -3090,6 +3122,7 @@
     /* ---- page routing ---- */
     function showIdPage(page, params) {
       currentIdPage = page;
+      localStorage.setItem('fe_idpage', page);
       document.querySelectorAll('#identityLayout .hh-sidebar-link').forEach(l => l.classList.remove('active'));
       const link = document.querySelector(`#identityLayout .hh-sidebar-link[data-idpage="${page}"]`);
       if (link) link.classList.add('active');
@@ -3229,6 +3262,7 @@
             <span class="hh-badge hh-badge-neutral">${idData.groups.length} total</span>
           </div>
           <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="idGroupsSyncBtn" onclick="syncGraphGroupsInline()">🔄 Sync Groups</button>
             <input type="text" class="hh-input" placeholder="Search groups…" style="width:220px;"
               value="${escapeHtml(idGroupsFilter.search)}"
               oninput="idGroupsFilter.search=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
@@ -3657,6 +3691,58 @@
       } finally {
         if (btn) btn.disabled = false;
         if (status) status.textContent = '';
+      }
+    }
+
+    /* ---- Sync from the groups table toolbar (stays on groups page) ---- */
+    async function syncGraphGroupsInline() {
+      const btn = document.getElementById('idGroupsSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing groups from Microsoft Graph…');
+      try {
+        const res = await fetch('/api/db?action=graph-groups');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+
+        const incoming = payload.groups || [];
+        if (!incoming.length) { showToast('Sync returned no groups'); return; }
+
+        const now = new Date().toISOString();
+        let added = 0, updated = 0;
+        const incomingIds = new Set(incoming.map(g => g.groupId));
+
+        for (const inc of incoming) {
+          const existing = idData.groups.find(g => g.groupId === inc.groupId);
+          if (existing) {
+            existing.displayName = inc.displayName;
+            existing.description = inc.description;
+            existing.mailNickname = inc.mailNickname;
+            existing.securityEnabled = inc.securityEnabled;
+            existing.isM365 = inc.isM365;
+            existing.isDynamic = inc.isDynamic;
+            existing.membershipRule = inc.membershipRule;
+            existing.lastSyncedAt = now;
+            if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+            updated++;
+          } else {
+            idData.groups.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
+            added++;
+          }
+        }
+        for (const g of idData.groups) {
+          if (!incomingIds.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
+        }
+        idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, total: incoming.length, added, updated, errors: (payload.errors || []).length });
+        await saveIdData();
+        showToast(`Sync complete: ${incoming.length} groups (${added} new). Open a group to load its members.`);
+        // Re-render groups page in place
+        renderIdGroupsPage(document.getElementById('idPageContent'));
+      } catch (e) {
+        console.error('Graph sync failed:', e);
+        showToast('Graph sync failed — ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Groups'; }
       }
     }
 
