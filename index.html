@@ -140,7 +140,8 @@
       body.fe-printing .hh-table th { background: #f0f0f0 !important; color: #333 !important; }
       @page { margin: 0.5in; }
     }
-    .fe-report { background: white; padding: 32px; max-width: 8.5in; margin: 0 auto; }
+    .fe-report { background: white; padding: 32px; max-width: 100%; width: 100%; box-sizing: border-box; overflow-x: hidden; }
+    .fe-report-table-wrap { overflow-x: auto; width: 100%; }
     .fe-report h1 { font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 4px; }
     .fe-report h2 { font-family: var(--hh-font-heading); font-size: 20px; color: var(--hh-dark); margin: 24px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--hh-frost); }
     .fe-report h3 { font-size: 15px; color: var(--hh-text); margin: 16px 0 8px; }
@@ -1679,6 +1680,7 @@
             <h2>Review Activity</h2>
             <p>Every review performed during the period, with reviewer, conclusion, and outcome.</p>
             ${periodReviews.length === 0 ? '<div class="fe-report-empty">No reviews performed in this period.</div>' : `
+              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>Date</th><th>Reviewer</th><th>Platform</th><th>Rule</th><th>Outcome</th><th>Risk</th><th>Conclusion</th></tr></thead>
                 <tbody>
@@ -1695,6 +1697,7 @@
                   `).join('')}
                 </tbody>
               </table>
+              </div>
             `}
           </div>
 
@@ -1702,6 +1705,7 @@
             <h2>Findings Raised</h2>
             <p>All audit findings opened during the period. ${findingsResolvedInPeriod.length} finding(s) were resolved during this period.</p>
             ${periodFindings.length === 0 ? '<div class="fe-report-empty">No findings raised in this period.</div>' : `
+              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>Finding ID</th><th>Date Opened</th><th>Platform</th><th>Rule</th><th>Risk</th><th>Status</th><th>Description</th><th>Recommendation</th></tr></thead>
                 <tbody>
@@ -1719,6 +1723,7 @@
                   `).join('')}
                 </tbody>
               </table>
+              </div>
             `}
           </div>
 
@@ -1726,6 +1731,7 @@
             <h2>Change Activity</h2>
             <p>Change requests created during the period and their FreshService ticket linkage.</p>
             ${periodChanges.length === 0 ? '<div class="fe-report-empty">No change requests created in this period.</div>' : `
+              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>CR #</th><th>Date</th><th>Platform</th><th>Rule(s)</th><th>Type</th><th>Risk</th><th>CAB Status</th><th>FS Ticket</th><th>Description</th></tr></thead>
                 <tbody>
@@ -1744,6 +1750,7 @@
                   `).join('')}
                 </tbody>
               </table>
+              </div>
             `}
           </div>
 
@@ -1751,6 +1758,7 @@
             <h2>Open Findings Carried Forward</h2>
             <p>Findings still open at end of period (regardless of when raised). These items represent the unresolved audit backlog entering the next quarter.</p>
             ${findingsStillOpen.length === 0 ? '<div class="fe-report-empty">No unresolved findings at end of period.</div>' : `
+              <div class="fe-report-table-wrap">
               <table class="hh-table">
                 <thead><tr><th>Finding ID</th><th>Age (days)</th><th>Platform</th><th>Rule</th><th>Risk</th><th>Status</th><th>Description</th></tr></thead>
                 <tbody>
@@ -1770,6 +1778,7 @@
                   }).join('')}
                 </tbody>
               </table>
+              </div>
             `}
           </div>
 
