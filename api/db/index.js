@@ -755,9 +755,12 @@ async function handleFreshServiceSubmit(context, req) {
   }
   if (Object.keys(customFields).length) change.custom_fields = customFields;
 
-  if (process.env.FRESHSERVICE_REQUESTER_EMAIL) {
-    change.email = process.env.FRESHSERVICE_REQUESTER_EMAIL;
-  }
+  // Requester email: required by HH tenant. Priority order:
+  //   1. cr.requesterEmail sent by the frontend (the logged-in user)
+  //   2. FRESHSERVICE_REQUESTER_EMAIL env var (fallback for shared/headless use)
+  //   3. Omit — FreshService will reject the request and tell us
+  const requesterEmail = cr.requesterEmail || process.env.FRESHSERVICE_REQUESTER_EMAIL;
+  if (requesterEmail) change.email = requesterEmail;
 
   const payload = { change };
 
