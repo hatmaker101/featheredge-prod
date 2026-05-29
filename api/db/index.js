@@ -682,36 +682,68 @@ async function handleFreshServiceSubmit(context, req) {
   descriptionParts.push(`<p><em>Submitted from Featheredge audit app.</em></p>`);
   const description = descriptionParts.join('\n');
 
-  const subject = `[Featheredge ${cr.crNumber || ''}] ${cr.changeType} on ${cr.platform || 'firewall'} — ${cr.ruleIds}`.trim();
+  let subject = `[Featheredge ${cr.crNumber || ''}] ${cr.changeType} on ${cr.platform || 'firewall'} — ${cr.ruleIds}`.trim();
+  // FreshService subject is capped at 255 chars
+  if (subject.length > 255) subject = subject.slice(0, 252) + '...';
 
-  // FreshService /api/v2/changes payload — the change wrapper is required.
-  const payload = {
-    change: {
-      subject,
-      description,
-      status: 1,             // Open
-      priority: fsPriorityCode(cr.risk),
-      risk: fsRiskCode(cr.risk),
-      impact: fsImpactCode(cr.risk),
-      change_type: fsChangeTypeCode(),
-      // The service agent's own email becomes the requester since we don't have
-      // per-user identity in the proxy. Set FRESHSERVICE_REQUESTER_EMAIL to
-      // override if you want a different requester.
-      ...(process.env.FRESHSERVICE_REQUESTER_EMAIL ? { email: process.env.FRESHSERVICE_REQUESTER_EMAIL } : {})
-    }
-  };
+  // --- Required-field handling --------------------------------------------
 
-  // Optional scheduled window — if scheduled date present, set planned_start_date
-  // to that date at 09:00 and planned_end_date 4 hours later (FreshService
-  // requires these as ISO 8601 with timezone).
+  // 1) Planned dates: if user provided a scheduled date use it, otherwise
+  //    default to 7 days from now at 09:00 UTC, 4-hour window (ends 13:00).
+  let plannedStart, plannedEnd;
   if (cr.scheduled) {
     try {
-      const start = new Date(cr.scheduled + 'T09:00:00Z');
-      const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
-      payload.change.planned_start_date = start.toISOString();
-      payload.change.planned_end_date = end.toISOString();
-    } catch (e) { /* ignore malformed date */ }
+      const startDate = new Date(cr.scheduled + 'T09:00:00Z');
+      if (!isNaN(startDate.getTime())) {
+        plannedStart = startDate;
+        plannedEnd = new Date(startDate.getTime() + 4 * 60 * 60 * 1000);
+      }
+    } catch (e) { /* fall through to default */ }
   }
+  if (!plannedStart) {
+    plannedStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    plannedStart.setUTCHours(9, 0, 0, 0);
+    plannedEnd = new Date(plannedStart.getTime() + 4 * 60 * 60 * 1000);
+  }
+
+  // 2) group_id: HH-tenant requires a positive integer. Sourced from env.
+  const groupIdRaw = process.env.FRESHSERVICE_GROUP_ID;
+  const groupId = groupIdRaw ? parseInt(groupIdRaw, 10) : null;
+
+  // 3) lf_impacted_service: HH custom field, asset ID of an IT Service in CMDB.
+  //    Mapped per-platform so the right service shows on the ticket.
+  function resolveImpactedService(platform) {
+    const p = (platform || '').toLowerCase();
+    if (p.includes('azure') && process.env.FRESHSERVICE_IMPACTED_AZURE) return parseInt(process.env.FRESHSERVICE_IMPACTED_AZURE, 10);
+    if (p.includes('sentinel') && process.env.FRESHSERVICE_IMPACTED_SENTINELONE) return parseInt(process.env.FRESHSERVICE_IMPACTED_SENTINELONE, 10);
+    if (p.includes('zscaler') && process.env.FRESHSERVICE_IMPACTED_ZSCALER) return parseInt(process.env.FRESHSERVICE_IMPACTED_ZSCALER, 10);
+    if (process.env.FRESHSERVICE_IMPACTED_DEFAULT) return parseInt(process.env.FRESHSERVICE_IMPACTED_DEFAULT, 10);
+    return null;
+  }
+  const impactedService = resolveImpactedService(cr.platform);
+
+  // FreshService /api/v2/changes payload
+  const change = {
+    subject,
+    description,
+    status: 1,                                   // Open
+    priority: fsPriorityCode(cr.risk),
+    risk: fsRiskCode(cr.risk),
+    impact: fsImpactCode(cr.risk),
+    change_type: fsChangeTypeCode(),
+    planned_start_date: plannedStart.toISOString(),
+    planned_end_date: plannedEnd.toISOString()
+  };
+  if (groupId && !isNaN(groupId)) change.group_id = groupId;
+  if (impactedService && !isNaN(impactedService)) {
+    // Custom fields go under custom_fields on /api/v2/changes
+    change.custom_fields = Object.assign({}, change.custom_fields, { lf_impacted_service: impactedService });
+  }
+  if (process.env.FRESHSERVICE_REQUESTER_EMAIL) {
+    change.email = process.env.FRESHSERVICE_REQUESTER_EMAIL;
+  }
+
+  const payload = { change };
 
   const url = `https://${domain}/api/v2/changes`;
   const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
@@ -722,7 +754,8 @@ async function handleFreshServiceSubmit(context, req) {
     if (res.status === 403) throw new Error(`FreshService 403 — service agent lacks Change Create permission. Body: ${(res.body || '').slice(0, 300)}`);
     if (res.status === 429) throw new Error(`FreshService 429 — rate limit hit. Retry-After: ${res.body.slice(0, 100)}`);
     if (res.status < 200 || res.status >= 300) {
-      const bodyPreview = res.body ? res.body.slice(0, 500) : '(empty body)';
+      // Surface the full body for debugging — FreshService is verbose with field-level errors
+      const bodyPreview = res.body ? res.body.slice(0, 1500) : '(empty body)';
       throw new Error(`FreshService ${res.status}: ${bodyPreview}`);
     }
     let parsed;
