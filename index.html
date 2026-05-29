@@ -3112,7 +3112,19 @@
     initIdentity();
 
     async function saveIdData() {
-      try { await IdStorage.save(idData); }
+      try {
+        // Strip members[] and owners[] before saving — they can be large (100+ entries per group)
+        // and blow Cosmos's 2MB document limit with 200+ groups. We only persist summary metadata;
+        // full member lists are fetched live from Graph when a group is opened.
+        const payload = {
+          ...idData,
+          groups: idData.groups.map(g => {
+            const { members, owners, ...rest } = g;
+            return rest;
+          })
+        };
+        await IdStorage.save(payload);
+      }
       catch (e) { showToast('Failed to save identity data'); throw e; }
     }
 
@@ -3283,7 +3295,7 @@
             <span class="hh-badge hh-badge-neutral">${idData.groups.length} total</span>
           </div>
           <div class="hh-toolbar-group">
-            <button class="hh-btn hh-btn-primary" id="idGroupsSyncBtn" onclick="syncGraphGroupsInline()">🔄 Sync Groups</button>
+            <button class="hh-btn hh-btn-primary" id="idGroupsSyncBtn" onclick="syncGraphGroupsInline()">🔄 Sync Group List</button>
             <input type="text" class="hh-input" placeholder="Search groups…" style="width:220px;"
               value="${escapeHtml(idGroupsFilter.search)}"
               oninput="idGroupsFilter.search=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
@@ -3350,6 +3362,7 @@
                     <td><span class="hh-badge ${compClass}">${comp}</span></td>
                     <td style="font-size:12px;color:var(--hh-text-light);">${lastReview ? fmtDate(lastReview.createdAt) : '—'}</td>
                     <td>
+                      <button class="hh-btn hh-btn-sm" onclick="loadGroupMembersInline('${g.groupId}', this)">${g.membersLoaded ? '🔄' : '📥 Load Members'}</button>
                       <button class="hh-btn hh-btn-sm" onclick="openIdReviewModal('${g.groupId}')">Review</button>
                       <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-group-detail',{groupId:'${g.groupId}'})">Detail</button>
                     </td>
@@ -3763,7 +3776,7 @@
         console.error('Graph sync failed:', e);
         showToast('Graph sync failed — ' + e.message);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Groups'; }
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Group List'; }
       }
     }
 
@@ -3980,6 +3993,35 @@
       // Store the assignmentId so we can mark it Non-Compliant on save
       document.getElementById('idFindingModal').dataset.assignmentId = assignmentId;
       document.getElementById('idFindingModal').style.display = 'flex';
+    }
+
+    /* ---- Load members inline from the groups table (no page nav) ---- */
+    async function loadGroupMembersInline(groupId, btn) {
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+      const originalLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳';
+      try {
+        const res = await fetch('/api/db?action=graph-group-members&groupId=' + encodeURIComponent(groupId));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+        g.members = payload.members || [];
+        g.owners = payload.owners || [];
+        g.memberCount = payload.memberCount || 0;
+        g.ownerCount = payload.ownerCount || 0;
+        g.membersLoaded = true;
+        const types = new Set(g.members.map(m => m.type));
+        g.memberTypes = [...types];
+        await saveIdData();
+        // Re-render the full groups page so Contains, member counts update
+        renderIdGroupsPage(document.getElementById('idPageContent'));
+      } catch (e) {
+        showToast('Failed to load members: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
     }
 
     /* ---- Load members for a single group on demand ---- */
