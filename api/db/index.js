@@ -178,20 +178,13 @@ async function listNsgRulesForSubscription(subId, token) {
   return rules;
 }
 
-async function handleAzureNsgSync(context) {
+// Pure fetch: returns { rules, errors } or throws. No context coupling so
+// auto-sync can reuse without duplicating logic.
+async function fetchAzureNsgRules() {
   const subsEnv = process.env.AZURE_NSG_SUBSCRIPTIONS || '';
   const subs = subsEnv.split(',').map(s => s.trim()).filter(Boolean);
-  if (!subs.length) {
-    context.res = { status: 500, body: { error: 'AZURE_NSG_SUBSCRIPTIONS not configured' } };
-    return;
-  }
-  let token;
-  try {
-    token = await getArmToken();
-  } catch (e) {
-    context.res = { status: 500, body: { error: 'Failed to get ARM token: ' + e.message } };
-    return;
-  }
+  if (!subs.length) throw new Error('AZURE_NSG_SUBSCRIPTIONS not configured');
+  const token = await getArmToken();
   const allRules = [];
   const errors = [];
   for (const subId of subs) {
@@ -200,14 +193,23 @@ async function handleAzureNsgSync(context) {
       allRules.push(...rules);
     } catch (e) {
       errors.push({ subscription: subId, error: e.message });
-      context.log.warn('NSG fetch failed for ' + subId + ': ' + e.message);
     }
   }
-  context.res = {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-    body: { rules: allRules, errors, syncedAt: new Date().toISOString() }
-  };
+  return { rules: allRules, errors };
+}
+
+async function handleAzureNsgSync(context) {
+  try {
+    const { rules, errors } = await fetchAzureNsgRules();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: { rules, errors, syncedAt: new Date().toISOString() }
+    };
+  } catch (e) {
+    context.log.error('Azure NSG sync failed:', e.message);
+    context.res = { status: 500, body: { error: e.message } };
+  }
 }
 
 /* ============================================================
@@ -375,6 +377,14 @@ async function fetchSentinelOneFirewallRules(host, token) {
   return normalized;
 }
 
+async function fetchS1Rules() {
+  const host = process.env.SENTINELONE_HOST;
+  const token = process.env.SENTINELONE_API_TOKEN;
+  if (!host || !token) throw new Error('SentinelOne not configured');
+  const rules = await fetchSentinelOneFirewallRules(host, token);
+  return { rules: Array.from(rules), errors: [] };
+}
+
 async function handleSentinelOneSync(context) {
   const host = process.env.SENTINELONE_HOST;
   const token = process.env.SENTINELONE_API_TOKEN;
@@ -530,6 +540,23 @@ function ziaNormalizeRule(r) {
     _rank: r.rank,
     _accessControl: r.accessControl || ''
   };
+}
+
+async function fetchZiaRules() {
+  const token = await getZiaToken();
+  const url = 'https://api.zsapi.net/zia/api/v1/firewallFilteringRules';
+  const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' });
+  if (res.status === 401) throw new Error(`ZIA 401 — token rejected. Body: ${(res.body || '').slice(0, 300)}`);
+  if (res.status === 403) throw new Error(`ZIA 403 — API client lacks Firewall read permission. Body: ${(res.body || '').slice(0, 300)}`);
+  if (res.status !== 200) {
+    const bodyPreview = res.body ? res.body.slice(0, 500) : '(empty body)';
+    throw new Error(`ZIA ${res.status}: ${bodyPreview}`);
+  }
+  let payload;
+  try { payload = JSON.parse(res.body); }
+  catch (e) { throw new Error('ZIA response not JSON: ' + (res.body || '').slice(0, 200)); }
+  const rawRules = Array.isArray(payload) ? payload : (payload.list || payload.rules || payload.data || []);
+  return { rules: rawRules.map(ziaNormalizeRule), errors: [] };
 }
 
 async function handleZscalerZiaSync(context) {
@@ -808,6 +835,219 @@ function escapeHtml(s) {
 }
 
 /* ============================================================
+   AUTO-SYNC — server-side fetch + merge + persist. Designed to
+   be invoked by a scheduled GitHub Actions cron, but works from
+   SSO too. Replicates the same merge logic the frontend uses:
+   match by (platform, ruleId); update technical fields on match
+   while preserving owner/justification/compliance; add unmatched
+   as Needs Review; flag missing as Stale.
+
+   Body: ?action=auto-sync&source=azure|sentinelone|zscaler|all
+   ============================================================ */
+
+const FW_BLOB = 'firewall-data.json';
+
+// Each source descriptor: how to fetch it, what platform string to
+// match against in the stored data, and a human label for sync history.
+const SYNC_SOURCES = {
+  'azure': {
+    platform: 'Azure NSG',
+    fetch: fetchAzureNsgRules,
+    source: 'API: Azure REST (scheduled)'
+  },
+  'sentinelone': {
+    platform: 'SentinelOne',
+    fetch: fetchS1Rules,
+    source: 'API: SentinelOne (scheduled)'
+  },
+  'zscaler': {
+    platform: 'Zscaler',
+    fetch: fetchZiaRules,
+    source: 'API: Zscaler ZIA (scheduled)'
+  }
+};
+
+function genId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+// Pure merge — mirrors the client's mergeRules() in index.html.
+// Mutates store in place; returns counts.
+function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
+  const now = new Date().toISOString();
+  incoming = (incoming || []).filter(r => r && r.ruleId);
+  const incomingIds = new Set(incoming.map(r => r.ruleId));
+
+  let added = 0, updated = 0, stale = 0;
+
+  for (const inc of incoming) {
+    const existing = store.rules.find(r => r.platform === platform && r.ruleId === inc.ruleId);
+    if (existing) {
+      existing.name = inc.name ?? existing.name;
+      existing.notes = inc.notes ?? existing.notes;
+      existing.direction = inc.direction ?? existing.direction;
+      existing.protocol = inc.protocol ?? existing.protocol;
+      existing.source = inc.source ?? existing.source;
+      existing.destination = inc.destination ?? existing.destination;
+      existing.sourcePort = inc.sourcePort ?? existing.sourcePort;
+      existing.destPort = inc.destPort ?? existing.destPort;
+      existing.action = inc.action ?? existing.action;
+      existing.priority = inc.priority ?? existing.priority;
+      if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+      existing.lastSyncedAt = now;
+      existing.lastSyncSource = sourceLabel;
+      existing.updatedAt = now;
+      existing.updatedBy = triggeredBy;
+      updated++;
+    } else {
+      store.rules.push({
+        id: genId(),
+        platform,
+        ruleId: inc.ruleId,
+        name: inc.name || '',
+        notes: inc.notes || '',
+        direction: inc.direction || 'Any',
+        protocol: inc.protocol || 'Any',
+        source: inc.source || 'Any',
+        destination: inc.destination || 'Any',
+        sourcePort: inc.sourcePort || '',
+        destPort: inc.destPort || '',
+        action: inc.action || 'Allow',
+        priority: inc.priority || '',
+        owner: inc.owner || '',
+        compliance: 'Needs Review',
+        justification: inc.justification || '',
+        extraNotes: '',
+        productArea: 'firewall',
+        lastSyncedAt: now,
+        lastSyncSource: sourceLabel,
+        createdAt: now,
+        createdBy: triggeredBy,
+        updatedAt: now,
+        updatedBy: triggeredBy
+      });
+      added++;
+    }
+  }
+
+  for (const r of store.rules) {
+    if (r.platform === platform && !incomingIds.has(r.ruleId)) {
+      if (r.compliance !== 'Stale') {
+        r.compliance = 'Stale';
+        r.staleSince = now;
+        stale++;
+      }
+    }
+  }
+
+  store.syncHistory = store.syncHistory || [];
+  store.syncHistory.push({
+    id: genId(),
+    platform,
+    source: sourceLabel,
+    runAt: now,
+    added, updated, stale,
+    triggeredBy
+  });
+
+  return { added, updated, stale };
+}
+
+async function loadStore(target, id) {
+  try {
+    const { resource } = await target.item(id, id).read();
+    return resource || null;
+  } catch (e) {
+    if (e.code === 404) return null;
+    throw e;
+  }
+}
+
+async function handleAutoSync(context, req) {
+  const sourceParam = (req.query.source || 'all').toLowerCase();
+  const triggeredBy = req.headers['x-ms-client-principal']
+    ? 'sso-user'
+    : 'scheduled-sync';
+
+  // Determine which sources to run
+  let sourcesToRun;
+  if (sourceParam === 'all') {
+    sourcesToRun = Object.keys(SYNC_SOURCES);
+  } else if (SYNC_SOURCES[sourceParam]) {
+    sourcesToRun = [sourceParam];
+  } else {
+    context.res = { status: 400, body: { error: 'Unknown source: ' + sourceParam + '. Valid: ' + Object.keys(SYNC_SOURCES).join(', ') + ', all' } };
+    return;
+  }
+
+  // Cosmos handle
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: { error } }; return; }
+
+  // Load current store
+  const id = FW_BLOB.replace(/\.json$/, '');
+  let store = await loadStore(target, id);
+  if (!store) {
+    // No store yet — initialize an empty one (the frontend will see this on next load)
+    store = { id, rules: [], findings: [], changes: [], reviews: [], syncHistory: [], config: { nextCrNumber: 1 } };
+  }
+  store.rules = store.rules || [];
+  store.syncHistory = store.syncHistory || [];
+
+  const summary = { runAt: new Date().toISOString(), results: [] };
+
+  for (const key of sourcesToRun) {
+    const desc = SYNC_SOURCES[key];
+    try {
+      const { rules: fetchedRules, errors } = await desc.fetch();
+      const counts = mergeRulesServer(store, desc.platform, fetchedRules, desc.source, triggeredBy);
+      summary.results.push({
+        source: key,
+        platform: desc.platform,
+        ok: true,
+        fetched: fetchedRules.length,
+        added: counts.added,
+        updated: counts.updated,
+        stale: counts.stale,
+        upstreamErrors: errors
+      });
+    } catch (e) {
+      summary.results.push({
+        source: key,
+        platform: desc.platform,
+        ok: false,
+        error: e.message
+      });
+      context.log.error('auto-sync ' + key + ' failed:', e.message);
+    }
+  }
+
+  // Persist only if at least one source succeeded (avoid blanking history on total outage)
+  const anySuccess = summary.results.some(r => r.ok);
+  if (anySuccess) {
+    store.id = id;
+    try {
+      await target.items.upsert(store);
+      summary.persisted = true;
+    } catch (e) {
+      summary.persisted = false;
+      summary.persistError = e.message;
+      context.log.error('auto-sync persist failed:', e.message);
+    }
+  } else {
+    summary.persisted = false;
+    summary.persistError = 'No source succeeded; skipped write';
+  }
+
+  // Return 200 even on partial failures; caller inspects results[]
+  context.res = {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+    body: summary
+  };
+}
+
+/* ============================================================
    TOKEN STATUS — surfaces SentinelOne token expiration to the UI.
    Returns days remaining and an alert level. No secrets returned.
    ============================================================ */
@@ -854,13 +1094,32 @@ function handleTokenStatus(context) {
    ============================================================ */
 
 module.exports = async function (context, req) {
-  if (!req.headers['x-ms-client-principal']) {
+  // Auth: accept either SSO (x-ms-client-principal) for human users,
+  // OR a shared secret header (x-featheredge-cron-secret) for the
+  // scheduled GitHub Actions workflow. The cron path is restricted to
+  // a small set of safe actions (read-only sync triggers).
+  const hasSso = !!req.headers['x-ms-client-principal'];
+  const cronSecret = req.headers['x-featheredge-cron-secret'];
+  const expectedCron = process.env.FEATHEREDGE_CRON_SECRET;
+  const hasValidCron = expectedCron && cronSecret && cronSecret === expectedCron;
+
+  if (!hasSso && !hasValidCron) {
     context.res = { status: 401, body: { error: 'Unauthorised' } };
     return;
   }
 
-  // --- Action routing (non-Cosmos endpoints) ---
+  // If authenticated via cron secret, restrict to scheduled-safe actions.
+  // auto-sync is the only one that writes — it fetches from upstream then
+  // merges into Cosmos. The raw fetch actions are also allowed for ad-hoc
+  // diagnostics from a scheduled job.
   const action = req.query.action;
+  if (hasValidCron && !hasSso) {
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'token-status']);
+    if (!action || !cronAllowedActions.has(action)) {
+      context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
+      return;
+    }
+  }
   if (action) {
     try {
       if (action === 'azure-nsg') {
@@ -873,6 +1132,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'zscaler-zia') {
         await handleZscalerZiaSync(context);
+        return;
+      }
+      if (action === 'auto-sync') {
+        await handleAutoSync(context, req);
         return;
       }
       if (action === 'freshservice') {
