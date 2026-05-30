@@ -35,6 +35,53 @@
       --hh-shadow-md: 0 4px 12px rgba(0,0,0,0.1);
       --hh-transition: 0.2s ease;
     }
+    body.dark {
+      --hh-dark: #e2e8f0;
+      --hh-text: #cbd5e1;
+      --hh-text-light: #64748b;
+      --hh-bg: #0f1117;
+      --hh-white: #1e2130;
+      --hh-border: #2d3348;
+      --hh-border-light: #252a3a;
+      --hh-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3);
+      --hh-shadow-md: 0 4px 12px rgba(0,0,0,0.5);
+    }
+    body.dark .hh-table th { background: #252a3a; }
+    body.dark .hh-table tr:hover td { background: rgba(255,255,255,0.03); }
+    body.dark .hh-modal-overlay { background: rgba(0,0,0,0.7); }
+    body.dark .fe-report { background: #1e2130; }
+    body.dark .fe-report-attestation { background: #252a3a; }
+    body.dark .fe-report-empty { background: #252a3a; }
+    body.dark .fe-report-type-card:hover { background: #252a3a; }
+    body.dark .fe-report-type-card.active { background: rgba(102,199,241,0.12); }
+    body.dark .fe-report-control-id { background: rgba(102,199,241,0.15); color: #93c5fd; }
+    body.dark .fe-report-framework-badge { background: rgba(102,199,241,0.12); color: #93c5fd; }
+    body.dark .platform-s1 { background: rgba(99,102,241,0.2); color: #a5b4fc; }
+    body.dark .platform-azure { background: rgba(6,182,212,0.15); color: #67e8f9; }
+    body.dark .platform-zscaler { background: rgba(245,158,11,0.15); color: #fcd34d; }
+    body.dark .risk-critical { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    body.dark .risk-high { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    body.dark .risk-medium { background: rgba(59,130,246,0.2); color: #93c5fd; }
+    body.dark .risk-low { background: rgba(100,116,139,0.2); color: #94a3b8; }
+    body.dark .hh-badge-success { background: rgba(67,184,115,0.2); color: #86efac; }
+    body.dark .hh-badge-danger { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    body.dark .hh-badge-warning { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    body.dark .hh-badge-info { background: rgba(59,130,246,0.2); color: #93c5fd; }
+    body.dark .hh-badge-neutral { background: rgba(100,116,139,0.2); color: #94a3b8; }
+    body.dark .fe-toptabs { background: #1e2130; }
+    body.dark .fe-toptab { color: var(--hh-text-light); }
+    body.dark .fe-toptab:hover { background: rgba(255,255,255,0.05); }
+    body.dark .fe-toptab.active { background: rgba(102,199,241,0.1); }
+    body.dark .hh-input, body.dark .hh-select, body.dark .hh-textarea { background: #252a3a; color: var(--hh-text); border-color: var(--hh-border); }
+    body.dark .hh-input::placeholder, body.dark .hh-textarea::placeholder { color: var(--hh-text-light); }
+    body.dark option { background: #252a3a; color: var(--hh-text); }
+    body.dark .hh-btn { background: #252a3a; border-color: var(--hh-border); color: var(--hh-text); }
+    body.dark .hh-btn:hover { background: #2d3348; }
+    body.dark .hh-btn-primary { background: var(--hh-frost); border-color: var(--hh-frost); color: #0f1117; }
+    body.dark .hh-btn-danger { background: var(--hh-danger); border-color: var(--hh-danger); color: #fff; }
+    body.dark .hh-btn-success { background: var(--hh-success); border-color: var(--hh-success); color: #fff; }
+    body.dark #darkToggle { color: white; opacity: 0.85; }
+    body.dark #darkToggle:hover { opacity: 1; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: var(--hh-font-body); background: var(--hh-bg); color: var(--hh-text); line-height: 1.5; min-height: 100vh; }
 
@@ -270,6 +317,7 @@
       <span class="hh-header-title">Featheredge</span>
     </div>
     <div class="hh-header-right">
+      <button id="darkToggle" onclick="toggleDarkMode()" title="Toggle dark mode" style="background:none;border:none;cursor:pointer;font-size:18px;line-height:1;padding:4px;color:white;opacity:0.85;transition:opacity 0.2s;" aria-label="Toggle dark mode">🌙</button>
       <span id="userDisplay"></span>
     </div>
   </header>
@@ -755,6 +803,22 @@
     }
 
     function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+    function toggleDarkMode() {
+      const isDark = document.body.classList.toggle('dark');
+      localStorage.setItem('fe_dark', isDark ? '1' : '0');
+      document.getElementById('darkToggle').textContent = isDark ? '☀️' : '🌙';
+    }
+    // Apply saved preference before first paint
+    (function() {
+      const saved = localStorage.getItem('fe_dark');
+      const prefersDark = saved === null && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (saved === '1' || prefersDark) {
+        document.body.classList.add('dark');
+        const btn = document.getElementById('darkToggle');
+        if (btn) btn.textContent = '☀️';
+      }
+    })();
     function openModal(id) { document.getElementById(id).classList.add('active'); }
     function closeModal(id) { document.getElementById(id).classList.remove('active'); }
     function escapeHtml(s) { if (s == null) return ''; return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
