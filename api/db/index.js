@@ -262,16 +262,21 @@ async function fetchGraphGroups() {
 // Fetch members + owners for a single group — called on-demand when
 // the user opens a group detail page.
 async function fetchGroupMembers(groupId) {
+  // Validate groupId is a well-formed GUID before embedding in URLs
+  if (!groupId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(groupId)) {
+    throw new Error('Invalid groupId — must be a valid GUID');
+  }
+  const safeGroupId = encodeURIComponent(groupId);
   const token = await getGraphToken();
   const errors = [];
 
-  const userUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+  const userUrl = 'https://graph.microsoft.com/v1.0/groups/' + safeGroupId
     + '/members/microsoft.graph.user?$select=id,displayName,mail,userPrincipalName&$top=999';
-  const spUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+  const spUrl = 'https://graph.microsoft.com/v1.0/groups/' + safeGroupId
     + '/members/microsoft.graph.servicePrincipal?$select=id,displayName,mail&$top=999';
-  const deviceUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+  const deviceUrl = 'https://graph.microsoft.com/v1.0/groups/' + safeGroupId
     + '/members/microsoft.graph.device?$select=id,displayName&$top=999';
-  const ownersUrl = 'https://graph.microsoft.com/v1.0/groups/' + groupId
+  const ownersUrl = 'https://graph.microsoft.com/v1.0/groups/' + safeGroupId
     + '/owners?$select=id,displayName,mail,userPrincipalName&$top=999';
 
   const [users, sps, devices, owners] = await Promise.all([
@@ -659,11 +664,6 @@ function ziaFlatten(field, fallback) {
   return String(field);
 }
 
-function ziaFlattenList(arr, fallback) {
-  if (!arr) return fallback || 'Any';
-  if (!Array.isArray(arr)) return String(arr);
-  return arr.length ? arr.join(', ') : (fallback || 'Any');
-}
 
 function ziaNormalizeRule(r) {
   // ZIA firewall rules use src/dst IP terminology, plus various reference lists
@@ -749,34 +749,12 @@ async function fetchZiaRules() {
 }
 
 async function handleZscalerZiaSync(context) {
-  let token;
   try {
-    token = await getZiaToken();
-  } catch (e) {
-    context.res = { status: 500, body: { error: 'Failed to get ZIA token: ' + e.message } };
-    return;
-  }
-
-  // OneAPI uses a unified hostname for all clouds — the per-cloud hostname
-  // (api.zscalertwo.net etc.) is for the legacy API only.
-  const url = 'https://api.zsapi.net/zia/api/v1/firewallFilteringRules';
-  try {
-    const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' });
-    if (res.status === 401) throw new Error(`ZIA 401 at ${url} — token rejected. Body: ${(res.body || '').slice(0, 300)}`);
-    if (res.status === 403) throw new Error(`ZIA 403 at ${url} — API client lacks Firewall read permission. Body: ${(res.body || '').slice(0, 300)}`);
-    if (res.status !== 200) {
-      const bodyPreview = res.body ? res.body.slice(0, 500) : '(empty body)';
-      throw new Error(`ZIA ${res.status} at ${url}: ${bodyPreview}`);
-    }
-    let payload;
-    try { payload = JSON.parse(res.body); }
-    catch (e) { throw new Error('ZIA response not JSON: ' + (res.body || '').slice(0, 200)); }
-    const rawRules = Array.isArray(payload) ? payload : (payload.list || payload.rules || payload.data || []);
-    const rules = rawRules.map(ziaNormalizeRule);
+    const { rules, errors } = await fetchZiaRules();
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: { rules, errors: [], syncedAt: new Date().toISOString() }
+      body: { rules, errors, syncedAt: new Date().toISOString() }
     };
   } catch (e) {
     context.log.error('ZIA sync failed:', e.message);
@@ -852,12 +830,6 @@ function fsImpactCode(risk) {
     case 'critical': return 3;
     default: return 2;
   }
-}
-
-// FreshService change_type: 1=Minor, 2=Standard, 3=Major, 4=Emergency
-// We default to Standard (2) per user preference.
-function fsChangeTypeCode() {
-  return 2;
 }
 
 // FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent
@@ -946,7 +918,7 @@ async function handleFreshServiceSubmit(context, req) {
     priority: fsPriorityCode(cr.risk),
     risk: fsRiskCode(cr.risk),
     impact: fsImpactCode(cr.risk),
-    change_type: fsChangeTypeCode(),
+    change_type: 2, // Standard — per policy default
     planned_start_date: plannedStart.toISOString(),
     planned_end_date: plannedEnd.toISOString()
   };

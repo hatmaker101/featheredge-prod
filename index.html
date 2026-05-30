@@ -760,7 +760,7 @@
       changes: [],
       reviews: [],
       syncHistory: [],
-      config: { freshserviceConfigured: false, nextCrNumber: 1 }
+      config: { freshserviceConfigured: false, nextCrNumber: 1, nextFindingNumber: 1 }
     };
 
     // ---------- Seed data from the Excel ----------
@@ -859,7 +859,7 @@
         data.changes = data.changes || [];
         data.reviews = data.reviews || [];
         data.syncHistory = data.syncHistory || [];
-        data.config = data.config || { freshserviceConfigured: false, nextCrNumber: 1 };
+        data.config = data.config || { freshserviceConfigured: false, nextCrNumber: 1, nextFindingNumber: 1 };
       } else {
         data.rules = stampMetadata(SEED.rules, 'rule');
         data.findings = stampMetadata(SEED.findings, 'finding');
@@ -2017,7 +2017,7 @@
       data.changes = [];
       data.reviews = [];
       data.syncHistory = [];
-      data.config = { freshserviceConfigured: false, nextCrNumber: 1, azureSyncConfigured: false, s1SyncConfigured: false, zscalerSyncConfigured: false };
+      data.config = { freshserviceConfigured: false, nextCrNumber: 1, nextFindingNumber: 1, azureSyncConfigured: false, s1SyncConfigured: false, zscalerSyncConfigured: false };
       await saveData();
       showToast('Data reset to seed');
       showPage('dashboard');
@@ -2039,7 +2039,8 @@
         azureSyncConfigured: data.config?.azureSyncConfigured || false,
         s1SyncConfigured: data.config?.s1SyncConfigured || false,
         zscalerSyncConfigured: data.config?.zscalerSyncConfigured || false,
-        nextCrNumber: 1
+        nextCrNumber: 1,
+        nextFindingNumber: 1
       };
       await saveData();
       showToast('All data wiped');
@@ -2701,7 +2702,7 @@
 
       // Optionally create linked finding
       if (createFinding) {
-        const fid = 'F-' + String(data.findings.length + 1).padStart(3, '0');
+        const fid = nextFindingId();
         const finding = {
           id: genId(),
           findingId: fid,
@@ -2765,6 +2766,12 @@
       return 'CR-' + String(n).padStart(5, '0');
     }
 
+    function nextFindingId() {
+      const n = data.config.nextFindingNumber || 1;
+      data.config.nextFindingNumber = n + 1;
+      return 'F-' + String(n).padStart(3, '0');
+    }
+
     /* ============================================================
        FINDINGS CRUD
        ============================================================ */
@@ -2817,7 +2824,7 @@
         const f = data.findings.find(x => x.id === editId);
         if (f) Object.assign(f, fields);
       } else {
-        const fid = 'F-' + String(data.findings.length + 1).padStart(3, '0');
+        const fid = nextFindingId();
         data.findings.push({ id: genId(), findingId: fid, ...fields, createdAt: now, createdBy: currentUser.email });
       }
       await saveData();
