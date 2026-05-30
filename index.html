@@ -3063,13 +3063,15 @@
        ============================================================ */
 
     const ID_DOC_NAME = 'identity-data';
+    const ID_MEMBERS_DOC_NAME = 'identity-roles-members';
+
     let idData = {
-      groups: [],        // synced from Graph — each has groupId, displayName, members[], owners[], compliance, etc.
-      roles: [],         // synced from ARM — Azure RBAC role assignments
-      directoryRoles: [], // synced from Graph — Entra ID directory roles (Global Admin, etc.)
-      roleReviews: [],   // per-assignment review records
-      reviews: [],       // manual review records
-      findings: [],      // audit findings
+      groups: [],
+      roles: [],
+      directoryRoles: [],
+      roleReviews: [],
+      reviews: [],
+      findings: [],
       syncHistory: [],
       rolesyncHistory: [],
       config: { nextFindingNumber: 1 }
@@ -3095,8 +3097,30 @@
       }
     };
 
+    // Separate smaller blob just for directory role members (kept out of main doc to avoid 2MB limit)
+    const IdRoleMembersStorage = {
+      async load() {
+        try {
+          const res = await fetch(`/api/db?blob=${ID_MEMBERS_DOC_NAME}.json`);
+          if (res.status === 404) return {};
+          if (!res.ok) return {};
+          return await res.json();
+        } catch (e) { return {}; }
+      },
+      async save(membersMap) {
+        try {
+          const res = await fetch(`/api/db?blob=${ID_MEMBERS_DOC_NAME}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(membersMap)
+          });
+          if (!res.ok) console.warn('Failed to save role members blob:', res.status);
+        } catch (e) { console.warn('Role members save error:', e); }
+      }
+    };
+
     async function initIdentity() {
-      const stored = await IdStorage.load();
+      const [stored, membersMap] = await Promise.all([IdStorage.load(), IdRoleMembersStorage.load()]);
       if (stored && stored.groups !== undefined) {
         idData = stored;
         idData.groups = idData.groups || [];
@@ -3108,6 +3132,14 @@
         idData.syncHistory = idData.syncHistory || [];
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.config = idData.config || { nextFindingNumber: 1 };
+        // Restore members from the members blob into directoryRoles
+        if (membersMap && Object.keys(membersMap).length) {
+          for (const role of idData.directoryRoles) {
+            if (membersMap[role.roleId]) {
+              role.members = membersMap[role.roleId];
+            }
+          }
+        }
       }
     }
     // Load identity data in the background on startup
@@ -3115,22 +3147,28 @@
 
     async function saveIdData() {
       try {
-        // Strip members[] and owners[] before saving — they can be large (100+ entries per group)
-        // and blow Cosmos's 2MB document limit with 200+ groups. We only persist summary metadata;
-        // full member lists are fetched live from Graph when a group is opened.
+        // Strip members[] and owners[] before saving to main doc — keeps it under Cosmos 2MB limit
         const payload = {
           ...idData,
           groups: idData.groups.map(g => {
             const { members, owners, ...rest } = g;
             return rest;
           }),
-          // Strip member arrays from directory roles — they're always re-fetched on sync
           directoryRoles: (idData.directoryRoles||[]).map(r => {
             const { members, ...rest } = r;
             return { ...rest, memberCount: r.memberCount ?? (members||[]).length };
+            // memberStates is preserved in rest — it's a plain object keyed by memberId
           })
         };
-        await IdStorage.save(payload);
+        // Save members to a separate blob so they persist across refreshes
+        const membersMap = {};
+        for (const r of (idData.directoryRoles||[])) {
+          if (r.members && r.members.length > 0) membersMap[r.roleId] = r.members;
+        }
+        await Promise.all([
+          IdStorage.save(payload),
+          IdRoleMembersStorage.save(membersMap)
+        ]);
       }
       catch (e) { showToast('Failed to save identity data'); throw e; }
     }
@@ -3863,6 +3901,7 @@
               const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : 'hh-badge-warning';
               const lastRev = (idData.roleReviews||[]).filter(v => v.assignmentId === role.roleId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
               const members = role.members || [];
+              const membersLoaded = Array.isArray(role.members);
               return `<div class="hh-card" style="margin-bottom:12px;${role.isPrivileged ? 'border-left:3px solid var(--hh-danger);' : ''}">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
                   <div>
@@ -3872,21 +3911,36 @@
                   <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
                     <span class="hh-badge ${compClass}">${comp}</span>
                     ${lastRev ? `<span style="font-size:11px;color:var(--hh-text-light);">Reviewed ${fmtDate(lastRev.createdAt)}</span>` : ''}
-                    <button class="hh-btn hh-btn-sm" onclick="approveDirRole('${role.roleId}')">✓ Approve</button>
-                    <button class="hh-btn hh-btn-sm" style="background:var(--hh-danger);color:#fff;" onclick="flagDirRole('${role.roleId}')">⚑ Flag</button>
+                    <button class="hh-btn hh-btn-sm" onclick="approveDirRole('${role.roleId}')">✓ Approve All</button>
+                    <button class="hh-btn hh-btn-sm" style="background:var(--hh-danger);color:#fff;" onclick="flagDirRole('${role.roleId}')">⚑ Flag Role</button>
                   </div>
                 </div>
-                ${members.length === 0
+                ${!membersLoaded
+                  ? `<div style="margin-top:8px;font-size:12px;color:var(--hh-text-light);">Member list not loaded — run Sync Roles to populate.</div>`
+                  : members.length === 0
                   ? `<div style="margin-top:8px;font-size:12px;color:var(--hh-text-light);">No members</div>`
                   : `<div style="margin-top:10px;overflow-x:auto;">
                     <table class="hh-table" style="font-size:12px;">
-                      <thead><tr><th>Name</th><th>UPN / Identity</th><th>Type</th></tr></thead>
+                      <thead><tr><th>Name</th><th>UPN / Identity</th><th>Type</th><th>Actions</th></tr></thead>
                       <tbody>
-                        ${members.map(m => `<tr>
-                          <td style="font-weight:500;">${escapeHtml(m.displayName || '—')}</td>
-                          <td style="color:var(--hh-text-light);">${escapeHtml(m.upn || '—')}</td>
-                          <td>${m.type === 'User' ? '👤' : m.type === 'Group' ? '👥' : '⚙️'} ${escapeHtml(m.type)}</td>
-                        </tr>`).join('')}
+                        ${members.map(m => {
+                          const mstate = (role.memberStates||{})[m.id] || 'none';
+                          const statePill = mstate === 'approved'
+                            ? `<span class="hh-badge hh-badge-success" style="font-size:10px;">Approved</span>`
+                            : mstate === 'remove'
+                            ? `<span class="hh-badge hh-badge-danger" style="font-size:10px;">Remove</span>`
+                            : '';
+                          return `<tr style="${mstate==='remove'?'background:rgba(220,38,38,0.04);':''}">
+                            <td style="font-weight:500;">${escapeHtml(m.displayName || '—')} ${statePill}</td>
+                            <td style="color:var(--hh-text-light);">${escapeHtml(m.upn || '—')}</td>
+                            <td>${m.type === 'User' ? '👤' : m.type === 'Group' ? '👥' : '⚙️'} ${escapeHtml(m.type)}</td>
+                            <td style="white-space:nowrap;display:flex;gap:4px;">
+                              <button class="hh-btn hh-btn-sm" style="font-size:11px;padding:2px 8px;" onclick="approveDirRoleMember('${role.roleId}','${m.id}')">✓</button>
+                              <button class="hh-btn hh-btn-sm" style="font-size:11px;padding:2px 8px;background:#fef3c7;color:#92400e;" onclick="removeDirRoleMember('${role.roleId}','${m.id}')">✕ Remove</button>
+                              <button class="hh-btn hh-btn-sm" style="font-size:11px;padding:2px 8px;" onclick="investigateDirRoleMember('${role.roleId}','${m.id}')">🔍</button>
+                            </td>
+                          </tr>`;
+                        }).join('')}
                       </tbody>
                     </table>
                   </div>`
@@ -4035,6 +4089,69 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Roles'; }
       }
+    }
+
+    // Per-member actions on directory role cards
+    function approveDirRoleMember(roleId, memberId) {
+      const role = (idData.directoryRoles||[]).find(r => r.roleId === roleId);
+      if (!role) return;
+      const member = (role.members||[]).find(m => m.id === memberId);
+      if (!member) return;
+      role.memberStates = role.memberStates || {};
+      role.memberStates[memberId] = 'approved';
+      const now = new Date().toISOString();
+      idData.roleReviews = idData.roleReviews || [];
+      idData.roleReviews.push({ id: idGenId(), assignmentId: roleId, roleName: role.roleName, memberId, memberName: member.displayName, memberUpn: member.upn, action: 'Member Approved', createdAt: now, createdBy: currentUser.email });
+      saveIdData().then(() => {
+        showToast(`✓ Approved: ${member.displayName}`);
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      });
+    }
+
+    function removeDirRoleMember(roleId, memberId) {
+      const role = (idData.directoryRoles||[]).find(r => r.roleId === roleId);
+      if (!role) return;
+      const member = (role.members||[]).find(m => m.id === memberId);
+      if (!member) return;
+      role.memberStates = role.memberStates || {};
+      role.memberStates[memberId] = 'remove';
+      const now = new Date().toISOString();
+      idData.roleReviews = idData.roleReviews || [];
+      idData.roleReviews.push({ id: idGenId(), assignmentId: roleId, roleName: role.roleName, memberId, memberName: member.displayName, memberUpn: member.upn, action: 'Flagged for Removal', createdAt: now, createdBy: currentUser.email });
+      // Auto-raise a finding
+      const findingNum = nextIdFindingNumber();
+      idData.findings.push({
+        id: idGenId(), findingId: findingNum, createdAt: now, createdBy: currentUser.email,
+        groupId: '', groupName: `Directory Role — ${role.roleName}`, assignmentId: roleId,
+        risk: role.isPrivileged ? 'High' : 'Medium', status: 'Open',
+        description: `${member.displayName} (${member.upn || member.id}) is assigned the "${role.roleName}" directory role and has been flagged for removal.`,
+        recommendation: `Remove ${member.displayName} from the "${role.roleName}" role in Entra ID. Verify no business justification exists for this assignment.`,
+        updatedAt: now, updatedBy: currentUser.email
+      });
+      saveIdData().then(() => {
+        showToast(`✕ Flagged for removal: ${member.displayName} — finding raised`);
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      });
+    }
+
+    function investigateDirRoleMember(roleId, memberId) {
+      const role = (idData.directoryRoles||[]).find(r => r.roleId === roleId);
+      if (!role) return;
+      const member = (role.members||[]).find(m => m.id === memberId);
+      if (!member) return;
+      // Open finding modal pre-filled for this specific member
+      document.getElementById('idFindingGroupId').value = '';
+      document.getElementById('idFindingGroupName').value = `Directory Role — ${role.roleName}`;
+      document.getElementById('idFindingRisk').value = role.isPrivileged ? 'High' : 'Medium';
+      document.getElementById('idFindingStatus').value = 'Open';
+      document.getElementById('idFindingDescription').value =
+        `Investigating: ${member.displayName}${member.upn ? ` (${member.upn})` : ''} holds the "${role.roleName}" directory role. ` +
+        `Assignment requires justification and review.`;
+      document.getElementById('idFindingRecommendation').value =
+        `Obtain documented business justification for ${member.displayName}'s assignment to "${role.roleName}". ` +
+        `Verify the assignment is time-bound where possible and follows least-privilege principles.`;
+      document.getElementById('idFindingModal').dataset.assignmentId = roleId;
+      document.getElementById('idFindingModal').style.display = 'flex';
     }
 
     function approveDirRole(roleId) {
