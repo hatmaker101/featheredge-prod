@@ -334,6 +334,9 @@
     <button class="fe-toptab" data-product="identity" onclick="showProduct('identity')">
       👥 Identity Audit
     </button>
+    <button class="fe-toptab" data-product="reports" onclick="showProduct('reports')">
+      📄 Reports
+    </button>
     <button class="fe-toptab coming-soon" data-product="dlp" onclick="showProduct('dlp')">
       🔒 DLP Audit
       <span class="fe-toptab-badge">Soon</span>
@@ -358,7 +361,6 @@
         <button class="hh-sidebar-link" data-page="findings" onclick="showPage('findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-page="changes" onclick="showPage('changes')">📝 Change Requests</button>
         <button class="hh-sidebar-link" data-page="reviews" onclick="showPage('reviews')">📚 Review History</button>
-        <button class="hh-sidebar-link" data-page="reports" onclick="showPage('reports')">📄 Reports</button>
         <button class="hh-sidebar-link" data-page="imports" onclick="showPage('imports')">📥 Imports & Sync</button>
       </div>
       <div class="hh-sidebar-section">
@@ -447,6 +449,15 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- ========================================================
+       REPORTS — top-level product area
+       ======================================================== -->
+  <div id="reportsLayout" style="display: none;" data-product-area="reports">
+    <main class="hh-sidebar-content" id="reportsPageContent" style="max-width: none; padding: 24px 32px;">
+      <!-- Reports render here -->
+    </main>
   </div>
 
   <!-- ========== RULE MODAL ========== -->
@@ -963,6 +974,8 @@
       if (lastProduct === 'identity') {
         currentIdPage = lastIdPage;
         showProduct('identity');
+      } else if (lastProduct === 'reports') {
+        showProduct('reports');
       } else {
         currentPage = lastPage;
         showProduct('firewall');
@@ -982,6 +995,7 @@
       firewall: 'mainLayout',
       exec: 'execLayout',
       identity: 'identityLayout',
+      reports: 'reportsLayout',
       dlp: 'dlpLayout'
     };
 
@@ -998,6 +1012,7 @@
         if (!el) return;
         if (key === product) {
           el.style.display = (key === 'firewall' || key === 'identity') ? 'grid' : 'block';
+          if (key === 'reports') el.style.display = 'block';
         } else {
           el.style.display = 'none';
         }
@@ -1012,6 +1027,9 @@
       }
       if (product === 'identity') {
         showIdPage(currentIdPage || 'id-dashboard');
+      }
+      if (product === 'reports') {
+        renderReportsPage(document.getElementById('reportsPageContent'));
       }
     }
 
@@ -1033,7 +1051,6 @@
       else if (page === 'reviews') renderReviewsPage(c);
       else if (page === 'settings') renderSettingsPage(c);
       else if (page === 'imports') renderImportsPage(c);
-      else if (page === 'reports') renderReportsPage(c, params);
       else if (page === 'rule-detail') renderRuleDetail(c, params);
     }
 
@@ -1687,7 +1704,7 @@
         <div class="fe-report-type-grid">
           ${REPORT_TYPES.map(rt => `
             <button class="fe-report-type-card ${rt.id === reportType ? 'active' : ''}"
-              onclick="showPage('reports',{reportType:'${rt.id}',year:${year},quarter:${quarter}})">
+              onclick="renderReportsPage(document.getElementById('reportsPageContent'),{reportType:'${rt.id}',year:${year},quarter:${quarter}})">
               <div class="fe-report-type-card-title">${rt.icon} ${rt.title}</div>
               <div class="fe-report-type-card-desc">${rt.desc}</div>
               <div class="fe-report-type-card-badges">
@@ -2512,7 +2529,7 @@
       const q = parseInt(document.getElementById('reportQuarter').value, 10);
       const rt = document.querySelector('.fe-report-type-card.active');
       const reportType = rt ? rt.getAttribute('onclick').match(/reportType:'([^']+)'/)?.[1] || 'quarterly' : 'quarterly';
-      showPage('reports', { year: y, quarter: q, reportType });
+      renderReportsPage(document.getElementById('reportsPageContent'), { year: y, quarter: q, reportType });
     }
     function printReport() {
       document.body.classList.add('fe-printing');
