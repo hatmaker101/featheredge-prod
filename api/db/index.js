@@ -1726,6 +1726,52 @@ function handleTokenStatus(context) {
 }
 
 /* ============================================================
+   ZIA INCIDENTS PROBE — raw response inspector. Hits the DLP
+   incidents endpoint with a short time window and returns the
+   unmodified payload so we can see field names before building
+   the real normalizer. SSO-only (not in cron allowlist).
+
+   Optional query params:
+     ?action=zia-incidents-probe&hours=24   (default 24h)
+     &endpoint=dlpIncidents                 (default)
+   ============================================================ */
+
+async function handleZiaIncidentsProbe(context, req) {
+  try {
+    const token = await getZiaToken();
+    const hours = Math.min(parseInt(req.query.hours || '24', 10) || 24, 168);
+    const endMs = Date.now();
+    const startMs = endMs - hours * 60 * 60 * 1000;
+    const endpoint = req.query.endpoint || 'dlpIncidents';
+
+    // Try the most likely URL shapes in sequence and return first success
+    const candidates = [
+      `https://api.zsapi.net/zia/api/v1/${endpoint}?startTime=${Math.floor(startMs/1000)}&endTime=${Math.floor(endMs/1000)}&limit=5`,
+      `https://api.zsapi.net/zia/api/v1/${endpoint}?from=${Math.floor(startMs/1000)}&to=${Math.floor(endMs/1000)}&limit=5`,
+      `https://api.zsapi.net/zia/api/v1/${endpoint}?pageSize=5`,
+      `https://api.zsapi.net/zia/api/v1/${endpoint}`
+    ];
+
+    const results = [];
+    for (const url of candidates) {
+      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 20);
+      let parsed = null;
+      try { parsed = JSON.parse(res.body); } catch (e) { /* raw */ }
+      results.push({ url, status: res.status, body: parsed || res.body.slice(0, 800) });
+      if (res.status === 200) break;
+    }
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ results, probedAt: new Date().toISOString() })
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    MAIN HANDLER
    ============================================================ */
 
@@ -1776,6 +1822,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'dlp-auto-sync') {
         await handleDlpAutoSync(context, req);
+        return;
+      }
+      if (action === 'zia-incidents-probe') {
+        await handleZiaIncidentsProbe(context, req);
         return;
       }
       if (action === 'auto-sync') {
