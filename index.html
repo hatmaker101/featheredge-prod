@@ -4091,6 +4091,14 @@
       }
     }
 
+    function switchFindingModalToRoleMode(roleLabel) {
+      document.getElementById('idFindingGroupLabel').textContent = 'Role / Assignment';
+      document.getElementById('idFindingGroupSelect').style.display = 'none';
+      const d = document.getElementById('idFindingRoleDisplay');
+      d.style.display = '';
+      d.textContent = roleLabel;
+    }
+
     // Per-member actions on directory role cards
     function approveDirRoleMember(roleId, memberId) {
       const role = (idData.directoryRoles||[]).find(r => r.roleId === roleId);
@@ -4151,7 +4159,8 @@
         `Obtain documented business justification for ${member.displayName}'s assignment to "${role.roleName}". ` +
         `Verify the assignment is time-bound where possible and follows least-privilege principles.`;
       document.getElementById('idFindingModal').dataset.assignmentId = roleId;
-      document.getElementById('idFindingModal').style.display = 'flex';
+      switchFindingModalToRoleMode(`Directory Role — ${role.roleName}`);
+      openModal('idFindingModal');
     }
 
     function approveDirRole(roleId) {
@@ -4182,7 +4191,8 @@
       document.getElementById('idFindingRecommendation').value =
         'Verify all members are authorised to hold this role. Remove any accounts that no longer require it. Confirm break-glass accounts are appropriately secured.';
       document.getElementById('idFindingModal').dataset.assignmentId = roleId;
-      document.getElementById('idFindingModal').style.display = 'flex';
+      switchFindingModalToRoleMode(`Directory Role — ${r.roleName}`);
+      openModal('idFindingModal');
     }
 
     function approveRoleAssignment(assignmentId) {
@@ -4223,7 +4233,8 @@
         'Verify that this role assignment is still required and that least-privilege principles have been applied. Remove or downscope if no longer justified.';
       // Store the assignmentId so we can mark it Non-Compliant on save
       document.getElementById('idFindingModal').dataset.assignmentId = assignmentId;
-      document.getElementById('idFindingModal').style.display = 'flex';
+      switchFindingModalToRoleMode(`Azure Role — ${r.roleName} (${r.principalName})`);
+      openModal('idFindingModal');
     }
 
     /* ---- Load members inline from the groups table (no page nav) ---- */
@@ -4340,6 +4351,10 @@
       document.getElementById('idFindingGroupId').value = groupId || (f ? f.groupId : '');
       document.getElementById('idFindingGroupName').value = '';
       document.getElementById('idFindingModal').dataset.assignmentId = '';
+      // Group mode — show dropdown, hide role display
+      document.getElementById('idFindingGroupLabel').textContent = 'Group';
+      document.getElementById('idFindingGroupSelect').style.display = '';
+      document.getElementById('idFindingRoleDisplay').style.display = 'none';
 
       // Populate group dropdown
       const sel = document.getElementById('idFindingGroupSelect');
@@ -4514,9 +4529,10 @@
       <input type="hidden" id="idFindingEditId">
       <input type="hidden" id="idFindingGroupId">
       <input type="hidden" id="idFindingGroupName">
-      <div class="hh-field">
-        <label class="hh-label">Group</label>
+      <div class="hh-field" id="idFindingGroupField">
+        <label class="hh-label" id="idFindingGroupLabel">Group</label>
         <select class="hh-select" id="idFindingGroupSelect"></select>
+        <div id="idFindingRoleDisplay" style="display:none;padding:7px 10px;background:var(--hh-surface);border:1px solid var(--hh-border);border-radius:6px;font-size:13px;color:var(--hh-dark);"></div>
       </div>
       <div class="grid-form">
         <div class="hh-field">
