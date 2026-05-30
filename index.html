@@ -317,7 +317,7 @@
       <span class="hh-header-title">Featheredge</span>
     </div>
     <div class="hh-header-right">
-      <button id="darkToggle" onclick="toggleDarkMode()" title="Toggle dark mode" style="background:none;border:none;cursor:pointer;font-size:18px;line-height:1;padding:4px;color:white;opacity:0.85;transition:opacity 0.2s;" aria-label="Toggle dark mode">🌙</button>
+      <button id="darkToggle" onclick="toggleDarkMode()" title="Switch to dark mode" style="background:none;border:none;cursor:pointer;font-size:18px;line-height:1;padding:4px;color:white;opacity:0.85;transition:opacity 0.2s;" aria-label="Switch to dark mode">🌙</button>
       <span id="userDisplay"></span>
     </div>
   </header>
@@ -807,7 +807,10 @@
     function toggleDarkMode() {
       const isDark = document.body.classList.toggle('dark');
       localStorage.setItem('fe_dark', isDark ? '1' : '0');
-      document.getElementById('darkToggle').textContent = isDark ? '☀️' : '🌙';
+      const btn = document.getElementById('darkToggle');
+      btn.textContent = isDark ? '☀️' : '🌙';
+      btn.title = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+      btn.setAttribute('aria-label', btn.title);
     }
     // Apply saved preference before first paint
     (function() {
@@ -816,7 +819,11 @@
       if (saved === '1' || prefersDark) {
         document.body.classList.add('dark');
         const btn = document.getElementById('darkToggle');
-        if (btn) btn.textContent = '☀️';
+        if (btn) {
+          btn.textContent = '☀️';
+          btn.title = 'Switch to light mode';
+          btn.setAttribute('aria-label', 'Switch to light mode');
+        }
       }
     })();
     function openModal(id) { document.getElementById(id).classList.add('active'); }
