@@ -1739,32 +1739,51 @@ function handleTokenStatus(context) {
 async function handleZiaIncidentsProbe(context, req) {
   try {
     const token = await getZiaToken();
-    const hours = Math.min(parseInt(req.query.hours || '24', 10) || 24, 168);
     const endMs = Date.now();
-    const startMs = endMs - hours * 60 * 60 * 1000;
-    const endpoint = req.query.endpoint || 'dlpIncidents';
+    const startMs = endMs - 24 * 60 * 60 * 1000;
+    const startSec = Math.floor(startMs / 1000);
+    const endSec = Math.floor(endMs / 1000);
 
-    // Try the most likely URL shapes in sequence and return first success
+    // Sweep all plausible ZIA endpoints for DLP events and AI insights
     const candidates = [
-      `https://api.zsapi.net/zia/api/v1/${endpoint}?startTime=${Math.floor(startMs/1000)}&endTime=${Math.floor(endMs/1000)}&limit=5`,
-      `https://api.zsapi.net/zia/api/v1/${endpoint}?from=${Math.floor(startMs/1000)}&to=${Math.floor(endMs/1000)}&limit=5`,
-      `https://api.zsapi.net/zia/api/v1/${endpoint}?pageSize=5`,
-      `https://api.zsapi.net/zia/api/v1/${endpoint}`
-    ];
+      // DLP incident / ticket paths
+      'dlpIncidentTickets',
+      'webDlpIncidents',
+      'dlpIncidents',
+      // AI / GenAI insights paths
+      'aiInsights',
+      'aiInsights/transactions',
+      'aiInsights/cloudApplications',
+      'aiInsights/cloudApplicationsByCategory',
+      // Reporting paths
+      'reports/dlp',
+      'reports',
+    ].flatMap(ep => [
+      `https://api.zsapi.net/zia/api/v1/${ep}?startTime=${startSec}&endTime=${endSec}&pageSize=3`,
+      `https://api.zsapi.net/zia/api/v1/${ep}?pageSize=3`,
+      `https://api.zsapi.net/zia/api/v1/${ep}`
+    ]);
 
     const results = [];
+    const seen = new Set();
     for (const url of candidates) {
-      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 20);
+      // Only probe each base path once — skip duplicate base paths after first try
+      const base = url.split('?')[0];
+      if (seen.has(base) && results.find(r => r.url.startsWith(base) && r.status === 200)) continue;
+      seen.add(base);
+      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 15);
       let parsed = null;
       try { parsed = JSON.parse(res.body); } catch (e) { /* raw */ }
-      results.push({ url, status: res.status, body: parsed || res.body.slice(0, 800) });
-      if (res.status === 200) break;
+      const entry = { url, status: res.status, body: parsed || res.body.slice(0, 600) };
+      results.push(entry);
+      // Stop trying variations once we get a 200 for this base path
+      if (res.status === 200) continue;
     }
 
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ results, probedAt: new Date().toISOString() })
+      body: JSON.stringify({ results: results.filter(r => r.status !== 404), all404: results.every(r => r.status === 404), probedAt: new Date().toISOString() })
     };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
