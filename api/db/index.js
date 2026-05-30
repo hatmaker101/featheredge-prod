@@ -1744,46 +1744,61 @@ async function handleZiaIncidentsProbe(context, req) {
     const startSec = Math.floor(startMs / 1000);
     const endSec = Math.floor(endMs / 1000);
 
-    // Sweep all plausible ZIA endpoints for DLP events and AI insights
-    const candidates = [
-      // DLP incident / ticket paths
-      'dlpIncidentTickets',
-      'webDlpIncidents',
-      'dlpIncidents',
-      // AI / GenAI insights paths
-      'aiInsights',
-      'aiInsights/transactions',
-      'aiInsights/cloudApplications',
-      'aiInsights/cloudApplicationsByCategory',
-      // Reporting paths
-      'reports/dlp',
-      'reports',
-    ].flatMap(ep => [
-      `https://api.zsapi.net/zia/api/v1/${ep}?startTime=${startSec}&endTime=${endSec}&pageSize=3`,
-      `https://api.zsapi.net/zia/api/v1/${ep}?pageSize=3`,
-      `https://api.zsapi.net/zia/api/v1/${ep}`
-    ]);
+    const cloud = process.env.ZSCALER_CLOUD || 'zscalertwo.net';
+    const adminHost = `https://admin.${cloud}`;
+
+    // The portal (admin.<cloud>) uses /zsapi/v1/ internally — different host+path
+    // from the public ZIA OneAPI (api.zsapi.net/zia/api/v1/).  We probe both to
+    // determine whether our OAuth2 Bearer token is accepted on the admin host.
+    //
+    // Confirmed portal endpoints from browser dev tools:
+    //   admin.zscalertwo.net/zsapi/v1/genAIReport/group         (grouped Gen AI stats)
+    //   admin.zscalertwo.net/zsapi/v1/transactionData/webRequest (raw logs, has "prompt" field)
+
+    const adminCandidates = [
+      // Gen AI summary report (grouped)
+      `${adminHost}/zsapi/v1/genAIReport/group`,
+      `${adminHost}/zsapi/v1/genAIReport/group?startTime=${startSec}&endTime=${endSec}&pageSize=5`,
+      // Raw web-request transaction log — contains "prompt" field
+      `${adminHost}/zsapi/v1/transactionData/webRequest`,
+      `${adminHost}/zsapi/v1/transactionData/webRequest?startTime=${startSec}&endTime=${endSec}&pageSize=5`,
+      `${adminHost}/zsapi/v1/transactionData/webRequest?startTime=${startSec}&endTime=${endSec}&pageSize=5&category=GENERATIVE_AI`,
+      // Sibling paths worth checking
+      `${adminHost}/zsapi/v1/genAIReport`,
+      `${adminHost}/zsapi/v1/transactionData`,
+    ];
+
+    // Also sweep public ZIA API paths that might have equivalent data
+    const publicCandidates = [
+      `https://api.zsapi.net/zia/api/v1/webInsights?pageSize=5&startTime=${startSec}&endTime=${endSec}`,
+      `https://api.zsapi.net/zia/api/v1/aiInsights/transactions?pageSize=5&startTime=${startSec}&endTime=${endSec}`,
+    ];
+
+    const allCandidates = [...adminCandidates, ...publicCandidates];
 
     const results = [];
-    const seen = new Set();
-    for (const url of candidates) {
-      // Only probe each base path once — skip duplicate base paths after first try
+    const succeeded = new Set();
+    for (const url of allCandidates) {
       const base = url.split('?')[0];
-      if (seen.has(base) && results.find(r => r.url.startsWith(base) && r.status === 200)) continue;
-      seen.add(base);
+      if (succeeded.has(base)) continue;
       const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 15);
       let parsed = null;
       try { parsed = JSON.parse(res.body); } catch (e) { /* raw */ }
-      const entry = { url, status: res.status, body: parsed || res.body.slice(0, 600) };
+      const entry = { url, status: res.status, body: parsed || res.body.slice(0, 1000) };
+      const raw = typeof parsed === 'object' ? JSON.stringify(parsed) : (res.body || '');
+      entry.hasPromptField = raw.includes('"prompt"') || raw.includes('"Prompt"');
       results.push(entry);
-      // Stop trying variations once we get a 200 for this base path
-      if (res.status === 200) continue;
+      if (res.status === 200) succeeded.add(base);
     }
 
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ results: results.filter(r => r.status !== 404), all404: results.every(r => r.status === 404), probedAt: new Date().toISOString() })
+      body: JSON.stringify({
+        results,
+        promptHits: results.filter(r => r.hasPromptField).map(r => r.url),
+        probedAt: new Date().toISOString(),
+      })
     };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
