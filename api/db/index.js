@@ -763,6 +763,221 @@ async function handleZscalerZiaSync(context) {
 }
 
 /* ============================================================
+   ZSCALER ZIA DLP SYNC — pulls Web DLP Rules via ZIA OneAPI.
+   Reuses the same OAuth2 token as the ZIA firewall sync.
+
+   Required env vars (same as ZIA firewall):
+     ZSCALER_CLIENT_ID, ZSCALER_CLIENT_SECRET, ZSCALER_VANITY_DOMAIN
+
+   API: GET https://api.zsapi.net/zia/api/v1/webDlpRules
+   ============================================================ */
+
+function dlpNormalizeRule(r) {
+  const state = (r.state || 'ENABLED').toUpperCase();
+  const rawAction = (r.action || '').toUpperCase();
+  let action = 'Allow';
+  if (rawAction === 'BLOCK') action = 'Block';
+  else if (rawAction === 'QUARANTINE') action = 'Quarantine';
+  else if (rawAction === 'COACH') action = 'Coach';
+
+  const rawSev = (r.severity || '').replace(/^RULE_SEVERITY_/i, '');
+  const severity = rawSev ? (rawSev.charAt(0).toUpperCase() + rawSev.slice(1).toLowerCase()) : 'Info';
+
+  const dlpEngines = Array.isArray(r.dlpEngines) && r.dlpEngines.length
+    ? r.dlpEngines.map(e => e.name || e.id).join(', ')
+    : 'Any';
+
+  const fileTypes = Array.isArray(r.fileTypes) && r.fileTypes.length
+    ? r.fileTypes.join(', ')
+    : '';
+
+  const cloudApps = Array.isArray(r.cloudApplications) && r.cloudApplications.length
+    ? r.cloudApplications.join(', ')
+    : '';
+
+  const protocols = Array.isArray(r.protocols) && r.protocols.length
+    ? r.protocols.map(p => p.replace(/_RULE$/i, '')).join(', ')
+    : 'Any';
+
+  const noteParts = [];
+  if (r.description && r.description.trim()) noteParts.push(r.description.trim());
+  if (r.users && r.users.length) noteParts.push('Users: ' + r.users.map(u => u.name || u.id).join(', '));
+  if (r.groups && r.groups.length) noteParts.push('Groups: ' + r.groups.map(g => g.name || g.id).join(', '));
+  if (r.departments && r.departments.length) noteParts.push('Depts: ' + r.departments.map(d => d.name || d.id).join(', '));
+  if (r.locations && r.locations.length) noteParts.push('Locations: ' + r.locations.map(l => l.name || l.id).join(', '));
+  if (r.timeWindows && r.timeWindows.length) noteParts.push('TimeWin: ' + r.timeWindows.map(t => t.name || t.id).join(', '));
+  if (r.withoutContentInspection) noteParts.push('No content inspection');
+  if (r.matchOnly) noteParts.push('Match only');
+  if (state !== 'ENABLED') noteParts.push('⚠ ' + state);
+
+  return {
+    ruleId: String(r.id || r.name),
+    name: r.name || '(unnamed)',
+    action,
+    severity,
+    state,
+    dlpEngines,
+    fileTypes,
+    cloudApps,
+    protocols,
+    notes: noteParts.join(' | '),
+    priority: r.order || r.rank || '',
+    owner: r.lastModifiedBy && r.lastModifiedBy.name ? r.lastModifiedBy.name : '',
+    _withoutContentInspection: !!r.withoutContentInspection,
+    _matchOnly: !!r.matchOnly,
+    _notificationTemplate: r.notificationTemplate ? (r.notificationTemplate.name || '') : '',
+    _auditor: r.auditor ? (r.auditor.name || '') : ''
+  };
+}
+
+async function fetchZiaDlpRules() {
+  const token = await getZiaToken();
+  const url = 'https://api.zsapi.net/zia/api/v1/webDlpRules';
+  const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' });
+  if (res.status === 401) throw new Error(`ZIA DLP 401 — token rejected. Body: ${(res.body || '').slice(0, 300)}`);
+  if (res.status === 403) throw new Error(`ZIA DLP 403 — API client lacks DLP read permission. Body: ${(res.body || '').slice(0, 300)}`);
+  if (res.status !== 200) throw new Error(`ZIA DLP ${res.status}: ${(res.body || '').slice(0, 500)}`);
+  let payload;
+  try { payload = JSON.parse(res.body); }
+  catch (e) { throw new Error('ZIA DLP response not JSON: ' + (res.body || '').slice(0, 200)); }
+  const rawRules = Array.isArray(payload) ? payload : (payload.list || payload.rules || payload.data || []);
+  return { rules: rawRules.map(dlpNormalizeRule), errors: [] };
+}
+
+async function handleZscalerDlpSync(context) {
+  try {
+    const { rules, errors } = await fetchZiaDlpRules();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: { rules, errors, syncedAt: new Date().toISOString() }
+    };
+  } catch (e) {
+    context.log.error('ZIA DLP sync failed:', e.message);
+    context.res = { status: 500, body: { error: 'ZIA DLP fetch failed: ' + e.message } };
+  }
+}
+
+/* DLP auto-sync — fetch + merge + persist to separate dlp-data blob */
+const DLP_BLOB = 'dlp-data';
+
+function mergeDlpPoliciesServer(store, incoming, sourceLabel, triggeredBy) {
+  const now = new Date().toISOString();
+  incoming = (incoming || []).filter(r => r && r.ruleId);
+  const incomingIds = new Set(incoming.map(r => r.ruleId));
+  let added = 0, updated = 0, stale = 0;
+
+  for (const inc of incoming) {
+    const existing = (store.policies || []).find(p => p.ruleId === inc.ruleId);
+    if (existing) {
+      existing.name = inc.name ?? existing.name;
+      existing.action = inc.action ?? existing.action;
+      existing.severity = inc.severity ?? existing.severity;
+      existing.state = inc.state ?? existing.state;
+      existing.dlpEngines = inc.dlpEngines ?? existing.dlpEngines;
+      existing.fileTypes = inc.fileTypes ?? existing.fileTypes;
+      existing.cloudApps = inc.cloudApps ?? existing.cloudApps;
+      existing.protocols = inc.protocols ?? existing.protocols;
+      existing.notes = inc.notes ?? existing.notes;
+      existing.priority = inc.priority ?? existing.priority;
+      if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+      existing.lastSyncedAt = now;
+      existing.lastSyncSource = sourceLabel;
+      existing.updatedAt = now;
+      existing.updatedBy = triggeredBy;
+      updated++;
+    } else {
+      store.policies.push({
+        id: genId(),
+        ruleId: inc.ruleId,
+        name: inc.name || '',
+        action: inc.action || 'Allow',
+        severity: inc.severity || 'Info',
+        state: inc.state || 'ENABLED',
+        dlpEngines: inc.dlpEngines || '',
+        fileTypes: inc.fileTypes || '',
+        cloudApps: inc.cloudApps || '',
+        protocols: inc.protocols || 'Any',
+        notes: inc.notes || '',
+        priority: inc.priority || '',
+        owner: inc.owner || '',
+        compliance: 'Needs Review',
+        justification: '',
+        extraNotes: '',
+        lastSyncedAt: now,
+        lastSyncSource: sourceLabel,
+        createdAt: now,
+        createdBy: triggeredBy,
+        updatedAt: now,
+        updatedBy: triggeredBy
+      });
+      added++;
+    }
+  }
+
+  for (const p of (store.policies || [])) {
+    if (!incomingIds.has(p.ruleId) && p.compliance !== 'Stale') {
+      p.compliance = 'Stale';
+      p.staleSince = now;
+      stale++;
+    }
+  }
+
+  store.syncHistory = store.syncHistory || [];
+  store.syncHistory.push({ id: genId(), source: sourceLabel, runAt: now, added, updated, stale, triggeredBy });
+  return { added, updated, stale };
+}
+
+async function handleDlpAutoSync(context, req) {
+  const triggeredBy = req.headers['x-ms-client-principal'] ? 'sso-user' : 'scheduled-sync';
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: { error } }; return; }
+
+  let store = await loadStore(target, DLP_BLOB);
+  if (!store) {
+    store = { id: DLP_BLOB, policies: [], findings: [], reviews: [], syncHistory: [], config: { nextFindingNumber: 1 } };
+  }
+  store.policies = store.policies || [];
+  store.syncHistory = store.syncHistory || [];
+
+  let fetchResult;
+  try {
+    fetchResult = await fetchZiaDlpRules();
+  } catch (e) {
+    context.log.error('DLP auto-sync failed:', e.message);
+    context.res = { status: 500, body: { error: 'DLP fetch failed: ' + e.message } };
+    return;
+  }
+
+  const counts = mergeDlpPoliciesServer(store, fetchResult.rules, 'API: Zscaler ZIA DLP (scheduled)', triggeredBy);
+  store.id = DLP_BLOB;
+  let persisted = false;
+  let persistError = null;
+  try {
+    await target.items.upsert(store);
+    persisted = true;
+  } catch (e) {
+    persistError = e.message;
+    context.log.error('DLP persist failed:', e.message);
+  }
+
+  context.res = {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+    body: {
+      fetched: fetchResult.rules.length,
+      added: counts.added,
+      updated: counts.updated,
+      stale: counts.stale,
+      upstreamErrors: fetchResult.errors,
+      persisted,
+      persistError,
+      syncedAt: new Date().toISOString()
+    }
+  };
+}
+
+/* ============================================================
    FRESHSERVICE CHANGE REQUEST SUBMIT — creates a Change in
    FreshService via POST /api/v2/changes. Basic Auth with API key.
 
@@ -1535,7 +1750,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'token-status']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -1553,6 +1768,14 @@ module.exports = async function (context, req) {
       }
       if (action === 'zscaler-zia') {
         await handleZscalerZiaSync(context);
+        return;
+      }
+      if (action === 'zscaler-dlp') {
+        await handleZscalerDlpSync(context);
+        return;
+      }
+      if (action === 'dlp-auto-sync') {
+        await handleDlpAutoSync(context, req);
         return;
       }
       if (action === 'auto-sync') {

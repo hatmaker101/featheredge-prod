@@ -337,9 +337,8 @@
     <button class="fe-toptab" data-product="reports" onclick="showProduct('reports')">
       📄 Reports
     </button>
-    <button class="fe-toptab coming-soon" data-product="dlp" onclick="showProduct('dlp')">
+    <button class="fe-toptab" data-product="dlp" onclick="showProduct('dlp')">
       🔒 DLP Audit
-      <span class="fe-toptab-badge">Soon</span>
     </button>
   </nav>
 
@@ -428,27 +427,27 @@
   </div>
 
   <!-- ========================================================
-       DLP AUDIT — placeholder (Push 3)
+       DLP AUDIT — full product area
        ======================================================== -->
-  <div id="dlpLayout" style="display: none; padding: 48px 24px;" data-product-area="dlp">
-    <div style="max-width: 720px; margin: 0 auto; text-align: center;">
-      <div style="font-size: 64px; margin-bottom: 16px;">🔒</div>
-      <h1 style="font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 8px;">DLP Audit</h1>
-      <p style="font-size: 16px; color: var(--hh-text-light); margin-bottom: 24px;">
-        Zscaler AI prompt DLP review and policy posture.
-      </p>
-      <div class="hh-card" style="text-align: left; max-width: 520px; margin: 0 auto;">
-        <div style="font-size: 14px; color: var(--hh-text-light); line-height: 1.7;">
-          <strong style="color: var(--hh-text);">Coming soon. This area will cover:</strong>
-          <ul style="margin: 12px 0 0 20px; padding: 0;">
-            <li>Zscaler ZIA AI/GenAI prompt DLP policies</li>
-            <li>Trigger event review and triage</li>
-            <li>False-positive feedback loop</li>
-            <li>Same review → finding → change request workflow you already use here</li>
-          </ul>
-        </div>
+  <div id="dlpLayout" style="display: none;" data-product-area="dlp" class="hh-layout-sidebar">
+    <nav class="hh-sidebar">
+      <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">Navigation</div>
+        <button class="hh-sidebar-link active" data-dlppage="dlp-dashboard" onclick="showDlpPage('dlp-dashboard')">📊 Dashboard</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-policies" onclick="showDlpPage('dlp-policies')">🔒 DLP Policies</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-findings" onclick="showDlpPage('dlp-findings')">🔍 Findings</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-reviews" onclick="showDlpPage('dlp-reviews')">📚 Review History</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-sync" onclick="showDlpPage('dlp-sync')">📥 Imports &amp; Sync</button>
       </div>
-    </div>
+      <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">Tools</div>
+        <button class="hh-sidebar-link" onclick="exportDlpData()">📤 Export All Data</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-settings" onclick="showDlpPage('dlp-settings')">⚙️ Settings</button>
+      </div>
+    </nav>
+    <main class="hh-sidebar-content" id="dlpPageContent">
+      <!-- DLP pages render here -->
+    </main>
   </div>
 
   <!-- ========================================================
@@ -1011,7 +1010,7 @@
         const el = document.getElementById(elId);
         if (!el) return;
         if (key === product) {
-          el.style.display = (key === 'firewall' || key === 'identity') ? 'grid' : 'block';
+          el.style.display = (key === 'firewall' || key === 'identity' || key === 'dlp') ? 'grid' : 'block';
           if (key === 'reports') el.style.display = 'block';
         } else {
           el.style.display = 'none';
@@ -1030,6 +1029,9 @@
       }
       if (product === 'reports') {
         renderReportsPage(document.getElementById('reportsPageContent'));
+      }
+      if (product === 'dlp') {
+        showDlpPage(currentDlpPage || 'dlp-dashboard');
       }
     }
 
@@ -3747,6 +3749,75 @@
 
     const ID_DOC_NAME = 'identity-data';
     const ID_MEMBERS_DOC_NAME = 'identity-roles-members';
+    const DLP_DOC_NAME = 'dlp-data';
+
+    let dlpData = { policies: [], findings: [], reviews: [], syncHistory: [], config: { nextFindingNumber: 1 } };
+    let currentDlpPage = 'dlp-dashboard';
+
+    const DlpStorage = {
+      async load() {
+        try {
+          const res = await fetch(`/api/db?blob=${DLP_DOC_NAME}.json`);
+          if (res.status === 404) return null;
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return await res.json();
+        } catch (e) { return null; }
+      },
+      async save(d) {
+        const res = await fetch(`/api/db?blob=${DLP_DOC_NAME}.json`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(d)
+        });
+        if (!res.ok) throw new Error('Save failed: ' + res.status);
+      }
+    };
+
+    async function initDlp() {
+      const stored = await DlpStorage.load();
+      if (stored && stored.policies !== undefined) {
+        dlpData = stored;
+        dlpData.policies = dlpData.policies || [];
+        dlpData.findings = dlpData.findings || [];
+        dlpData.reviews = dlpData.reviews || [];
+        dlpData.syncHistory = dlpData.syncHistory || [];
+        dlpData.config = dlpData.config || { nextFindingNumber: 1 };
+      }
+    }
+    initDlp();
+
+    async function saveDlpData() {
+      try { await DlpStorage.save(dlpData); }
+      catch (e) { showToast('Failed to save DLP data'); throw e; }
+    }
+
+    function dlpGenId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+
+    function nextDlpFindingNumber() {
+      const n = dlpData.config.nextFindingNumber || 1;
+      dlpData.config.nextFindingNumber = n + 1;
+      return 'DLPF-' + String(n).padStart(4, '0');
+    }
+
+    function dlpComplianceBadge(c) {
+      if (c === 'Compliant') return '<span class="hh-badge hh-badge-success">Compliant</span>';
+      if (c === 'Needs Review') return '<span class="hh-badge hh-badge-warning">Needs Review</span>';
+      if (c === 'Exception Approved') return '<span class="hh-badge hh-badge-info">Exception</span>';
+      if (c === 'Stale') return '<span class="hh-badge hh-badge-neutral" title="Not found in last sync">⚠ Stale</span>';
+      return `<span class="hh-badge hh-badge-neutral">${escapeHtml(c||'—')}</span>`;
+    }
+
+    function dlpSeverityBadge(s) {
+      const map = { Critical: 'hh-badge-danger', High: 'hh-badge-danger', Medium: 'hh-badge-warning', Low: 'hh-badge-info', Info: 'hh-badge-neutral' };
+      return `<span class="hh-badge ${map[s]||'hh-badge-neutral'}">${escapeHtml(s||'—')}</span>`;
+    }
+
+    function dlpActionBadge(a) {
+      if (a === 'Block') return '<span class="hh-badge hh-badge-danger">Block</span>';
+      if (a === 'Quarantine') return '<span class="hh-badge hh-badge-warning">Quarantine</span>';
+      if (a === 'Coach') return '<span class="hh-badge hh-badge-info">Coach</span>';
+      return '<span class="hh-badge hh-badge-neutral">Allow</span>';
+    }
 
     let idData = {
       groups: [],
@@ -5172,6 +5243,453 @@
       URL.revokeObjectURL(url);
       showToast('Identity data exported');
     }
+
+    /* ============================================================
+       DLP AUDIT — page routing and renderers
+       ============================================================ */
+
+    function showDlpPage(page) {
+      currentDlpPage = page;
+      document.querySelectorAll('[data-dlppage]').forEach(l => l.classList.remove('active'));
+      const link = document.querySelector(`[data-dlppage="${page}"]`);
+      if (link) link.classList.add('active');
+      const c = document.getElementById('dlpPageContent');
+      if (!c) return;
+      if (page === 'dlp-dashboard') renderDlpDashboard(c);
+      else if (page === 'dlp-policies') renderDlpPoliciesPage(c);
+      else if (page === 'dlp-findings') renderDlpFindingsPage(c);
+      else if (page === 'dlp-reviews') renderDlpReviewsPage(c);
+      else if (page === 'dlp-sync') renderDlpSyncPage(c);
+      else if (page === 'dlp-settings') renderDlpSettingsPage(c);
+    }
+
+    /* ---- dashboard ---- */
+    function renderDlpDashboard(c) {
+      const total = dlpData.policies.length;
+      const needsReview = dlpData.policies.filter(p => p.compliance === 'Needs Review').length;
+      const compliant = dlpData.policies.filter(p => p.compliance === 'Compliant').length;
+      const blocking = dlpData.policies.filter(p => p.action === 'Block' || p.action === 'Quarantine').length;
+      const aiCoverage = dlpData.policies.filter(p => p.cloudApps && p.cloudApps.trim()).length;
+      const openFindings = dlpData.findings.filter(f => f.status === 'Open' || f.status === 'In Progress').length;
+      const recentReviews = [...dlpData.reviews].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt)).slice(0,5);
+      const stale = dlpData.policies.filter(p => p.compliance === 'Stale').length;
+
+      c.innerHTML = `
+        <div class="section-title">DLP Audit Dashboard</div>
+        <div class="section-sub">Zscaler ZIA Web DLP policy posture and review status.</div>
+        <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
+          <div class="hh-card stat-card stat-frost" style="cursor:pointer;" onclick="showDlpPage('dlp-policies')">
+            <div class="stat-label">Total Policies</div>
+            <div class="stat-value">${total}</div>
+          </div>
+          <div class="hh-card stat-card stat-warning" style="cursor:pointer;" onclick="showDlpPage('dlp-policies')">
+            <div class="stat-label">Needs Review</div>
+            <div class="stat-value">${needsReview}</div>
+          </div>
+          <div class="hh-card stat-card stat-mint">
+            <div class="stat-label">Compliant</div>
+            <div class="stat-value">${compliant}</div>
+          </div>
+          <div class="hh-card stat-card stat-danger" style="cursor:pointer;" onclick="showDlpPage('dlp-findings')">
+            <div class="stat-label">Open Findings</div>
+            <div class="stat-value">${openFindings}</div>
+          </div>
+        </div>
+        <div class="hh-grid hh-grid-2" style="margin-bottom:20px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Coverage</span></div>
+            <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">
+              <div style="display:flex;justify-content:space-between;"><span>AI / GenAI Cloud App Rules</span><strong>${aiCoverage} / ${total}</strong></div>
+              <div style="display:flex;justify-content:space-between;"><span>Block / Quarantine Rules</span><strong>${blocking}</strong></div>
+              <div style="display:flex;justify-content:space-between;"><span>Stale (removed from ZIA)</span><strong>${stale}</strong></div>
+            </div>
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header">
+              <span class="hh-card-title">Recent Reviews</span>
+              <button class="hh-btn hh-btn-sm" onclick="showDlpPage('dlp-reviews')">View all →</button>
+            </div>
+            ${recentReviews.length === 0
+              ? '<div style="font-size:13px;color:var(--hh-text-light);">No reviews yet.</div>'
+              : recentReviews.map(r => `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--hh-border-light);font-size:13px;">
+                  <span>${escapeHtml(r.policyName||'—')}</span>
+                  <span>${dlpComplianceBadge(r.outcome)}</span>
+                </div>`).join('')}
+          </div>
+        </div>
+        ${total === 0 ? `
+          <div class="hh-card" style="text-align:center;padding:32px;">
+            <p style="font-size:14px;color:var(--hh-text-light);">No DLP policies yet. Go to <a href="#" onclick="event.preventDefault();showDlpPage('dlp-sync')">Imports &amp; Sync</a> to pull policies from Zscaler ZIA.</p>
+          </div>` : ''}
+      `;
+    }
+
+    /* ---- policies page ---- */
+    let dlpPoliciesFilter = { compliance: '', action: '', search: '' };
+
+    function renderDlpPoliciesPage(c) {
+      let filtered = dlpData.policies;
+      if (dlpPoliciesFilter.compliance) filtered = filtered.filter(p => p.compliance === dlpPoliciesFilter.compliance);
+      if (dlpPoliciesFilter.action) filtered = filtered.filter(p => p.action === dlpPoliciesFilter.action);
+      if (dlpPoliciesFilter.search) {
+        const q = dlpPoliciesFilter.search.toLowerCase();
+        filtered = filtered.filter(p =>
+          (p.name||'').toLowerCase().includes(q) ||
+          (p.dlpEngines||'').toLowerCase().includes(q) ||
+          (p.cloudApps||'').toLowerCase().includes(q) ||
+          (p.notes||'').toLowerCase().includes(q)
+        );
+      }
+
+      c.innerHTML = `
+        <div class="section-title">DLP Policies</div>
+        <div class="section-sub">${dlpData.policies.length} policies from Zscaler ZIA Web DLP.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;align-items:center;">
+          <input class="hh-input" style="width:220px;" placeholder="Search…" value="${escapeHtml(dlpPoliciesFilter.search)}"
+            oninput="dlpPoliciesFilter.search=this.value;renderDlpPoliciesPage(document.getElementById('dlpPageContent'))">
+          <select class="hh-select" style="width:160px;" onchange="dlpPoliciesFilter.compliance=this.value;renderDlpPoliciesPage(document.getElementById('dlpPageContent'))">
+            <option value="" ${!dlpPoliciesFilter.compliance?'selected':''}>All Status</option>
+            <option value="Needs Review" ${dlpPoliciesFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
+            <option value="Compliant" ${dlpPoliciesFilter.compliance==='Compliant'?'selected':''}>Compliant</option>
+            <option value="Exception Approved" ${dlpPoliciesFilter.compliance==='Exception Approved'?'selected':''}>Exception</option>
+            <option value="Stale" ${dlpPoliciesFilter.compliance==='Stale'?'selected':''}>Stale</option>
+          </select>
+          <select class="hh-select" style="width:130px;" onchange="dlpPoliciesFilter.action=this.value;renderDlpPoliciesPage(document.getElementById('dlpPageContent'))">
+            <option value="" ${!dlpPoliciesFilter.action?'selected':''}>All Actions</option>
+            <option value="Allow" ${dlpPoliciesFilter.action==='Allow'?'selected':''}>Allow</option>
+            <option value="Block" ${dlpPoliciesFilter.action==='Block'?'selected':''}>Block</option>
+            <option value="Quarantine" ${dlpPoliciesFilter.action==='Quarantine'?'selected':''}>Quarantine</option>
+            <option value="Coach" ${dlpPoliciesFilter.action==='Coach'?'selected':''}>Coach</option>
+          </select>
+          <span style="font-size:12px;color:var(--hh-text-light);">${filtered.length} of ${dlpData.policies.length}</span>
+        </div>
+        ${filtered.length === 0
+          ? '<div class="hh-state"><span>No policies match the current filter.</span></div>'
+          : `<div style="overflow-x:auto;"><table class="hh-table">
+              <thead>
+                <tr>
+                  <th>Name</th><th>DLP Engines</th><th>Cloud Apps (AI/GenAI)</th>
+                  <th>Action</th><th>Severity</th><th>State</th><th>Status</th><th>Review</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${filtered.map(p => `
+                  <tr>
+                    <td>
+                      <div style="font-weight:500;">${escapeHtml(p.name)}</div>
+                      ${p.notes ? `<div style="font-size:11px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(p.notes.slice(0,90))}${p.notes.length>90?'…':''}</div>` : ''}
+                    </td>
+                    <td style="font-size:12px;">${escapeHtml(p.dlpEngines||'—')}</td>
+                    <td style="font-size:12px;">${p.cloudApps ? escapeHtml(p.cloudApps.slice(0,60))+(p.cloudApps.length>60?'…':'') : '<span style="color:var(--hh-text-light);">—</span>'}</td>
+                    <td>${dlpActionBadge(p.action)}</td>
+                    <td>${dlpSeverityBadge(p.severity)}</td>
+                    <td><span class="hh-badge ${p.state==='ENABLED'?'hh-badge-success':'hh-badge-neutral'}">${escapeHtml(p.state||'—')}</span></td>
+                    <td>${dlpComplianceBadge(p.compliance)}</td>
+                    <td>
+                      <select class="hh-select" style="font-size:11px;padding:2px 4px;width:130px;"
+                        onchange="quickDlpReview('${p.id}',this.value,this)">
+                        <option value="">— Review —</option>
+                        <option value="Compliant">Compliant</option>
+                        <option value="Exception Approved">Exception</option>
+                        <option value="Needs Review">Reset</option>
+                      </select>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table></div>`}
+      `;
+    }
+
+    async function quickDlpReview(id, outcome, sel) {
+      if (!outcome) return;
+      const p = dlpData.policies.find(x => x.id === id);
+      if (!p) return;
+      const now = new Date().toISOString();
+      p.compliance = outcome;
+      p.updatedAt = now;
+      p.updatedBy = currentUser.email;
+      dlpData.reviews.push({
+        id: dlpGenId(), policyId: p.id, policyName: p.name,
+        outcome, notes: '', createdAt: now, createdBy: currentUser.email
+      });
+      await saveDlpData();
+      showToast('Policy updated: ' + outcome);
+      if (sel) sel.value = '';
+      renderDlpPoliciesPage(document.getElementById('dlpPageContent'));
+    }
+
+    /* ---- findings page ---- */
+    function renderDlpFindingsPage(c) {
+      const findings = [...dlpData.findings].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
+      c.innerHTML = `
+        <div class="section-title">DLP Findings</div>
+        <div class="section-sub">${findings.length} finding(s) recorded.</div>
+        <div style="margin-bottom:16px;">
+          <button class="hh-btn hh-btn-primary" onclick="openDlpFindingModal()">+ New Finding</button>
+        </div>
+        ${findings.length === 0
+          ? '<div class="hh-state"><span>No findings yet.</span></div>'
+          : `<table class="hh-table">
+              <thead><tr><th>ID</th><th>Policy</th><th>Risk</th><th>Status</th><th>Description</th><th>Created</th><th></th></tr></thead>
+              <tbody>
+                ${findings.map(f => `
+                  <tr>
+                    <td class="mono" style="white-space:nowrap;">${escapeHtml(f.findingId||f.id)}</td>
+                    <td style="font-size:12px;">${escapeHtml(f.policyName||'—')}</td>
+                    <td>${dlpSeverityBadge(f.risk)}</td>
+                    <td><span class="hh-badge hh-badge-${f.status==='Open'?'danger':f.status==='Resolved'?'success':'warning'}">${escapeHtml(f.status||'—')}</span></td>
+                    <td style="font-size:12px;">${escapeHtml((f.description||'').slice(0,80))}${(f.description||'').length>80?'…':''}</td>
+                    <td style="font-size:12px;white-space:nowrap;">${fmtDate(f.createdAt)}</td>
+                    <td style="white-space:nowrap;">
+                      <button class="hh-btn hh-btn-sm" onclick="openDlpFindingModal('${f.id}')">Edit</button>
+                      <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteDlpFinding('${f.id}')">Delete</button>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>`}
+      `;
+    }
+
+    function openDlpFindingModal(id) {
+      const f = id ? dlpData.findings.find(x => x.id === id) : null;
+      document.getElementById('dlpFindingEditId').value = f ? f.id : '';
+      document.getElementById('dlpFindingRisk').value = f ? (f.risk||'Medium') : 'Medium';
+      document.getElementById('dlpFindingStatus').value = f ? (f.status||'Open') : 'Open';
+      document.getElementById('dlpFindingDescription').value = f ? (f.description||'') : '';
+      document.getElementById('dlpFindingRecommendation').value = f ? (f.recommendation||'') : '';
+      const sel = document.getElementById('dlpFindingPolicySelect');
+      sel.innerHTML = '<option value="">— Select policy —</option>' +
+        dlpData.policies.map(p => `<option value="${p.id}" ${f && f.policyId === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
+      openModal('dlpFindingModal');
+    }
+
+    async function saveDlpFinding() {
+      const editId = document.getElementById('dlpFindingEditId').value;
+      const policyId = document.getElementById('dlpFindingPolicySelect').value;
+      const policy = policyId ? dlpData.policies.find(p => p.id === policyId) : null;
+      const description = document.getElementById('dlpFindingDescription').value.trim();
+      if (!description) { showToast('Description is required'); return; }
+      const now = new Date().toISOString();
+      if (editId) {
+        const f = dlpData.findings.find(x => x.id === editId);
+        if (!f) return;
+        Object.assign(f, {
+          policyId: policyId || f.policyId,
+          policyName: policy ? policy.name : f.policyName,
+          risk: document.getElementById('dlpFindingRisk').value,
+          status: document.getElementById('dlpFindingStatus').value,
+          description,
+          recommendation: document.getElementById('dlpFindingRecommendation').value.trim(),
+          updatedAt: now, updatedBy: currentUser.email
+        });
+      } else {
+        dlpData.findings.push({
+          id: dlpGenId(), findingId: nextDlpFindingNumber(),
+          policyId, policyName: policy ? policy.name : '',
+          risk: document.getElementById('dlpFindingRisk').value,
+          status: document.getElementById('dlpFindingStatus').value,
+          description,
+          recommendation: document.getElementById('dlpFindingRecommendation').value.trim(),
+          createdAt: now, createdBy: currentUser.email, updatedAt: now, updatedBy: currentUser.email
+        });
+      }
+      await saveDlpData();
+      closeModal('dlpFindingModal');
+      showToast(editId ? 'Finding updated' : 'Finding raised');
+      showDlpPage('dlp-findings');
+    }
+
+    async function deleteDlpFinding(id) {
+      if (!confirm('Delete this finding?')) return;
+      dlpData.findings = dlpData.findings.filter(f => f.id !== id);
+      await saveDlpData();
+      showToast('Finding deleted');
+      renderDlpFindingsPage(document.getElementById('dlpPageContent'));
+    }
+
+    /* ---- reviews page ---- */
+    function renderDlpReviewsPage(c) {
+      const reviews = [...dlpData.reviews].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
+      c.innerHTML = `
+        <div class="section-title">Review History</div>
+        <div class="section-sub">${reviews.length} review(s) on record.</div>
+        ${reviews.length === 0
+          ? '<div class="hh-state"><span>No reviews yet. Use the Policies page to review and mark policies.</span></div>'
+          : `<table class="hh-table">
+              <thead><tr><th>Date</th><th>Policy</th><th>Outcome</th><th>Reviewer</th></tr></thead>
+              <tbody>
+                ${reviews.map(r => `
+                  <tr>
+                    <td style="white-space:nowrap;">${fmtDate(r.createdAt)}</td>
+                    <td>${escapeHtml(r.policyName||'—')}</td>
+                    <td>${dlpComplianceBadge(r.outcome)}</td>
+                    <td style="font-size:12px;">${escapeHtml(r.createdBy||'—')}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>`}
+      `;
+    }
+
+    /* ---- sync page ---- */
+    function renderDlpSyncPage(c) {
+      const history = [...dlpData.syncHistory].sort((a,b) => new Date(b.runAt)-new Date(a.runAt));
+      c.innerHTML = `
+        <div class="section-title">Imports &amp; Sync</div>
+        <div class="section-sub">Pull DLP policies from Zscaler ZIA Web DLP API.</div>
+        <div class="hh-card" style="margin-bottom:24px;">
+          <div class="hh-card-header"><span class="hh-card-title">🔌 Zscaler ZIA DLP Sync</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+            Fetches Web DLP rules via <code>/api/db?action=zscaler-dlp</code>. Reuses ZIA OneAPI credentials
+            (<code>ZSCALER_CLIENT_ID</code>, <code>ZSCALER_CLIENT_SECRET</code>, <code>ZSCALER_VANITY_DOMAIN</code>).
+            API client requires <strong>DLP read</strong> scope.
+          </p>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="hh-btn hh-btn-primary" id="dlpSyncBtn" onclick="syncZscalerDlp()">🔄 Sync Now</button>
+            <button class="hh-btn" id="dlpAutoSyncBtn" onclick="dlpAutoSync()">☁️ Server Auto-Sync</button>
+            <span id="dlpSyncStatus" style="font-size:13px;color:var(--hh-text-light);"></span>
+          </div>
+          <p style="font-size:11px;color:var(--hh-text-light);margin-top:8px;">
+            <em>Sync Now</em> fetches and merges into browser state (manual).
+            <em>Server Auto-Sync</em> runs the full fetch + merge + persist server-side (same as the scheduled cron).
+          </p>
+        </div>
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">Sync History</span></div>
+          ${history.length === 0
+            ? '<div class="hh-state" style="padding:24px;"><span>No syncs yet.</span></div>'
+            : `<table class="hh-table">
+                <thead><tr><th>Date</th><th>Source</th><th>Added</th><th>Updated</th><th>Stale</th><th>By</th></tr></thead>
+                <tbody>${history.map(s => `
+                  <tr>
+                    <td style="white-space:nowrap;">${fmtDate(s.runAt)}</td>
+                    <td style="font-size:12px;">${escapeHtml(s.source||'—')}</td>
+                    <td style="text-align:right;">${s.added??'—'}</td>
+                    <td style="text-align:right;">${s.updated??'—'}</td>
+                    <td style="text-align:right;">${s.stale??'—'}</td>
+                    <td style="font-size:12px;">${escapeHtml(s.triggeredBy||'—')}</td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>`}
+        </div>
+      `;
+    }
+
+    async function syncZscalerDlp() {
+      const btn = document.getElementById('dlpSyncBtn');
+      const status = document.getElementById('dlpSyncStatus');
+      if (btn) btn.disabled = true;
+      if (status) status.textContent = 'Syncing…';
+      showToast('Syncing DLP policies from Zscaler ZIA…');
+      try {
+        const res = await fetch('/api/db?action=zscaler-dlp');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+        const incoming = payload.rules || [];
+        if (!incoming.length) { showToast('Sync returned no DLP policies'); return; }
+        const now = new Date().toISOString();
+        const incomingIds = new Set(incoming.map(r => r.ruleId));
+        let added = 0, updated = 0;
+        for (const inc of incoming) {
+          const existing = dlpData.policies.find(p => p.ruleId === inc.ruleId);
+          if (existing) {
+            Object.assign(existing, inc, {
+              compliance: existing.compliance === 'Stale' ? 'Needs Review' : existing.compliance,
+              lastSyncedAt: now, updatedAt: now, updatedBy: currentUser.email
+            });
+            updated++;
+          } else {
+            dlpData.policies.push({
+              id: dlpGenId(), ...inc, compliance: 'Needs Review', justification: '', extraNotes: '',
+              lastSyncedAt: now, createdAt: now, createdBy: currentUser.email, updatedAt: now, updatedBy: currentUser.email
+            });
+            added++;
+          }
+        }
+        let stale = 0;
+        for (const p of dlpData.policies) {
+          if (!incomingIds.has(p.ruleId) && p.compliance !== 'Stale') {
+            p.compliance = 'Stale'; p.staleSince = now; stale++;
+          }
+        }
+        dlpData.syncHistory.push({ id: dlpGenId(), source: 'API: Zscaler ZIA DLP', runAt: now, added, updated, stale, triggeredBy: currentUser.email });
+        await saveDlpData();
+        showToast(`DLP sync: ${incoming.length} policies (${added} new, ${updated} updated, ${stale} stale)`);
+        showDlpPage('dlp-sync');
+      } catch (e) {
+        console.error('DLP sync failed:', e);
+        showToast('DLP sync failed — ' + e.message);
+        if (status) status.textContent = 'Error: ' + e.message;
+      } finally {
+        if (btn) btn.disabled = false;
+        if (status) status.textContent = '';
+      }
+    }
+
+    async function dlpAutoSync() {
+      const btn = document.getElementById('dlpAutoSyncBtn');
+      if (btn) btn.disabled = true;
+      showToast('Running server-side DLP auto-sync…');
+      try {
+        const res = await fetch('/api/db?action=dlp-auto-sync');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+        showToast(`Auto-sync: ${payload.fetched} fetched, +${payload.added} new, ~${payload.updated} updated, ${payload.stale} stale`);
+        const stored = await DlpStorage.load();
+        if (stored) {
+          dlpData = stored;
+          dlpData.policies = dlpData.policies || [];
+          dlpData.findings = dlpData.findings || [];
+          dlpData.reviews = dlpData.reviews || [];
+          dlpData.syncHistory = dlpData.syncHistory || [];
+          dlpData.config = dlpData.config || { nextFindingNumber: 1 };
+        }
+        showDlpPage('dlp-sync');
+      } catch (e) {
+        showToast('DLP auto-sync failed — ' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    /* ---- settings page ---- */
+    function renderDlpSettingsPage(c) {
+      c.innerHTML = `
+        <div class="section-title">DLP Audit Settings</div>
+        <div class="hh-card" style="max-width:560px;">
+          <div class="hh-card-header"><span class="hh-card-title">ZIA API Requirements</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
+            Uses the same ZIA OneAPI credentials as the Firewall sync. The API client additionally needs:
+          </p>
+          <table class="hh-table">
+            <thead><tr><th>Permission</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">DLP Read</td><td>Read Web DLP rules via <code>/zia/api/v1/webDlpRules</code></td></tr>
+            </tbody>
+          </table>
+          <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
+            Grant via ZIdentity → API Clients → the client used for ZIA sync → add <code>dlp.rule.read</code> scope.
+          </p>
+          <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all DLP Audit data?')){dlpData={policies:[],findings:[],reviews:[],syncHistory:[],config:{nextFindingNumber:1}};saveDlpData();showDlpPage('dlp-dashboard');showToast('DLP data cleared');}">🗑️ Clear All DLP Data</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function exportDlpData() {
+      const payload = JSON.stringify({ ...dlpData, exportedAt: new Date().toISOString() }, null, 2);
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'dlp-data-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('DLP data exported');
+    }
   </script>
 
   <!-- ========== IDENTITY REVIEW MODAL ========== -->
@@ -5249,6 +5767,50 @@
       <div class="hh-modal-actions">
         <button class="hh-btn" onclick="closeModal('idFindingModal')">Cancel</button>
         <button class="hh-btn hh-btn-primary" onclick="saveIdFinding()">Save Finding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== DLP FINDING MODAL ========== -->
+  <div class="hh-modal-overlay" id="dlpFindingModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title">DLP Audit Finding</div>
+      <input type="hidden" id="dlpFindingEditId">
+      <div class="hh-field">
+        <label class="hh-label">Policy</label>
+        <select class="hh-select" id="dlpFindingPolicySelect"></select>
+      </div>
+      <div class="grid-form">
+        <div class="hh-field">
+          <label class="hh-label">Risk</label>
+          <select class="hh-select" id="dlpFindingRisk">
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="Low">Low</option>
+          </select>
+        </div>
+        <div class="hh-field">
+          <label class="hh-label">Status</label>
+          <select class="hh-select" id="dlpFindingStatus">
+            <option value="Open">Open</option>
+            <option value="In Progress">In Progress</option>
+            <option value="Resolved">Resolved</option>
+            <option value="Risk Accepted">Risk Accepted</option>
+          </select>
+        </div>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Description *</label>
+        <textarea class="hh-textarea" id="dlpFindingDescription" placeholder="Describe the finding — what is the issue and why it matters"></textarea>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Recommendation</label>
+        <textarea class="hh-textarea" id="dlpFindingRecommendation" placeholder="Recommended remediation action"></textarea>
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('dlpFindingModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveDlpFinding()">Save Finding</button>
       </div>
     </div>
   </div>
