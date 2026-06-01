@@ -186,42 +186,98 @@ Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The functio
 
 ---
 
-## GenAI Prompt Audit Queue — Investigation Findings
+## GenAI Prompt Audit Queue
 
-Full implementation plan is in `zscaler-genai-audit-plan.md`. Work is pinned pending resolution of the ingest auth blocker.
+**Objective:** Extend Featheredge to ingest Zscaler GenAI prompt **metadata** (never content) into a prioritized manual-review queue for the security team, with deep-links back to Zscaler for reading the actual prompt under existing controls.
 
-### What we confirmed
+Work is pinned pending resolution of the ingest auth blocker (see §Blocker below).
 
-**Correct endpoint (found via browser DevTools):**
-- `POST https://admin.zscalertwo.net/zsapi/v1/transactionData/webRequest`
-- Request body: `{ startTime: <ms>, endTime: <ms>, pageSize: "1000", prompt: { matchType: "NOT_NULL", value: "yes" } }`
-- Response: `{ statusId: "...", status: "EXECUTING", ... }` — async job, must poll
-- Poll: `GET /zsapi/v1/transactionData/webRequest?timestamp=<ms>&statusId=<id>`
-- Poll response when done: `{ transactionData: { transactions: [] }, taskInfo: { status: "COMPLETE", ... } }`
-- Timestamps are **milliseconds**, not seconds
+---
 
-**Auth on the admin portal endpoint:**
-- Uses browser session cookies (`JSESSIONID`, `ZS_SESSION_CODE`, `SERVER_UID`, `TXN_CONTEXT`)
-- OAuth2 Bearer token returns `403 — Unauthorized access to private resource`
-- **Cannot be called from the Azure Function with existing credentials**
+### Hard guardrails — non-negotiable
 
-**Public ZIA API sweep (`api.zsapi.net`):**
-- Swept 29 candidate paths covering `aiInsights`, `genAI`, `shadowAI`, `webInsights`, `webLogs`, `transactionData`, `dlpIncidents`, `adminAuditLogs`, and more
-- All 404 — none of these endpoints exist on the public API
-- One non-404: `auditlogEntryReport` returns `403 RBA_LIMITED — Functional scope restriction requires access on Admin` (endpoint exists, token auth works, but OAuth2 client needs Admin functional scope; still not the GenAI transaction data we need)
+1. **Never persist or render prompt or response content.** The `prompt` field must be dropped at ingest **before** anything is written to Cosmos. No content in Cosmos, no content in the DOM, none in server logs, not even transiently.
+2. Store **metadata only**. DLP dictionary names and counts are safe; matched values and prompt text are not.
+3. Reviewers read the actual prompt **in Zscaler** via a deep-link from `record_id`. The app links out — it must not fetch, proxy, or display content.
+4. All authenticated users are reviewers for now (security team only via existing SSO). Reviewer role gate is a planned future refinement.
+5. Platform rules: all storage via `/api/db`, no `localStorage` for persistent data, no secrets in HTML.
 
-### Blocker
+---
 
-The GenAI prompt transaction data is only accessible through the admin portal's internal API, which requires browser session cookies. No public Bearer-token API equivalent exists.
+### Data model — `genai-audit-queue.json`
+
+```json
+{
+  "record_id": "string — correlation key + deep-link anchor",
+  "datetime": "ISO8601",
+  "user": "string",
+  "department": "string",
+  "location": "string",
+  "app_name": "string",
+  "app_class": "string",
+  "url_category": "string",
+  "action": "Allowed",
+  "request_size": 0,
+  "response_size": 0,
+  "prompt_present": true,
+  "dlp_engine_names": "string",
+  "dlp_dict_names": "string",
+  "dlp_dict_counts": "string",
+  "severity": "string",
+  "is_incident": "0|1",
+  "policy": "string",
+  "rule_label": "string",
+  "page_risk": 0,
+  "priority_score": 0,
+  "disposition": { "status": "new|reviewed|flagged|escalated", "by": "", "at": "", "note": "" }
+}
+```
+
+`priority_score` is computed at ingest: PHI/healthcare DLP engine hit (highest) → total `dlp_dict_counts` → `is_incident` → `severity` → `request_size`.
+
+---
+
+### Implementation phases (when ingest is unblocked)
+
+| Phase | Work |
+|---|---|
+| 1 — Ingest | Filter `action=Allowed` + `prompt` present + GenAI app class. Strip prompt field first. Compute `priority_score`. Upsert to `genai-audit-queue.json` on `record_id`. |
+| 2 — Queue UI | New tab: sortable/filterable table, default sort `priority_score` desc. "View in Zscaler" deep-link per row. |
+| 3 — Disposition | Reviewer sets status (reviewed/flagged/escalated) + note, stamped with SSO identity + timestamp. CSV export. |
+| 4 — Incremental refresh | Pull only records newer than last `record_id`/timestamp to stay under 45s function timeout. |
+
+**Acceptance gate (PHI check):** after first real pull, inspect Cosmos doc and rendered DOM — zero prompt/response content anywhere. Feature is not done until this passes.
+
+---
+
+### Confirmed endpoint (from browser DevTools, 2026-06-01)
+
+- **Method:** `POST https://admin.zscalertwo.net/zsapi/v1/transactionData/webRequest`
+- **Request body:** `{ startTime: <ms>, endTime: <ms>, pageSize: "1000", prompt: { matchType: "NOT_NULL", value: "yes" } }`
+- **Timestamps:** milliseconds (not seconds)
+- **Response:** `{ statusId: "...", status: "EXECUTING" }` — async job, must poll
+- **Poll:** `GET /zsapi/v1/transactionData/webRequest?timestamp=<ms>&statusId=<id>`
+- **Completed poll:** `{ transactionData: { transactions: [...] }, taskInfo: { status: "COMPLETE" } }`
+
+---
+
+### Blocker — auth
+
+The admin portal endpoint uses browser session cookies (`JSESSIONID`, `ZS_SESSION_CODE`, `SERVER_UID`, `TXN_CONTEXT`). OAuth2 Bearer token returns `403 — Unauthorized access to private resource`. Cannot be called from the Azure Function with existing credentials.
+
+Public ZIA API sweep (`api.zsapi.net`) — 29 paths tried, all 404. No public Bearer-token equivalent exists. One non-404: `auditlogEntryReport` → `403 RBA_LIMITED` (needs Admin functional scope on the OAuth2 client; not the data we need anyway).
+
+---
 
 ### Path forward — NSS → Azure Blob Storage
 
-Configure ZIA **Nanolog Streaming Service (NSS)** to push web logs to an **Azure Blob Storage container**. The Azure Function reads new blobs, filters for `action=Allowed` + prompt present + GenAI app class, strips the prompt field, and writes metadata records to Cosmos — exactly as the plan describes. Everything downstream (data model, priority scoring, queue UI, disposition workflow) is unchanged.
+Configure ZIA **Nanolog Streaming Service (NSS)** to push web logs to an **Azure Blob Storage container**. The Azure Function reads new blobs, filters and strips, writes metadata to Cosmos. Everything downstream (data model, scoring, UI, disposition) is unchanged from the plan above.
 
 **Prerequisites before building:**
 1. Confirm NSS is licensed on the ZIA tenant (not all SKUs include it)
-2. Identify the ZIA admin who can configure the NSS feed
-3. Decide on the Azure Storage container and access pattern (SAS URL vs managed identity)
+2. Identify the ZIA admin who can configure the NSS feed and confirm available log fields
+3. Confirm the deep-link URL pattern for a single `record_id` in the Zscaler Web Insights console
+4. Decide on Azure Storage container access pattern (SAS URL vs managed identity)
 
 ---
 
