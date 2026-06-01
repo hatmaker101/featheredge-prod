@@ -47,8 +47,10 @@ featheredge-prod/
 | `FEATHEREDGE_CRON_SECRET` | Secret header for automated sync (pinned, not yet active) |
 | `S1_API_URL` | SentinelOne API base URL |
 | `S1_API_TOKEN` | SentinelOne API token |
-| `ZIA_API_URL` | Zscaler ZIA API base URL |
-| `ZIA_API_KEY` | Zscaler ZIA API key |
+| `ZSCALER_CLIENT_ID` | ZIdentity OAuth2 client ID |
+| `ZSCALER_CLIENT_SECRET` | ZIdentity OAuth2 client secret |
+| `ZSCALER_VANITY_DOMAIN` | ZIdentity vanity domain (e.g. `hummingbird`) |
+| `ZSCALER_CLOUD` | ZIA cloud hostname (e.g. `zscalertwo.net`) — confirmed `zscalertwo.net` for this tenant |
 
 ---
 
@@ -119,7 +121,17 @@ All outbound HTTP is done via `curlGet()` — a wrapper around `child_process.ex
 | `azure-roles` | Fetch ARM role assignments (with UPN resolution) + Entra directory roles |
 | `auto-sync` | Server-side full sync (pinned — auth issue TBD) |
 | `sentinelone-firewall` | SentinelOne firewall rules (stub) |
-| `zscaler-zia` | Zscaler ZIA rules (stub — next to build) |
+| `zscaler-zia` | Zscaler ZIA firewall rules sync |
+| `zscaler-dlp` | Zscaler ZIA DLP rules sync |
+| `zia-incidents-probe` | Diagnostic probe — currently sweeping for GenAI ingest path (see pinned work) |
+
+### curl helpers
+| Helper | Auth | Use |
+|---|---|---|
+| `curlGet(url, headers, maxTimeSec)` | Caller-supplied headers | All GET requests |
+| `curlPostForm(url, formBody, maxTimeSec)` | None (form-encoded) | OAuth2 token requests |
+| `curlPostJson(url, jsonBody, authHeader, maxTimeSec)` | Caller-supplied `Authorization` header | JSON POSTs with Bearer or Basic auth |
+| `fsCurlPostJson(url, jsonBody, basicAuthHeader, maxTimeSec)` | Basic auth | FreshService only |
 
 ### Blob storage (GET/PUT `?blob=xxx.json`)
 Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The function handles both.
@@ -170,6 +182,46 @@ Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The functio
 | Azure Roles refinement | Partially done | Per-member approve/remove/investigate done. May need further UX polish |
 | `RoleManagement.Read.Directory` | Pending consent | Permission needs adding to app registration for directory roles to work |
 | `Device.Read.All` | Pending consent | Needed for device display names in group membership |
+| **GenAI Prompt Audit Queue** | **Pinned — blocked on ingest path** | See full plan in `zscaler-genai-audit-plan.md`. Blocked on data access — see investigation findings below |
+
+---
+
+## GenAI Prompt Audit Queue — Investigation Findings
+
+Full implementation plan is in `zscaler-genai-audit-plan.md`. Work is pinned pending resolution of the ingest auth blocker.
+
+### What we confirmed
+
+**Correct endpoint (found via browser DevTools):**
+- `POST https://admin.zscalertwo.net/zsapi/v1/transactionData/webRequest`
+- Request body: `{ startTime: <ms>, endTime: <ms>, pageSize: "1000", prompt: { matchType: "NOT_NULL", value: "yes" } }`
+- Response: `{ statusId: "...", status: "EXECUTING", ... }` — async job, must poll
+- Poll: `GET /zsapi/v1/transactionData/webRequest?timestamp=<ms>&statusId=<id>`
+- Poll response when done: `{ transactionData: { transactions: [] }, taskInfo: { status: "COMPLETE", ... } }`
+- Timestamps are **milliseconds**, not seconds
+
+**Auth on the admin portal endpoint:**
+- Uses browser session cookies (`JSESSIONID`, `ZS_SESSION_CODE`, `SERVER_UID`, `TXN_CONTEXT`)
+- OAuth2 Bearer token returns `403 — Unauthorized access to private resource`
+- **Cannot be called from the Azure Function with existing credentials**
+
+**Public ZIA API sweep (`api.zsapi.net`):**
+- Swept 29 candidate paths covering `aiInsights`, `genAI`, `shadowAI`, `webInsights`, `webLogs`, `transactionData`, `dlpIncidents`, `adminAuditLogs`, and more
+- All 404 — none of these endpoints exist on the public API
+- One non-404: `auditlogEntryReport` returns `403 RBA_LIMITED — Functional scope restriction requires access on Admin` (endpoint exists, token auth works, but OAuth2 client needs Admin functional scope; still not the GenAI transaction data we need)
+
+### Blocker
+
+The GenAI prompt transaction data is only accessible through the admin portal's internal API, which requires browser session cookies. No public Bearer-token API equivalent exists.
+
+### Path forward — NSS → Azure Blob Storage
+
+Configure ZIA **Nanolog Streaming Service (NSS)** to push web logs to an **Azure Blob Storage container**. The Azure Function reads new blobs, filters for `action=Allowed` + prompt present + GenAI app class, strips the prompt field, and writes metadata records to Cosmos — exactly as the plan describes. Everything downstream (data model, priority scoring, queue UI, disposition workflow) is unchanged.
+
+**Prerequisites before building:**
+1. Confirm NSS is licensed on the ZIA tenant (not all SKUs include it)
+2. Identify the ZIA admin who can configure the NSS feed
+3. Decide on the Azure Storage container and access pattern (SAS URL vs managed identity)
 
 ---
 
@@ -187,4 +239,4 @@ Always provide:
 
 ---
 
-*Last updated end of week — next session picks up with Zscaler DLP import and Azure Roles UX refinement.*
+*Last updated 2026-06-01 — GenAI prompt audit queue pinned on NSS ingest blocker. Next active work: Zscaler DLP import and Azure Roles UX refinement.*
