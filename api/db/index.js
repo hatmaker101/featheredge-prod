@@ -1763,66 +1763,85 @@ function handleTokenStatus(context) {
    ============================================================ */
 
 async function handleZiaIncidentsProbe(context, req) {
-  // Phase 1: test whether Bearer token is accepted on the admin portal POST endpoint.
-  // The browser uses session cookies; we need to know if OAuth2 Bearer also works.
-  // Phase 2 (if 200): poll for results and return the raw transaction record shape.
+  // Sweep public ZIA API (api.zsapi.net) for any AI/GenAI endpoints that accept
+  // Bearer tokens. Admin portal (admin.<cloud>) is session-cookie-only (confirmed 403).
   try {
     const token = await getZiaToken();
-    const cloud = process.env.ZSCALER_CLOUD || 'zscalertwo.net';
-    const adminHost = `https://admin.${cloud}`;
-    const endpoint = `${adminHost}/zsapi/v1/transactionData/webRequest`;
-
-    // API uses milliseconds; 1-hour window to keep result set small
+    const base = 'https://api.zsapi.net/zia/api/v1';
     const endMs = Date.now();
-    const startMs = endMs - 60 * 60 * 1000;
-    const submitBody = JSON.stringify({
-      startTime: startMs,
-      endTime: endMs,
-      pageSize: '5',
-      prompt: { matchType: 'NOT_NULL', value: 'yes' },
-    });
+    const startMs = endMs - 24 * 60 * 60 * 1000;
+    const t = `startTime=${startMs}&endTime=${endMs}&pageSize=5`;
 
-    // Step 1 — submit job
-    const submitRes = await curlPostJson(endpoint, submitBody, 'Bearer ' + token, 15);
-    let submitParsed = null;
-    try { submitParsed = JSON.parse(submitRes.body); } catch (e) { /* raw */ }
+    // Every plausible path for AI/GenAI transaction or insight data on the public API
+    const candidates = [
+      // AI Insights family
+      `${base}/aiInsights`,
+      `${base}/aiInsights/transactions`,
+      `${base}/aiInsights/transactions?${t}`,
+      `${base}/aiInsights/summary`,
+      `${base}/aiInsights/summary?${t}`,
+      `${base}/aiInsights/events`,
+      `${base}/aiInsights/events?${t}`,
+      // GenAI / Shadow AI
+      `${base}/genAI`,
+      `${base}/genAI/transactions`,
+      `${base}/genAI/transactions?${t}`,
+      `${base}/genAI/policies`,
+      `${base}/genAIPolicies`,
+      `${base}/genAIApplicationPolicies`,
+      `${base}/shadowAI`,
+      `${base}/shadowAI/transactions`,
+      `${base}/shadowAI/transactions?${t}`,
+      // Web / transaction logs (public API equivalents)
+      `${base}/webInsights`,
+      `${base}/webInsights?${t}`,
+      `${base}/webLogs`,
+      `${base}/webLogs/transactions`,
+      `${base}/webLogs/transactions?${t}`,
+      `${base}/transactionData`,
+      `${base}/transactionData/webRequest`,
+      // DLP-adjacent (already works for rules; check for incidents/events)
+      `${base}/dlpIncidents`,
+      `${base}/dlpIncidents?${t}`,
+      `${base}/dlpExactDataMatch`,
+      // Audit / activity logs
+      `${base}/auditlogEntryReport`,
+      `${base}/adminAuditLogs`,
+      `${base}/adminAuditLogs?${t}`,
+    ];
 
-    if (submitRes.status !== 200 || !submitParsed || !submitParsed.statusId) {
-      context.res = {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          verdict: submitRes.status === 401 || submitRes.status === 403
-            ? 'bearer_rejected — admin portal requires session cookies; need alternative auth approach'
-            : 'submit_failed',
-          submitStatus: submitRes.status,
-          submitBody: submitParsed || submitRes.body.slice(0, 500),
-          probedAt: new Date().toISOString(),
-        }),
-      };
-      return;
+    const results = [];
+    const seenBase = new Set();
+    for (const url of candidates) {
+      const urlBase = url.split('?')[0];
+      if (seenBase.has(urlBase)) {
+        // Only skip if a previous call to this base path already got 200
+        const prev = results.find(r => r.url.split('?')[0] === urlBase);
+        if (prev && prev.status === 200) continue;
+      }
+      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
+      let parsed = null;
+      try { parsed = JSON.parse(res.body); } catch (e) { /* raw */ }
+      results.push({
+        url,
+        status: res.status,
+        // Only include body for non-404s to keep response readable
+        body: res.status !== 404 ? (parsed || res.body.slice(0, 800)) : undefined,
+      });
+      if (res.status === 200) seenBase.add(urlBase);
     }
 
-    // Step 2 — poll until COMPLETE (max ~20s, 4 × 5s)
-    const statusId = submitParsed.statusId;
-    const pollUrl = `${endpoint}?timestamp=${endMs}&statusId=${statusId}`;
-    let pollResult = null;
-    for (let i = 0; i < 4; i++) {
-      await new Promise(r => setTimeout(r, 5000));
-      const pollRes = await curlGet(pollUrl, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
-      let p = null;
-      try { p = JSON.parse(pollRes.body); } catch (e) { /* raw */ }
-      if (p && p.taskInfo && p.taskInfo.status === 'COMPLETE') { pollResult = p; break; }
-    }
+    const hits = results.filter(r => r.status === 200);
+    const nonFourOhFours = results.filter(r => r.status !== 404);
 
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        verdict: pollResult ? 'bearer_accepted' : 'submit_ok_poll_timeout',
-        statusId,
-        sampleTransactions: pollResult ? (pollResult.transactionData.transactions || []).slice(0, 2) : null,
-        taskInfo: pollResult ? pollResult.taskInfo : null,
+        verdict: hits.length > 0 ? 'found_public_endpoints' : 'all_404_no_public_api',
+        hits: hits.map(r => ({ url: r.url, body: r.body })),
+        nonFourOhFours,
+        totalProbed: results.length,
         probedAt: new Date().toISOString(),
       }),
     };
