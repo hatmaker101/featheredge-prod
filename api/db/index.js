@@ -81,6 +81,32 @@ function curlPostForm(url, formBody, maxTimeSec = 30) {
   });
 }
 
+function curlPostJson(url, jsonBody, authHeader, maxTimeSec = 30) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-s', '-S', '-w', '\n%{http_code}',
+      '--max-time', String(maxTimeSec),
+      '-X', 'POST',
+      '-H', 'Content-Type: application/json',
+      '-H', 'Accept: application/json',
+      '-H', 'Authorization: ' + authHeader,
+      '--data', jsonBody,
+      url,
+    ];
+    execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && !stdout) { reject(new Error('curl exec failed: ' + (stderr || err.message))); return; }
+      const lines = (stdout || '').trim().split('\n');
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      if (!statusCode || isNaN(statusCode)) {
+        resolve({ status: 0, body: 'curl status invalid (statusLine=' + statusLine + ', stderr=' + (stderr || '') + ')' });
+        return;
+      }
+      resolve({ status: statusCode, body: lines.join('\n') });
+    });
+  });
+}
+
 /* ============================================================
    AZURE AD TOKEN — service principal client credentials flow.
    Uses AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET
@@ -1737,68 +1763,68 @@ function handleTokenStatus(context) {
    ============================================================ */
 
 async function handleZiaIncidentsProbe(context, req) {
+  // Phase 1: test whether Bearer token is accepted on the admin portal POST endpoint.
+  // The browser uses session cookies; we need to know if OAuth2 Bearer also works.
+  // Phase 2 (if 200): poll for results and return the raw transaction record shape.
   try {
     const token = await getZiaToken();
-    const endMs = Date.now();
-    const startMs = endMs - 24 * 60 * 60 * 1000;
-    const startSec = Math.floor(startMs / 1000);
-    const endSec = Math.floor(endMs / 1000);
-
     const cloud = process.env.ZSCALER_CLOUD || 'zscalertwo.net';
     const adminHost = `https://admin.${cloud}`;
+    const endpoint = `${adminHost}/zsapi/v1/transactionData/webRequest`;
 
-    // The portal (admin.<cloud>) uses /zsapi/v1/ internally — different host+path
-    // from the public ZIA OneAPI (api.zsapi.net/zia/api/v1/).  We probe both to
-    // determine whether our OAuth2 Bearer token is accepted on the admin host.
-    //
-    // Confirmed portal endpoints from browser dev tools:
-    //   admin.zscalertwo.net/zsapi/v1/genAIReport/group         (grouped Gen AI stats)
-    //   admin.zscalertwo.net/zsapi/v1/transactionData/webRequest (raw logs, has "prompt" field)
+    // API uses milliseconds; 1-hour window to keep result set small
+    const endMs = Date.now();
+    const startMs = endMs - 60 * 60 * 1000;
+    const submitBody = JSON.stringify({
+      startTime: startMs,
+      endTime: endMs,
+      pageSize: '5',
+      prompt: { matchType: 'NOT_NULL', value: 'yes' },
+    });
 
-    const adminCandidates = [
-      // Gen AI summary report (grouped)
-      `${adminHost}/zsapi/v1/genAIReport/group`,
-      `${adminHost}/zsapi/v1/genAIReport/group?startTime=${startSec}&endTime=${endSec}&pageSize=5`,
-      // Raw web-request transaction log — contains "prompt" field
-      `${adminHost}/zsapi/v1/transactionData/webRequest`,
-      `${adminHost}/zsapi/v1/transactionData/webRequest?startTime=${startSec}&endTime=${endSec}&pageSize=5`,
-      `${adminHost}/zsapi/v1/transactionData/webRequest?startTime=${startSec}&endTime=${endSec}&pageSize=5&category=GENERATIVE_AI`,
-      // Sibling paths worth checking
-      `${adminHost}/zsapi/v1/genAIReport`,
-      `${adminHost}/zsapi/v1/transactionData`,
-    ];
+    // Step 1 — submit job
+    const submitRes = await curlPostJson(endpoint, submitBody, 'Bearer ' + token, 15);
+    let submitParsed = null;
+    try { submitParsed = JSON.parse(submitRes.body); } catch (e) { /* raw */ }
 
-    // Also sweep public ZIA API paths that might have equivalent data
-    const publicCandidates = [
-      `https://api.zsapi.net/zia/api/v1/webInsights?pageSize=5&startTime=${startSec}&endTime=${endSec}`,
-      `https://api.zsapi.net/zia/api/v1/aiInsights/transactions?pageSize=5&startTime=${startSec}&endTime=${endSec}`,
-    ];
+    if (submitRes.status !== 200 || !submitParsed || !submitParsed.statusId) {
+      context.res = {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verdict: submitRes.status === 401 || submitRes.status === 403
+            ? 'bearer_rejected — admin portal requires session cookies; need alternative auth approach'
+            : 'submit_failed',
+          submitStatus: submitRes.status,
+          submitBody: submitParsed || submitRes.body.slice(0, 500),
+          probedAt: new Date().toISOString(),
+        }),
+      };
+      return;
+    }
 
-    const allCandidates = [...adminCandidates, ...publicCandidates];
-
-    const results = [];
-    const succeeded = new Set();
-    for (const url of allCandidates) {
-      const base = url.split('?')[0];
-      if (succeeded.has(base)) continue;
-      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 15);
-      let parsed = null;
-      try { parsed = JSON.parse(res.body); } catch (e) { /* raw */ }
-      const entry = { url, status: res.status, body: parsed || res.body.slice(0, 1000) };
-      const raw = typeof parsed === 'object' ? JSON.stringify(parsed) : (res.body || '');
-      entry.hasPromptField = raw.includes('"prompt"') || raw.includes('"Prompt"');
-      results.push(entry);
-      if (res.status === 200) succeeded.add(base);
+    // Step 2 — poll until COMPLETE (max ~20s, 4 × 5s)
+    const statusId = submitParsed.statusId;
+    const pollUrl = `${endpoint}?timestamp=${endMs}&statusId=${statusId}`;
+    let pollResult = null;
+    for (let i = 0; i < 4; i++) {
+      await new Promise(r => setTimeout(r, 5000));
+      const pollRes = await curlGet(pollUrl, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
+      let p = null;
+      try { p = JSON.parse(pollRes.body); } catch (e) { /* raw */ }
+      if (p && p.taskInfo && p.taskInfo.status === 'COMPLETE') { pollResult = p; break; }
     }
 
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        results,
-        promptHits: results.filter(r => r.hasPromptField).map(r => r.url),
+        verdict: pollResult ? 'bearer_accepted' : 'submit_ok_poll_timeout',
+        statusId,
+        sampleTransactions: pollResult ? (pollResult.transactionData.transactions || []).slice(0, 2) : null,
+        taskInfo: pollResult ? pollResult.taskInfo : null,
         probedAt: new Date().toISOString(),
-      })
+      }),
     };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
