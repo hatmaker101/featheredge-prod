@@ -340,9 +340,6 @@
     <button class="fe-toptab" data-product="dlp" onclick="showProduct('dlp')">
       🔒 DLP Audit
     </button>
-    <button class="fe-toptab" data-product="prompt-audit" onclick="showProduct('prompt-audit')">
-      🤖 Prompt Audit
-    </button>
   </nav>
 
   <!-- Loading state -->
@@ -443,35 +440,19 @@
         <button class="hh-sidebar-link" data-dlppage="dlp-sync" onclick="showDlpPage('dlp-sync')">📥 Imports &amp; Sync</button>
       </div>
       <div class="hh-sidebar-section">
+        <div class="hh-sidebar-label">GenAI Audit</div>
+        <button class="hh-sidebar-link" data-dlppage="dlp-genai-queue" onclick="showDlpPage('dlp-genai-queue')">🤖 GenAI Queue</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-manual-import" onclick="showDlpPage('dlp-manual-import')">📂 Manual Import</button>
+      </div>
+      <div class="hh-sidebar-section">
         <div class="hh-sidebar-label">Tools</div>
-        <button class="hh-sidebar-link" onclick="exportDlpData()">📤 Export All Data</button>
+        <button class="hh-sidebar-link" onclick="exportDlpData()">📤 Export DLP Data</button>
+        <button class="hh-sidebar-link" onclick="exportPaData()">📤 Export Manual Import</button>
         <button class="hh-sidebar-link" data-dlppage="dlp-settings" onclick="showDlpPage('dlp-settings')">⚙️ Settings</button>
       </div>
     </nav>
     <main class="hh-sidebar-content" id="dlpPageContent">
       <!-- DLP pages render here -->
-    </main>
-  </div>
-
-  <!-- ========================================================
-       PROMPT AUDIT — GenAI prompt metadata review queue
-       ======================================================== -->
-  <div id="promptAuditLayout" style="display: none;" data-product-area="prompt-audit" class="hh-layout-sidebar">
-    <nav class="hh-sidebar">
-      <div class="hh-sidebar-section">
-        <div class="hh-sidebar-label">Navigation</div>
-        <button class="hh-sidebar-link active" data-papage="pa-dashboard" onclick="showPaPage('pa-dashboard')">📊 Dashboard</button>
-        <button class="hh-sidebar-link" data-papage="pa-queue" onclick="showPaPage('pa-queue')">🔍 Review Queue</button>
-        <button class="hh-sidebar-link" data-papage="pa-import" onclick="showPaPage('pa-import')">📥 Import</button>
-      </div>
-      <div class="hh-sidebar-section">
-        <div class="hh-sidebar-label">Tools</div>
-        <button class="hh-sidebar-link" onclick="exportPaData()">📤 Export Metadata</button>
-        <button class="hh-sidebar-link" data-papage="pa-settings" onclick="showPaPage('pa-settings')">⚙️ Settings</button>
-      </div>
-    </nav>
-    <main class="hh-sidebar-content" id="paPageContent">
-      <!-- Prompt Audit pages render here -->
     </main>
   </div>
 
@@ -1022,7 +1003,6 @@
       identity: 'identityLayout',
       reports: 'reportsLayout',
       dlp: 'dlpLayout',
-      'prompt-audit': 'promptAuditLayout'
     };
 
     function showProduct(product) {
@@ -1037,7 +1017,7 @@
         const el = document.getElementById(elId);
         if (!el) return;
         if (key === product) {
-          el.style.display = (key === 'firewall' || key === 'identity' || key === 'dlp' || key === 'prompt-audit') ? 'grid' : 'block';
+          el.style.display = (key === 'firewall' || key === 'identity' || key === 'dlp') ? 'grid' : 'block';
           if (key === 'reports') el.style.display = 'block';
         } else {
           el.style.display = 'none';
@@ -1059,9 +1039,6 @@
       }
       if (product === 'dlp') {
         showDlpPage(currentDlpPage || 'dlp-dashboard');
-      }
-      if (product === 'prompt-audit') {
-        showPaPage(currentPaPage || 'pa-dashboard');
       }
     }
 
@@ -5291,6 +5268,8 @@
       else if (page === 'dlp-reviews') renderDlpReviewsPage(c);
       else if (page === 'dlp-sync') renderDlpSyncPage(c);
       else if (page === 'dlp-settings') renderDlpSettingsPage(c);
+      else if (page === 'dlp-genai-queue') renderDlpGenaiQueue(c);
+      else if (page === 'dlp-manual-import') renderDlpManualImport(c);
     }
 
     /* ---- dashboard ---- */
@@ -5846,15 +5825,50 @@
   </div>
   <script>
     /* ============================================================
-       PROMPT AUDIT — GenAI prompt metadata review queue
-       Ingest: XLSX export from Zscaler admin console, parsed
-       client-side. Prompt column is stripped in-browser before
-       any data is sent to the server or stored in Cosmos.
+       GENAI AUDIT — two datasets under DLP sidebar
+       genai-audit-queue.json  : primary queue (NSS ingest, eventually)
+       genai-manual-import.json: XLSX manual import backup
+       Prompt column is stripped client-side before any data reaches
+       the server or Cosmos.
        ============================================================ */
 
-    const PA_DOC = 'genai-audit-queue';
+    // ── Primary queue (genai-audit-queue.json) ──────────────────
+    const GQ_DOC = 'genai-audit-queue';
+    let gqData = { records: [], syncHistory: [], config: {} };
+    let gqFilter = { dept: '', app: '', disposition: '', dlpHit: '', q: '', sortCol: 'priority_score', sortDir: 'desc' };
+
+    const GqStorage = {
+      async load() {
+        try {
+          const res = await fetch(`/api/db?blob=${GQ_DOC}.json`);
+          if (res.status === 404) return null;
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return await res.json();
+        } catch (e) { return null; }
+      },
+      async save(d) {
+        const res = await fetch(`/api/db?blob=${GQ_DOC}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
+        if (!res.ok) throw new Error('Save failed: ' + res.status);
+      }
+    };
+    async function initGq() {
+      const stored = await GqStorage.load();
+      if (stored && stored.records !== undefined) {
+        gqData = stored;
+        gqData.records = gqData.records || [];
+        gqData.syncHistory = gqData.syncHistory || [];
+        gqData.config = gqData.config || {};
+      }
+    }
+    initGq();
+    async function saveGqData() {
+      try { await GqStorage.save(gqData); }
+      catch (e) { showToast('Failed to save GenAI queue data'); throw e; }
+    }
+
+    // ── Manual import (genai-manual-import.json) ─────────────────
+    const PA_DOC = 'genai-manual-import';
     let paData = { records: [], syncHistory: [], config: {} };
-    let currentPaPage = 'pa-dashboard';
     let paFilter = { dept: '', app: '', disposition: '', dlpHit: '', q: '', sortCol: 'priority_score', sortDir: 'desc' };
 
     const PaStorage = {
@@ -5893,6 +5907,7 @@
     }
 
     function paGenId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+    function gqGenId() { return paGenId(); }
 
     function paHashId(s) {
       let h = 0;
@@ -5934,182 +5949,150 @@
       return `<span class="hh-badge hh-badge-neutral">${escapeHtml(s || '—')}</span>`;
     }
 
-    function showPaPage(page) {
-      currentPaPage = page;
-      document.querySelectorAll('[data-papage]').forEach(l => l.classList.remove('active'));
-      const link = document.querySelector(`[data-papage="${page}"]`);
-      if (link) link.classList.add('active');
-      const c = document.getElementById('paPageContent');
-      if (page === 'pa-dashboard') renderPaDashboard(c);
-      else if (page === 'pa-queue') renderPaQueue(c);
-      else if (page === 'pa-import') renderPaImport(c);
-      else if (page === 'pa-settings') renderPaSettings(c);
-    }
-
-    function renderPaDashboard(c) {
-      const recs = paData.records;
-      const total = recs.length;
-      const pending = recs.filter(r => r.disposition.status === 'new').length;
-      const flagged = recs.filter(r => r.disposition.status === 'flagged').length;
-      const escalated = recs.filter(r => r.disposition.status === 'escalated').length;
-      const dlpHits = recs.filter(r => r.dlp_engine && r.dlp_engine.toLowerCase() !== 'none' && r.dlp_engine !== '').length;
-      const phiHits = recs.filter(r => { const c = (r.prompt_classification || '').toLowerCase(); return c.includes('phi') || c.includes('pii'); }).length;
-
-      const deptCounts = {};
-      recs.forEach(r => { const d = r.department || 'Unknown'; deptCounts[d] = (deptCounts[d] || 0) + 1; });
-      const topDepts = Object.entries(deptCounts).sort((a,b) => b[1]-a[1]).slice(0, 5);
-
-      const appCounts = {};
-      recs.forEach(r => { const a = r.app_name || 'Unknown'; appCounts[a] = (appCounts[a] || 0) + 1; });
-      const topApps = Object.entries(appCounts).sort((a,b) => b[1]-a[1]).slice(0, 5);
-
-      c.innerHTML = `
-        <div style="padding: 24px;">
-          <h2 style="font-family: var(--hh-font-heading); font-size: 20px; margin: 0 0 20px;">Prompt Audit Dashboard</h2>
-          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px; margin-bottom: 28px;">
-            <div class="hh-card" style="text-align:center;">
-              <div style="font-size:28px;font-weight:700;color:var(--hh-dark);">${total}</div>
-              <div style="font-size:12px;color:var(--hh-text-light);">Total Records</div>
-            </div>
-            <div class="hh-card" style="text-align:center;">
-              <div style="font-size:28px;font-weight:700;color:var(--hh-warning);">${pending}</div>
-              <div style="font-size:12px;color:var(--hh-text-light);">Pending Review</div>
-            </div>
-            <div class="hh-card" style="text-align:center;">
-              <div style="font-size:28px;font-weight:700;color:var(--hh-danger);">${flagged + escalated}</div>
-              <div style="font-size:12px;color:var(--hh-text-light);">Flagged / Escalated</div>
-            </div>
-            <div class="hh-card" style="text-align:center;">
-              <div style="font-size:28px;font-weight:700;color:var(--hh-danger);">${phiHits}</div>
-              <div style="font-size:12px;color:var(--hh-text-light);">PHI / PII Hits</div>
-            </div>
-            <div class="hh-card" style="text-align:center;">
-              <div style="font-size:28px;font-weight:700;color:var(--hh-warning);">${dlpHits}</div>
-              <div style="font-size:12px;color:var(--hh-text-light);">DLP Engine Hits</div>
-            </div>
+    function renderDlpGenaiQueue(c) {
+      const recs = gqData.records;
+      if (!recs.length) {
+        c.innerHTML = `<div style="padding:48px 32px;max-width:680px;">
+          <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0 0 8px;">🤖 GenAI Queue</h2>
+          <p style="color:var(--hh-text-light);font-size:14px;margin:0 0 24px;">Primary ingest queue for GenAI prompt metadata. Records will appear here once NSS log streaming is configured to push to this app.</p>
+          <div class="hh-card" style="margin-bottom:16px;">
+            <div style="font-weight:600;margin-bottom:10px;">Setup required — NSS → Azure Blob</div>
+            <ol style="font-size:13px;color:var(--hh-text-light);line-height:1.9;margin:0;padding-left:20px;">
+              <li>Confirm NSS is licensed on the ZIA tenant</li>
+              <li>Identify the ZIA admin who can configure the NSS feed</li>
+              <li>Configure NSS to push web logs (filtered: GenAI app class + Allowed) to an Azure Blob Storage container</li>
+              <li>Update the Azure Function to read new blobs, strip prompt content, and upsert records here</li>
+            </ol>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
-            <div class="hh-card">
-              <div style="font-weight:600;margin-bottom:12px;">Top Departments</div>
-              ${topDepts.length ? topDepts.map(([d,n]) => `
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--hh-border);">
-                  <span style="font-size:13px;">${escapeHtml(d)}</span>
-                  <span class="hh-badge hh-badge-neutral">${n}</span>
-                </div>`).join('') : '<div style="color:var(--hh-text-light);font-size:13px;">No data yet</div>'}
-            </div>
-            <div class="hh-card">
-              <div style="font-weight:600;margin-bottom:12px;">Top Applications</div>
-              ${topApps.length ? topApps.map(([a,n]) => `
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--hh-border);">
-                  <span style="font-size:13px;">${escapeHtml(a)}</span>
-                  <span class="hh-badge hh-badge-neutral">${n}</span>
-                </div>`).join('') : '<div style="color:var(--hh-text-light);font-size:13px;">No data yet</div>'}
-            </div>
+          <div class="hh-card" style="border-color:var(--hh-border);background:var(--hh-bg-subtle,#f9fafb);">
+            <div style="font-size:12px;color:var(--hh-text-light);">In the meantime, use <strong>Manual Import</strong> (below in the sidebar) to load records from a Zscaler XLSX export.</div>
           </div>
-          ${!total ? `<div style="margin-top:32px;text-align:center;color:var(--hh-text-light);">
-            <div style="font-size:40px;margin-bottom:12px;">📥</div>
-            <div>No records yet. <a href="#" onclick="showPaPage('pa-import');return false;">Import an XLSX export</a> from the Zscaler console to get started.</div>
-          </div>` : ''}
         </div>`;
+        return;
+      }
+      renderGenAiQueueTable(c, gqData, gqFilter, setGqDisposition);
     }
 
-    function renderPaQueue(c) {
-      const depts = [...new Set(paData.records.map(r => r.department).filter(Boolean))].sort();
-      const apps = [...new Set(paData.records.map(r => r.app_name).filter(Boolean))].sort();
+    async function setGqDisposition(id, status) {
+      const rec = gqData.records.find(r => r.id === id);
+      if (!rec) return;
+      rec.disposition.status = status;
+      rec.disposition.by = currentUser ? currentUser.email : '';
+      rec.disposition.at = new Date().toISOString();
+      try { await saveGqData(); showToast('Disposition saved'); }
+      catch(e) { showToast('Failed to save'); }
+    }
 
-      let recs = paData.records.filter(r => {
-        if (paFilter.dept && r.department !== paFilter.dept) return false;
-        if (paFilter.app && r.app_name !== paFilter.app) return false;
-        if (paFilter.disposition && r.disposition.status !== paFilter.disposition) return false;
-        if (paFilter.dlpHit === 'yes' && (!r.dlp_engine || r.dlp_engine.toLowerCase() === 'none' || r.dlp_engine === '')) return false;
-        if (paFilter.dlpHit === 'no' && r.dlp_engine && r.dlp_engine.toLowerCase() !== 'none' && r.dlp_engine !== '') return false;
-        if (paFilter.q) {
-          const q = paFilter.q.toLowerCase();
+    function renderDlpManualImport(c) {
+      const recs = paData.records;
+      const history = (paData.syncHistory || []).slice().reverse().slice(0, 8);
+      c.innerHTML = `
+        <div style="padding:24px;">
+          <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0 0 6px;">📂 Manual Import</h2>
+          <p style="color:var(--hh-text-light);font-size:14px;margin:0 0 20px;">Backup ingest via XLSX export from the Zscaler admin console. The <strong>Prompt column is stripped in your browser</strong> — no content is ever sent to the server.</p>
+          <div class="hh-card" style="border:2px dashed var(--hh-border);text-align:center;padding:28px 20px;margin-bottom:16px;">
+            <div style="font-size:28px;margin-bottom:8px;">📂</div>
+            <div style="font-size:13px;color:var(--hh-text-light);margin-bottom:14px;">Export from Zscaler: Analytics → Web Insights → filter Prompt is not null → Export XLSX</div>
+            <input type="file" id="paXlsxFile" accept=".xlsx,.xls" style="display:none;" onchange="previewPaImport()">
+            <button class="hh-btn hh-btn-primary" onclick="document.getElementById('paXlsxFile').click()">Choose XLSX File</button>
+          </div>
+          <div id="paImportPreview"></div>
+          <div id="paImportAction" style="display:none;margin-top:12px;">
+            <div style="background:#fffbeb;border:1px solid var(--hh-warning);border-radius:6px;padding:10px 14px;font-size:12px;margin-bottom:12px;">⚠️ <strong>PHI check:</strong> verify no prompt content appears in the queue after importing.</div>
+            <button id="paImportBtn" class="hh-btn hh-btn-primary" onclick="importPaXlsx()">Import Records</button>
+          </div>
+          ${history.length ? `<div style="margin-top:24px;">
+            <div style="font-weight:600;font-size:13px;margin-bottom:8px;">Import History</div>
+            <table class="hh-table"><thead><tr><th>File</th><th>When</th><th>Added</th><th>Updated</th><th>Skipped</th></tr></thead><tbody>
+              ${history.map(h=>`<tr>
+                <td style="font-size:12px;">${escapeHtml(h.source||'')}</td>
+                <td style="font-size:12px;">${escapeHtml((h.runAt||'').slice(0,16).replace('T',' '))}</td>
+                <td>${h.added||0}</td><td>${h.updated||0}</td><td>${h.skipped||0}</td>
+              </tr>`).join('')}
+            </tbody></table>
+          </div>` : ''}
+          ${recs.length ? `<div style="margin-top:32px;">
+            <div style="font-weight:600;font-size:14px;margin-bottom:12px;">Imported Records <span style="font-weight:400;color:var(--hh-text-light);">(${recs.length})</span></div>` : ''}
+          <div id="paQueueTable"></div>
+          ${recs.length ? '</div>' : ''}
+        </div>`;
+      if (recs.length) renderGenAiQueueTable(document.getElementById('paQueueTable'), paData, paFilter, setPaDisposition);
+    }
+
+    function renderGenAiQueueTable(c, data, filterObj, dispositionFn) {
+      const depts = [...new Set(data.records.map(r => r.department).filter(Boolean))].sort();
+      const apps  = [...new Set(data.records.map(r => r.app_name).filter(Boolean))].sort();
+      let recs = data.records.filter(r => {
+        if (filterObj.dept && r.department !== filterObj.dept) return false;
+        if (filterObj.app  && r.app_name   !== filterObj.app)  return false;
+        if (filterObj.disposition && r.disposition.status !== filterObj.disposition) return false;
+        if (filterObj.dlpHit === 'yes' && (!r.dlp_engine || r.dlp_engine.toLowerCase() === 'none' || r.dlp_engine === '')) return false;
+        if (filterObj.dlpHit === 'no'  && r.dlp_engine && r.dlp_engine.toLowerCase() !== 'none' && r.dlp_engine !== '') return false;
+        if (filterObj.q) {
+          const q = filterObj.q.toLowerCase();
           if (!(r.user||'').toLowerCase().includes(q) && !(r.app_name||'').toLowerCase().includes(q) && !(r.department||'').toLowerCase().includes(q) && !(r.prompt_classification||'').toLowerCase().includes(q)) return false;
         }
         return true;
       });
-
-      const col = paFilter.sortCol, dir = paFilter.sortDir === 'asc' ? 1 : -1;
-      recs.sort((a, b) => {
-        const av = a[col] ?? 0, bv = b[col] ?? 0;
-        return typeof av === 'number' ? (av - bv) * dir : String(av).localeCompare(String(bv)) * dir;
-      });
-
-      function sortIcon(col) {
-        if (paFilter.sortCol !== col) return '<span style="opacity:0.3;">⇅</span>';
-        return paFilter.sortDir === 'asc' ? '↑' : '↓';
-      }
-      function sortClick(col) {
-        return `onclick="paFilter.sortCol='${col}';paFilter.sortDir=(paFilter.sortCol==='${col}'&&paFilter.sortDir==='desc')?'asc':'desc';paFilter.sortCol='${col}';showPaPage('pa-queue');"`;
-      }
-
+      const col = filterObj.sortCol, dir = filterObj.sortDir === 'asc' ? 1 : -1;
+      recs.sort((a,b) => { const av=a[col]??0, bv=b[col]??0; return typeof av==='number'?(av-bv)*dir:String(av).localeCompare(String(bv))*dir; });
+      const fnKey = dispositionFn === setGqDisposition ? 'setGqDisposition' : 'setPaDisposition';
+      const fKey  = dispositionFn === setGqDisposition ? 'gqFilter' : 'paFilter';
+      const page  = dispositionFn === setGqDisposition ? 'dlp-genai-queue' : 'dlp-manual-import';
+      function si(col) { return filterObj.sortCol!==col?'<span style="opacity:0.3;">⇅</span>':filterObj.sortDir==='asc'?'↑':'↓'; }
+      function sc(col) { return `onclick="${fKey}.sortCol='${col}';${fKey}.sortDir=(${fKey}.sortCol==='${col}'&&${fKey}.sortDir==='desc')?'asc':'desc';${fKey}.sortCol='${col}';showDlpPage('${page}')"`; }
       c.innerHTML = `
-        <div style="padding:24px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
-            <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0;">Review Queue <span style="font-size:14px;font-weight:400;color:var(--hh-text-light);">(${recs.length} of ${paData.records.length})</span></h2>
-          </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;align-items:center;">
-            <input class="hh-input" style="width:200px;" placeholder="Search user, app, dept…" value="${escapeHtml(paFilter.q)}" oninput="paFilter.q=this.value;showPaPage('pa-queue');">
-            <select class="hh-select" style="width:160px;" onchange="paFilter.dept=this.value;showPaPage('pa-queue');">
-              <option value="">All Departments</option>
-              ${depts.map(d=>`<option value="${escapeHtml(d)}" ${paFilter.dept===d?'selected':''}>${escapeHtml(d)}</option>`).join('')}
-            </select>
-            <select class="hh-select" style="width:160px;" onchange="paFilter.app=this.value;showPaPage('pa-queue');">
-              <option value="">All Apps</option>
-              ${apps.map(a=>`<option value="${escapeHtml(a)}" ${paFilter.app===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}
-            </select>
-            <select class="hh-select" style="width:150px;" onchange="paFilter.disposition=this.value;showPaPage('pa-queue');">
-              <option value="">All Dispositions</option>
-              <option value="new" ${paFilter.disposition==='new'?'selected':''}>New</option>
-              <option value="reviewed" ${paFilter.disposition==='reviewed'?'selected':''}>Reviewed</option>
-              <option value="flagged" ${paFilter.disposition==='flagged'?'selected':''}>Flagged</option>
-              <option value="escalated" ${paFilter.disposition==='escalated'?'selected':''}>Escalated</option>
-            </select>
-            <select class="hh-select" style="width:140px;" onchange="paFilter.dlpHit=this.value;showPaPage('pa-queue');">
-              <option value="">All DLP</option>
-              <option value="yes" ${paFilter.dlpHit==='yes'?'selected':''}>DLP Hit Only</option>
-              <option value="no" ${paFilter.dlpHit==='no'?'selected':''}>No DLP Hit</option>
-            </select>
-          </div>
-          ${!recs.length ? '<div style="text-align:center;padding:48px;color:var(--hh-text-light);">No records match your filters.</div>' : `
-          <div style="overflow-x:auto;">
-            <table class="hh-table">
-              <thead><tr>
-                <th style="cursor:pointer;" ${sortClick('logged_time')}>Time ${sortIcon('logged_time')}</th>
-                <th>User</th>
-                <th style="cursor:pointer;" ${sortClick('department')}>Dept ${sortIcon('department')}</th>
-                <th>App</th>
-                <th style="cursor:pointer;" ${sortClick('prompt_classification')}>Classification ${sortIcon('prompt_classification')}</th>
-                <th>DLP Engine</th>
-                <th style="cursor:pointer;" ${sortClick('severity')}>Severity ${sortIcon('severity')}</th>
-                <th style="cursor:pointer;" ${sortClick('priority_score')}>Priority ${sortIcon('priority_score')}</th>
-                <th>Disposition</th>
-              </tr></thead>
-              <tbody>
-                ${recs.map(r => `<tr>
-                  <td style="font-size:12px;white-space:nowrap;">${escapeHtml((r.logged_time||'').split(' ').slice(0,4).join(' '))}</td>
-                  <td style="font-size:13px;">${escapeHtml(r.user||'')}</td>
-                  <td style="font-size:13px;">${escapeHtml(r.department||'')}</td>
-                  <td style="font-size:13px;">${escapeHtml(r.app_name||'')} ${paAppStatusBadge(r.app_status)}</td>
-                  <td>${paClassBadge(r.prompt_classification)}</td>
-                  <td style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.dlp_engine||'—')}</td>
-                  <td style="font-size:13px;">${escapeHtml(r.severity||'—')}</td>
-                  <td style="font-weight:600;color:${r.priority_score>=100?'var(--hh-danger)':r.priority_score>=50?'var(--hh-warning)':'var(--hh-text)'};">${r.priority_score}</td>
-                  <td>
-                    <select class="hh-select" style="font-size:12px;padding:3px 6px;" onchange="setPaDisposition('${r.id}',this.value)">
-                      <option value="new" ${r.disposition.status==='new'?'selected':''}>New</option>
-                      <option value="reviewed" ${r.disposition.status==='reviewed'?'selected':''}>Reviewed</option>
-                      <option value="flagged" ${r.disposition.status==='flagged'?'selected':''}>Flagged</option>
-                      <option value="escalated" ${r.disposition.status==='escalated'?'selected':''}>Escalated</option>
-                    </select>
-                  </td>
-                </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>`}
-        </div>`;
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
+          <input class="hh-input" style="width:190px;" placeholder="Search…" value="${escapeHtml(filterObj.q)}" oninput="${fKey}.q=this.value;showDlpPage('${page}')">
+          <select class="hh-select" style="width:150px;" onchange="${fKey}.dept=this.value;showDlpPage('${page}')">
+            <option value="">All Depts</option>${depts.map(d=>`<option value="${escapeHtml(d)}"${filterObj.dept===d?' selected':''}>${escapeHtml(d)}</option>`).join('')}
+          </select>
+          <select class="hh-select" style="width:150px;" onchange="${fKey}.app=this.value;showDlpPage('${page}')">
+            <option value="">All Apps</option>${apps.map(a=>`<option value="${escapeHtml(a)}"${filterObj.app===a?' selected':''}>${escapeHtml(a)}</option>`).join('')}
+          </select>
+          <select class="hh-select" style="width:140px;" onchange="${fKey}.disposition=this.value;showDlpPage('${page}')">
+            <option value="">All Dispositions</option>
+            <option value="new"${filterObj.disposition==='new'?' selected':''}>New</option>
+            <option value="reviewed"${filterObj.disposition==='reviewed'?' selected':''}>Reviewed</option>
+            <option value="flagged"${filterObj.disposition==='flagged'?' selected':''}>Flagged</option>
+            <option value="escalated"${filterObj.disposition==='escalated'?' selected':''}>Escalated</option>
+          </select>
+          <select class="hh-select" style="width:130px;" onchange="${fKey}.dlpHit=this.value;showDlpPage('${page}')">
+            <option value="">All DLP</option>
+            <option value="yes"${filterObj.dlpHit==='yes'?' selected':''}>DLP Hit Only</option>
+            <option value="no"${filterObj.dlpHit==='no'?' selected':''}>No DLP Hit</option>
+          </select>
+          <span style="font-size:12px;color:var(--hh-text-light);">${recs.length} of ${data.records.length}</span>
+        </div>
+        ${!recs.length ? '<div style="text-align:center;padding:40px;color:var(--hh-text-light);">No records match your filters.</div>' : `
+        <div style="overflow-x:auto;"><table class="hh-table"><thead><tr>
+          <th style="cursor:pointer;" ${sc('logged_time')}>Time ${si('logged_time')}</th>
+          <th>User</th>
+          <th style="cursor:pointer;" ${sc('department')}>Dept ${si('department')}</th>
+          <th>App</th>
+          <th style="cursor:pointer;" ${sc('prompt_classification')}>Classification ${si('prompt_classification')}</th>
+          <th>DLP Engine</th>
+          <th style="cursor:pointer;" ${sc('priority_score')}>Priority ${si('priority_score')}</th>
+          <th>Disposition</th>
+        </tr></thead><tbody>
+          ${recs.map(r=>`<tr>
+            <td style="font-size:12px;white-space:nowrap;">${escapeHtml((r.logged_time||'').split(' ').slice(0,4).join(' '))}</td>
+            <td style="font-size:13px;">${escapeHtml(r.user||'')}</td>
+            <td style="font-size:13px;">${escapeHtml(r.department||'')}</td>
+            <td style="font-size:13px;">${escapeHtml(r.app_name||'')} ${paAppStatusBadge(r.app_status)}</td>
+            <td>${paClassBadge(r.prompt_classification)}</td>
+            <td style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.dlp_engine||'—')}</td>
+            <td style="font-weight:600;color:${r.priority_score>=100?'var(--hh-danger)':r.priority_score>=50?'var(--hh-warning)':'var(--hh-text)'};">${r.priority_score}</td>
+            <td><select class="hh-select" style="font-size:12px;padding:3px 6px;" onchange="${fnKey}('${r.id}',this.value)">
+              <option value="new"${r.disposition.status==='new'?' selected':''}>New</option>
+              <option value="reviewed"${r.disposition.status==='reviewed'?' selected':''}>Reviewed</option>
+              <option value="flagged"${r.disposition.status==='flagged'?' selected':''}>Flagged</option>
+              <option value="escalated"${r.disposition.status==='escalated'?' selected':''}>Escalated</option>
+            </select></td>
+          </tr>`).join('')}
+        </tbody></table></div>`}`;
     }
+
 
     async function setPaDisposition(id, status) {
       const rec = paData.records.find(r => r.id === id);
@@ -6123,42 +6106,6 @@
       } catch(e) { showToast('Failed to save'); }
     }
 
-    function renderPaImport(c) {
-      const history = (paData.syncHistory || []).slice().reverse().slice(0, 10);
-      c.innerHTML = `
-        <div style="padding:24px;max-width:720px;">
-          <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0 0 8px;">Import XLSX Export</h2>
-          <p style="color:var(--hh-text-light);font-size:14px;margin:0 0 20px;">Export GenAI prompt transactions from the Zscaler admin console (Analytics → Web Insights → filter Prompt is not null → Export). The <strong>Prompt column is stripped in your browser</strong> — no prompt content is ever sent to the server.</p>
-          <div class="hh-card" style="border:2px dashed var(--hh-border);text-align:center;padding:32px 24px;margin-bottom:20px;">
-            <div style="font-size:32px;margin-bottom:8px;">📂</div>
-            <div style="margin-bottom:16px;font-size:14px;color:var(--hh-text-light);">Select the XLSX file exported from Zscaler</div>
-            <input type="file" id="paXlsxFile" accept=".xlsx,.xls" style="display:none;" onchange="previewPaImport()">
-            <button class="hh-btn hh-btn-primary" onclick="document.getElementById('paXlsxFile').click()">Choose XLSX File</button>
-          </div>
-          <div id="paImportPreview"></div>
-          <div id="paImportAction" style="display:none;margin-top:16px;">
-            <div class="hh-card" style="background:var(--hh-warning-light,#fffbeb);border:1px solid var(--hh-warning);margin-bottom:16px;font-size:13px;padding:12px 16px;">
-              ⚠️ <strong>PHI check:</strong> Prompt content is stripped before import. Verify no content appears in the queue after importing.
-            </div>
-            <button id="paImportBtn" class="hh-btn hh-btn-primary" onclick="importPaXlsx()">Import Records</button>
-          </div>
-          ${history.length ? `
-          <div style="margin-top:32px;">
-            <div style="font-weight:600;margin-bottom:12px;">Import History</div>
-            <table class="hh-table">
-              <thead><tr><th>File</th><th>Imported At</th><th>Added</th><th>Updated</th><th>Skipped</th><th>By</th></tr></thead>
-              <tbody>
-                ${history.map(h=>`<tr>
-                  <td style="font-size:13px;">${escapeHtml(h.source||'')}</td>
-                  <td style="font-size:12px;">${escapeHtml((h.runAt||'').slice(0,19).replace('T',' '))}</td>
-                  <td>${h.added||0}</td><td>${h.updated||0}</td><td>${h.skipped||0}</td>
-                  <td style="font-size:12px;">${escapeHtml(h.importedBy||'')}</td>
-                </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>` : ''}
-        </div>`;
-    }
 
     async function previewPaImport() {
       const file = document.getElementById('paXlsxFile').files[0];
@@ -6272,37 +6219,11 @@
       }
     }
 
-    function renderPaSettings(c) {
-      c.innerHTML = `
-        <div style="padding:24px;max-width:600px;">
-          <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0 0 20px;">Prompt Audit Settings</h2>
-          <div class="hh-card" style="margin-bottom:20px;">
-            <div style="font-weight:600;margin-bottom:12px;">What is stored</div>
-            <div style="font-size:13px;color:var(--hh-text-light);line-height:1.7;">
-              Logged Time · User · Department · Location · App Name · App Class · App Status ·
-              URL Category · Action · Risk Index · Sent/Received/Total Bytes · DLP Engine ·
-              DLP Dictionaries · Severity · Prompt Classification · Priority Score · Disposition
-            </div>
-          </div>
-          <div class="hh-card" style="margin-bottom:20px;border-color:var(--hh-danger);">
-            <div style="font-weight:600;margin-bottom:8px;color:var(--hh-danger);">What is never stored</div>
-            <div style="font-size:13px;color:var(--hh-text-light);line-height:1.7;">
-              Prompt text · DLP MD5 · DLP Identifier · SHA-256 · Exempt DLP Identifier
-            </div>
-          </div>
-          <div class="hh-card">
-            <div style="font-weight:600;margin-bottom:8px;">Data</div>
-            <div style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">${paData.records.length} records stored in Cosmos (genai-audit-queue.json)</div>
-            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Prompt Audit data? This cannot be undone.')){paData={records:[],syncHistory:[],config:{}};savePaData();showPaPage('pa-dashboard');showToast('Prompt Audit data cleared');}">🗑️ Clear All Data</button>
-          </div>
-        </div>`;
-    }
-
     function exportPaData() {
       const blob = new Blob([JSON.stringify(paData, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'genai-audit-queue-' + new Date().toISOString().slice(0,10) + '.json';
+      a.download = 'genai-manual-import-' + new Date().toISOString().slice(0,10) + '.json';
       a.click();
     }
   </script>
