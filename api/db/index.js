@@ -901,7 +901,7 @@ const DLP_BLOB = 'dlp-data';
    503 with instructions rather than a silent failure.
    ============================================================ */
 const GENAI_QUEUE_BLOB = 'genai-audit-queue';
-const ZINSIGHTS_LIST_URL = null; // TODO §7 — capture list endpoint from browser DevTools
+const ZINSIGHTS_ENDPOINT = 'https://api.zsapi.net/private/zia/zsapi/v1/transactionData/webRequest';
 
 function gqComputePriority(row) {
   let score = 0;
@@ -928,18 +928,6 @@ function gqComputePriority(row) {
 }
 
 async function handleGenAiIngest(context, req) {
-  if (!ZINSIGHTS_LIST_URL) {
-    context.res = {
-      status: 503,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        error: 'ZINSIGHTS list endpoint not yet configured',
-        action: 'Capture the list/search XHR from Zscaler Web Insights (GenAI filter applied) and set ZINSIGHTS_LIST_URL in api/db/index.js — see §7 in zscaler-genai-audit-plan.md',
-      }),
-    };
-    return;
-  }
-
   const { container: target, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
 
@@ -959,24 +947,32 @@ async function handleGenAiIngest(context, req) {
     const endMs = Date.now();
     const startMs = lastRun ? new Date(lastRun).getTime() : endMs - 24 * 60 * 60 * 1000;
 
-    // Paginate — each request capped at 30s; max 8 pages to stay inside 45s function limit
-    const allRows = [];
-    let pageToken = null;
-    let page = 0;
-    do {
-      const qs = `startTime=${startMs}&endTime=${endMs}&pageSize=200` + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
-      const res = await curlGet(`${ZINSIGHTS_LIST_URL}?${qs}`, {
-        'Authorization': 'Bearer ' + token,
-        'Accept': 'application/json',
-      }, 30);
-      if (res.status !== 200) throw new Error(`ZINSIGHTS ${res.status}: ${res.body.slice(0, 300)}`);
-      const parsed = JSON.parse(res.body);
-      // Accommodate different envelope shapes the API might use
-      const rows = parsed.records || parsed.transactions || parsed.data || parsed.results || [];
-      allRows.push(...rows);
-      pageToken = parsed.nextPageToken || parsed.nextToken || parsed.cursor || null;
-      page++;
-    } while (pageToken && page < 8);
+    // Step 1 — submit async job. pageSize matches what the console sends.
+    const submitBody = JSON.stringify({
+      startTime: startMs,
+      endTime: endMs,
+      pageSize: '1000',
+      prompt: { matchType: 'NOT_NULL', value: 'yes' },
+    });
+    const submitRes = await curlPostJson(ZINSIGHTS_ENDPOINT, submitBody, 'Bearer ' + token, 15);
+    if (submitRes.status !== 200) throw new Error(`Submit ${submitRes.status}: ${submitRes.body.slice(0, 300)}`);
+    const submitParsed = JSON.parse(submitRes.body);
+    const statusId = submitParsed.statusId;
+    if (!statusId) throw new Error('No statusId in submit response: ' + submitRes.body.slice(0, 200));
+
+    // Step 2 — poll until COMPLETE (max 6 × 5s = 30s, leaving headroom inside the 45s limit)
+    const pollUrl = `${ZINSIGHTS_ENDPOINT}?statusId=${statusId}`;
+    let pollResult = null;
+    for (let i = 0; i < 6; i++) {
+      await new Promise(r => setTimeout(r, 5000));
+      const pollRes = await curlGet(pollUrl, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
+      if (pollRes.status !== 200) throw new Error(`Poll ${pollRes.status}: ${pollRes.body.slice(0, 200)}`);
+      const p = JSON.parse(pollRes.body);
+      if (p.taskInfo && p.taskInfo.status === 'COMPLETE') { pollResult = p; break; }
+    }
+    if (!pollResult) throw new Error('Poll timed out — job still EXECUTING after 30s');
+
+    const allRows = (pollResult.transactionData && pollResult.transactionData.transactions) || [];
 
     let added = 0, updated = 0;
     const now = new Date().toISOString();
@@ -1044,7 +1040,7 @@ async function handleGenAiIngest(context, req) {
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ added, updated, total: allRows.length, pages: page, syncedAt: now }),
+      body: JSON.stringify({ added, updated, total: allRows.length, syncedAt: now }),
     };
   } catch (e) {
     context.res = { status: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: e.message }) };
