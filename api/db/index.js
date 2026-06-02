@@ -1056,44 +1056,71 @@ async function handleGenAiIngest(context, req) {
    Reports 200s and any non-404 responses (403 RBA_LIMITED confirms the
    path exists but needs the ZINSIGHTS Reader role on the OAuth client). */
 async function handleZinsightsProbe(context, req) {
+  // Phase 1: test Bearer token auth on the confirmed /private/ path via POST submit.
+  // The retrieve URL (GET ?statusId=...) is known — we need to confirm:
+  //   a) Bearer token accepted on api.zsapi.net/private/... (vs session-cookie-only)
+  //   b) The submit POST returns a statusId we can then poll
+  // Phase 2: if submit succeeds, poll once to see the response shape (without storing anything).
   try {
     const token = await getZiaToken();
-    const base = 'https://api.zsapi.net';
+    const endpoint = 'https://api.zsapi.net/private/zia/zsapi/v1/transactionData/webRequest';
     const endMs = Date.now();
-    const startMs = endMs - 60 * 60 * 1000; // 1h window
-    const t = `startTime=${startMs}&endTime=${endMs}&pageSize=5`;
+    const startMs = endMs - 60 * 60 * 1000; // 1h window, small
 
-    const candidates = [
-      `${base}/zia/api/v1/webInsights/records?${t}`,
-      `${base}/zia/api/v1/webInsights/transactions?${t}`,
-      `${base}/zia/api/v1/webInsights/genai?${t}`,
-      `${base}/zia/api/v1/zinsights/transactions?${t}`,
-      `${base}/zia/api/v1/zinsights/records?${t}`,
-      `${base}/zia/api/v1/analyticsData/webRequest?${t}`,
-      `${base}/zia/api/v1/analyticsData/genai?${t}`,
-      `${base}/zinsights/v1/transactions?${t}`,
-      `${base}/zinsights/v1/webRequest?${t}`,
-      `${base}/zia/api/v1/genai/transactions?${t}`,
-      `${base}/zia/api/v1/genai/logs?${t}`,
-      `${base}/zia/api/v1/analytics/webRequest?${t}`,
-    ];
+    // Step 1 — submit job with Bearer token
+    const submitBody = JSON.stringify({
+      startTime: startMs,
+      endTime: endMs,
+      pageSize: '5',
+      prompt: { matchType: 'NOT_NULL', value: 'yes' },
+    });
+    const submitRes = await curlPostJson(endpoint, submitBody, 'Bearer ' + token, 15);
+    let submitParsed = null;
+    try { submitParsed = JSON.parse(submitRes.body); } catch (e) { /* raw */ }
 
-    const results = [];
-    for (const url of candidates) {
-      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
-      let body = null;
-      try { body = JSON.parse(res.body); } catch (e) { body = res.body.slice(0, 400); }
-      if (res.status !== 404) results.push({ url, status: res.status, body });
+    if (submitRes.status !== 200 || !submitParsed || !submitParsed.statusId) {
+      context.res = {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verdict: (submitRes.status === 401 || submitRes.status === 403)
+            ? 'bearer_rejected — needs ZINSIGHTS Reader role or /private/ path session-cookie-only'
+            : 'submit_failed',
+          submitStatus: submitRes.status,
+          submitBody: submitParsed || submitRes.body.slice(0, 500),
+          probedAt: new Date().toISOString(),
+        }),
+      };
+      return;
     }
-    const hits = results.filter(r => r.status === 200);
+
+    // Step 2 — poll once (up to 20s) to see the row shape, then DISCARD everything
+    const statusId = submitParsed.statusId;
+    const pollUrl = `${endpoint}?statusId=${statusId}`;
+    let pollResult = null;
+    for (let i = 0; i < 4; i++) {
+      await new Promise(r => setTimeout(r, 5000));
+      const pollRes = await curlGet(pollUrl, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
+      let p = null;
+      try { p = JSON.parse(pollRes.body); } catch (e) { /* raw */ }
+      if (p && p.taskInfo && p.taskInfo.status === 'COMPLETE') { pollResult = p; break; }
+    }
+
+    // Return field names only from sample rows — never log or return actual values
+    const sampleRow = pollResult && pollResult.transactionData && pollResult.transactionData.transactions
+      ? pollResult.transactionData.transactions[0]
+      : null;
+    const fieldNames = sampleRow ? Object.keys(sampleRow) : null;
 
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        verdict: hits.length ? 'found' : results.length ? 'endpoints_exist_wrong_role' : 'all_404',
-        hits,
-        nonFourOhFours: results,
+        verdict: pollResult ? 'bearer_accepted' : 'submit_ok_poll_timeout',
+        statusId,
+        rowCount: pollResult ? (pollResult.transactionData.transactions || []).length : null,
+        fieldNames, // field names only — no values, no prompt content
+        taskInfo: pollResult ? pollResult.taskInfo : null,
         probedAt: new Date().toISOString(),
       }),
     };
