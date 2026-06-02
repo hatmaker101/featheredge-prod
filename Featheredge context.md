@@ -123,7 +123,9 @@ All outbound HTTP is done via `curlGet()` — a wrapper around `child_process.ex
 | `sentinelone-firewall` | SentinelOne firewall rules (stub) |
 | `zscaler-zia` | Zscaler ZIA firewall rules sync |
 | `zscaler-dlp` | Zscaler ZIA DLP rules sync |
-| `zia-incidents-probe` | Diagnostic probe — currently sweeping for GenAI ingest path (see pinned work) |
+| `zia-incidents-probe` | Legacy GenAI endpoint probe (superseded by `zinsights-probe`) |
+| `genai-ingest` | Trigger GenAI queue ingest — POST/poll to ZINSIGHTS endpoint (cron-allowed) |
+| `zinsights-probe` | Test Bearer auth on `api.zsapi.net/private/` endpoint; returns field names from sample row |
 
 ### curl helpers
 | Helper | Auth | Use |
@@ -182,102 +184,86 @@ Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The functio
 | Azure Roles refinement | Partially done | Per-member approve/remove/investigate done. May need further UX polish |
 | `RoleManagement.Read.Directory` | Pending consent | Permission needs adding to app registration for directory roles to work |
 | `Device.Read.All` | Pending consent | Needed for device display names in group membership |
-| **GenAI Prompt Audit Queue** | **Pinned — blocked on ingest path** | See full plan in `zscaler-genai-audit-plan.md`. Blocked on data access — see investigation findings below |
+| **GenAI Prompt Audit Queue** | **Blocked on auth — one step from live** | UI built, ingest skeleton wired. One blocker: ZINSIGHTS Reader role needed on OAuth2 client. See §GenAI below. |
+| **Claude sanctioned in ZIA** | Pending | User is adding Sanctioned status to Claude in ZIA Cloud App Control. Will lower priority score on future records. |
 
 ---
 
 ## GenAI Prompt Audit Queue
 
-**Objective:** Extend Featheredge to ingest Zscaler GenAI prompt **metadata** (never content) into a prioritized manual-review queue for the security team, with deep-links back to Zscaler for reading the actual prompt under existing controls.
+Full implementation plan: `zscaler-genai-audit-plan.md` (in repo root).
 
-Work is pinned pending resolution of the ingest auth blocker (see §Blocker below).
+### UI — built and deployed
+
+Two sidebar pages under **DLP Audit → GenAI Audit**:
+
+| Page | Sidebar label | Cosmos doc | Status |
+|---|---|---|---|
+| 🤖 GenAI Queue | `dlp-genai-queue` | `genai-audit-queue.json` | Built — shows empty state + Sync Now button. Will populate once auth is resolved. |
+| 📂 Manual Import | `dlp-manual-import` | `genai-manual-import.json` | **Live and working** — XLSX upload from Zscaler console, prompt stripped client-side via SheetJS. |
+
+Both pages share `renderGenAiQueueTable()` which normalises both OneAPI camelCase and XLSX snake_case field names.
 
 ---
 
-### Hard guardrails — non-negotiable
+### Confirmed endpoint (2026-06-02)
 
-1. **Never persist or render prompt or response content.** The `prompt` field must be dropped at ingest **before** anything is written to Cosmos. No content in Cosmos, no content in the DOM, none in server logs, not even transiently.
-2. Store **metadata only**. DLP dictionary names and counts are safe; matched values and prompt text are not.
-3. Reviewers read the actual prompt **in Zscaler** via a deep-link from `record_id`. The app links out — it must not fetch, proxy, or display content.
-4. All authenticated users are reviewers for now (security team only via existing SSO). Reviewer role gate is a planned future refinement.
-5. Platform rules: all storage via `/api/db`, no `localStorage` for persistent data, no secrets in HTML.
+- **Submit:** `POST https://api.zsapi.net/private/zia/zsapi/v1/transactionData/webRequest`
+- **Body:** `{ startTime: <ms>, endTime: <ms>, pageSize: "1000", prompt: { matchType: "NOT_NULL", value: "yes" } }`
+- **Auth in browser:** `Authorization: Bearer` — OAuth2 Bearer, not session cookies
+- **Response:** `{ statusId: "...", status: "EXECUTING" }` — async job
+- **Poll:** `GET https://api.zsapi.net/private/zia/zsapi/v1/transactionData/webRequest?statusId=<id>`
+- **Completed poll:** `{ transactionData: { transactions: [...] }, taskInfo: { status: "COMPLETE" } }`
+- **Note:** `/private/` path — not a documented public endpoint; may change without notice
 
 ---
 
-### Data model — `genai-audit-queue.json`
+### Data model — `genai-audit-queue.json` (OneAPI camelCase)
 
 ```json
 {
-  "record_id": "string — correlation key + deep-link anchor",
-  "datetime": "ISO8601",
-  "user": "string",
-  "department": "string",
-  "location": "string",
-  "app_name": "string",
-  "app_class": "string",
-  "url_category": "string",
-  "action": "Allowed",
-  "request_size": 0,
-  "response_size": 0,
+  "statusId": "string — unique key + deep-link anchor",
+  "logTimestamp": 0,
+  "userName": "string",
+  "departmentName": "string",
+  "locationName": "string",
+  "urlDomain": "string",
+  "urlCategory": "string",
+  "appClass": "string",
+  "application": "string",
+  "applicationStatus": "APPSTATUS_SANCTIONED|APPSTATUS_UNSANCTIONED",
+  "promptClassification": "string",
+  "riskIndex": 0,
+  "dlpEngine": [],
+  "dlpDictionaries": [],
+  "isSslDecrypted": true,
   "prompt_present": true,
-  "dlp_engine_names": "string",
-  "dlp_dict_names": "string",
-  "dlp_dict_counts": "string",
-  "severity": "string",
-  "is_incident": "0|1",
-  "policy": "string",
-  "rule_label": "string",
-  "page_risk": 0,
   "priority_score": 0,
   "disposition": { "status": "new|reviewed|flagged|escalated", "by": "", "at": "", "note": "" }
 }
 ```
 
-`priority_score` is computed at ingest: PHI/healthcare DLP engine hit (highest) → total `dlp_dict_counts` → `is_incident` → `severity` → `request_size`.
+`urlPath` excluded per guardrail (contains conversation IDs). `prompt` stripped as first transform.
 
 ---
 
-### Implementation phases (when ingest is unblocked)
+### Current blocker — ZINSIGHTS Reader role
 
-| Phase | Work |
-|---|---|
-| 1 — Ingest | Filter `action=Allowed` + `prompt` present + GenAI app class. Strip prompt field first. Compute `priority_score`. Upsert to `genai-audit-queue.json` on `record_id`. |
-| 2 — Queue UI | New tab: sortable/filterable table, default sort `priority_score` desc. "View in Zscaler" deep-link per row. |
-| 3 — Disposition | Reviewer sets status (reviewed/flagged/escalated) + note, stamped with SSO identity + timestamp. CSV export. |
-| 4 — Incremental refresh | Pull only records newer than last `record_id`/timestamp to stay under 45s function timeout. |
+Probe result 2026-06-02: `401 unauthorized` when using OAuth2 client credentials on the `/private/` endpoint. The browser sends a user-level Bearer token; our machine-to-machine client credentials token is rejected.
 
-**Acceptance gate (PHI check):** after first real pull, inspect Cosmos doc and rendered DOM — zero prompt/response content anywhere. Feature is not done until this passes.
+**Fix:** Assign **ZINSIGHTS Reader** role to the `Featheredge-Firewall-Reader` OAuth2 client in ZIdentity (ZIA admin task, ~2 min). Then re-run the probe:
+```javascript
+fetch('/api/db?action=zinsights-probe').then(r => r.json()).then(console.log)
+```
+`verdict: "bearer_accepted"` → hit Sync Now on the GenAI Queue page.
 
----
-
-### Confirmed endpoint (from browser DevTools, 2026-06-01)
-
-- **Method:** `POST https://admin.zscalertwo.net/zsapi/v1/transactionData/webRequest`
-- **Request body:** `{ startTime: <ms>, endTime: <ms>, pageSize: "1000", prompt: { matchType: "NOT_NULL", value: "yes" } }`
-- **Timestamps:** milliseconds (not seconds)
-- **Response:** `{ statusId: "...", status: "EXECUTING" }` — async job, must poll
-- **Poll:** `GET /zsapi/v1/transactionData/webRequest?timestamp=<ms>&statusId=<id>`
-- **Completed poll:** `{ transactionData: { transactions: [...] }, taskInfo: { status: "COMPLETE" } }`
+If the role assignment doesn't fix the 401 (meaning `/private/` is session-only regardless of role), fall back to the Manual Import path which is already live.
 
 ---
 
-### Blocker — auth
+### PHI acceptance gate
 
-The admin portal endpoint uses browser session cookies (`JSESSIONID`, `ZS_SESSION_CODE`, `SERVER_UID`, `TXN_CONTEXT`). OAuth2 Bearer token returns `403 — Unauthorized access to private resource`. Cannot be called from the Azure Function with existing credentials.
-
-Public ZIA API sweep (`api.zsapi.net`) — 29 paths tried, all 404. No public Bearer-token equivalent exists. One non-404: `auditlogEntryReport` → `403 RBA_LIMITED` (needs Admin functional scope on the OAuth2 client; not the data we need anyway).
-
----
-
-### Path forward — NSS → Azure Blob Storage
-
-Configure ZIA **Nanolog Streaming Service (NSS)** to push web logs to an **Azure Blob Storage container**. The Azure Function reads new blobs, filters and strips, writes metadata to Cosmos. Everything downstream (data model, scoring, UI, disposition) is unchanged from the plan above.
-
-**Prerequisites before building:**
-1. Confirm NSS is licensed on the ZIA tenant (not all SKUs include it)
-2. Identify the ZIA admin who can configure the NSS feed and confirm available log fields
-3. Confirm the deep-link URL pattern for a single `record_id` in the Zscaler Web Insights console
-4. Decide on Azure Storage container access pattern (SAS URL vs managed identity)
+After first real sync: inspect `genai-audit-queue.json` in Cosmos **and** the rendered DOM — zero prompt content, zero `urlPath`. Feature is not done until this passes.
 
 ---
 
@@ -295,4 +281,4 @@ Always provide:
 
 ---
 
-*Last updated 2026-06-01 — GenAI prompt audit queue pinned on NSS ingest blocker. Next active work: Zscaler DLP import and Azure Roles UX refinement.*
+*Last updated 2026-06-02 — GenAI queue UI live (two DLP sidebar pages). Ingest skeleton wired to confirmed endpoint. One remaining blocker: ZINSIGHTS Reader role on OAuth2 client. Manual Import path already working.*
