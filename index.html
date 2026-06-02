@@ -5949,28 +5949,64 @@
       return `<span class="hh-badge hh-badge-neutral">${escapeHtml(s || '—')}</span>`;
     }
 
+    async function syncGenAiQueue() {
+      const btn = document.getElementById('gqSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+      try {
+        const res = await fetch('/api/db?action=genai-ingest');
+        const data = await res.json();
+        if (res.status === 503) {
+          showToast('Endpoint not configured — see §7 in the plan');
+        } else if (!res.ok) {
+          showToast('Sync failed: ' + (data.error || res.status));
+        } else {
+          showToast(`Synced: ${data.added} new, ${data.updated} updated`);
+          await initGq();
+          showDlpPage('dlp-genai-queue');
+        }
+      } catch(e) {
+        showToast('Sync error: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '↻ Sync Now'; }
+      }
+    }
+
     function renderDlpGenaiQueue(c) {
       const recs = gqData.records;
+      const lastSync = gqData.syncHistory && gqData.syncHistory.length
+        ? gqData.syncHistory[gqData.syncHistory.length - 1]
+        : null;
+
+      const headerHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:20px;">
+          <div>
+            <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0 0 2px;">🤖 GenAI Queue</h2>
+            ${lastSync ? `<div style="font-size:12px;color:var(--hh-text-light);">Last synced ${escapeHtml(lastSync.runAt.slice(0,16).replace('T',' '))} — ${lastSync.added} added, ${lastSync.updated} updated</div>` : '<div style="font-size:12px;color:var(--hh-text-light);">Never synced</div>'}
+          </div>
+          <button id="gqSyncBtn" class="hh-btn hh-btn-primary" onclick="syncGenAiQueue()">↻ Sync Now</button>
+        </div>`;
+
       if (!recs.length) {
-        c.innerHTML = `<div style="padding:48px 32px;max-width:680px;">
-          <h2 style="font-family:var(--hh-font-heading);font-size:20px;margin:0 0 8px;">🤖 GenAI Queue</h2>
-          <p style="color:var(--hh-text-light);font-size:14px;margin:0 0 24px;">Primary ingest queue for GenAI prompt metadata. Records will appear here once NSS log streaming is configured to push to this app.</p>
+        c.innerHTML = `<div style="padding:32px;">
+          ${headerHtml}
           <div class="hh-card" style="margin-bottom:16px;">
-            <div style="font-weight:600;margin-bottom:10px;">Setup required — NSS → Azure Blob</div>
+            <div style="font-weight:600;margin-bottom:10px;">Setup required — ZINSIGHTS Reader role</div>
             <ol style="font-size:13px;color:var(--hh-text-light);line-height:1.9;margin:0;padding-left:20px;">
-              <li>Confirm NSS is licensed on the ZIA tenant</li>
-              <li>Identify the ZIA admin who can configure the NSS feed</li>
-              <li>Configure NSS to push web logs (filtered: GenAI app class + Allowed) to an Azure Blob Storage container</li>
-              <li>Update the Azure Function to read new blobs, strip prompt content, and upsert records here</li>
+              <li>Assign the <strong>ZINSIGHTS Reader</strong> role to the Featheredge OAuth2 client in ZIdentity</li>
+              <li>Capture the list/search XHR from Zscaler Web Insights (GenAI filter applied) — see §7 of the plan</li>
+              <li>Set <code>ZINSIGHTS_LIST_URL</code> in <code>api/db/index.js</code></li>
+              <li>Hit <strong>Sync Now</strong> — records will populate here</li>
             </ol>
           </div>
-          <div class="hh-card" style="border-color:var(--hh-border);background:var(--hh-bg-subtle,#f9fafb);">
-            <div style="font-size:12px;color:var(--hh-text-light);">In the meantime, use <strong>Manual Import</strong> (below in the sidebar) to load records from a Zscaler XLSX export.</div>
+          <div class="hh-card" style="background:var(--hh-bg-subtle,#f9fafb);">
+            <div style="font-size:12px;color:var(--hh-text-light);">In the meantime use <strong>Manual Import</strong> in this sidebar to load records from a Zscaler XLSX export.</div>
           </div>
         </div>`;
         return;
       }
-      renderGenAiQueueTable(c, gqData, gqFilter, setGqDisposition);
+
+      c.innerHTML = `<div style="padding:24px;">${headerHtml}<div id="gqTableContainer"></div></div>`;
+      renderGenAiQueueTable(document.getElementById('gqTableContainer'), gqData, gqFilter, setGqDisposition);
     }
 
     async function setGqDisposition(id, status) {
@@ -6066,30 +6102,42 @@
         </div>
         ${!recs.length ? '<div style="text-align:center;padding:40px;color:var(--hh-text-light);">No records match your filters.</div>' : `
         <div style="overflow-x:auto;"><table class="hh-table"><thead><tr>
-          <th style="cursor:pointer;" ${sc('logged_time')}>Time ${si('logged_time')}</th>
-          <th>User</th>
-          <th style="cursor:pointer;" ${sc('department')}>Dept ${si('department')}</th>
-          <th>App</th>
-          <th style="cursor:pointer;" ${sc('prompt_classification')}>Classification ${si('prompt_classification')}</th>
-          <th>DLP Engine</th>
           <th style="cursor:pointer;" ${sc('priority_score')}>Priority ${si('priority_score')}</th>
+          <th>Time</th>
+          <th>User</th>
+          <th>Dept</th>
+          <th>App</th>
+          <th>Classification</th>
+          <th>DLP Engine</th>
           <th>Disposition</th>
         </tr></thead><tbody>
-          ${recs.map(r=>`<tr>
-            <td style="font-size:12px;white-space:nowrap;">${escapeHtml((r.logged_time||'').split(' ').slice(0,4).join(' '))}</td>
-            <td style="font-size:13px;">${escapeHtml(r.user||'')}</td>
-            <td style="font-size:13px;">${escapeHtml(r.department||'')}</td>
-            <td style="font-size:13px;">${escapeHtml(r.app_name||'')} ${paAppStatusBadge(r.app_status)}</td>
-            <td>${paClassBadge(r.prompt_classification)}</td>
-            <td style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(r.dlp_engine||'—')}</td>
+          ${recs.map(r=>{
+            // Normalize: handle both OneAPI camelCase (primary queue) and XLSX snake_case (manual import)
+            const user    = r.userName       || r.user        || '';
+            const dept    = r.departmentName || r.department  || '';
+            const app     = r.application    || r.app_name    || '';
+            const appSt   = r.applicationStatus || r.app_status || '';
+            const cls     = r.promptClassification || r.prompt_classification || '';
+            const dlpEng  = Array.isArray(r.dlpEngine) ? r.dlpEngine.join(', ') : (r.dlpEngine || r.dlp_engine || '');
+            const timeStr = r.logTimestamp
+              ? new Date(r.logTimestamp).toLocaleString('en-US', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
+              : (r.logged_time || '').split(' ').slice(0,4).join(' ');
+            return `<tr>
             <td style="font-weight:600;color:${r.priority_score>=100?'var(--hh-danger)':r.priority_score>=50?'var(--hh-warning)':'var(--hh-text)'};">${r.priority_score}</td>
+            <td style="font-size:12px;white-space:nowrap;">${escapeHtml(timeStr)}</td>
+            <td style="font-size:13px;">${escapeHtml(user)}</td>
+            <td style="font-size:13px;">${escapeHtml(dept)}</td>
+            <td style="font-size:13px;">${escapeHtml(app)} ${paAppStatusBadge(appSt)}</td>
+            <td>${paClassBadge(cls)}</td>
+            <td style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(dlpEng||'—')}</td>
             <td><select class="hh-select" style="font-size:12px;padding:3px 6px;" onchange="${fnKey}('${r.id}',this.value)">
               <option value="new"${r.disposition.status==='new'?' selected':''}>New</option>
               <option value="reviewed"${r.disposition.status==='reviewed'?' selected':''}>Reviewed</option>
               <option value="flagged"${r.disposition.status==='flagged'?' selected':''}>Flagged</option>
               <option value="escalated"${r.disposition.status==='escalated'?' selected':''}>Escalated</option>
             </select></td>
-          </tr>`).join('')}
+          </tr>`;
+          }).join('')}
         </tbody></table></div>`}`;
     }
 

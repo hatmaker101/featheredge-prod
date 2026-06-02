@@ -887,6 +887,221 @@ async function handleZscalerDlpSync(context) {
 /* DLP auto-sync — fetch + merge + persist to separate dlp-data blob */
 const DLP_BLOB = 'dlp-data';
 
+/* ============================================================
+   GENAI INGEST — Zscaler OneAPI ZINSIGHTS
+   Pulls allowed GenAI prompt-present transactions and upserts
+   metadata to genai-audit-queue blob. Prompt / urlPath stripped
+   at ingest; never persisted or logged.
+
+   Requires: ZINSIGHTS Reader role on the OAuth2 client.
+
+   ZINSIGHTS_LIST_URL: set once the list/search XHR is captured
+   from Web Insights console with GenAI filter applied (see §7
+   of zscaler-genai-audit-plan.md). Leave null to get a clear
+   503 with instructions rather than a silent failure.
+   ============================================================ */
+const GENAI_QUEUE_BLOB = 'genai-audit-queue';
+const ZINSIGHTS_LIST_URL = null; // TODO §7 — capture list endpoint from browser DevTools
+
+function gqComputePriority(row) {
+  let score = 0;
+  // DLP engine hit — healthcare/PHI engines score highest
+  const engines = (Array.isArray(row.dlpEngine) ? row.dlpEngine : []).map(e => String(e).toLowerCase());
+  if (engines.length) {
+    if (engines.some(e => e.includes('phi') || e.includes('healthcare') || e.includes('hipaa'))) score += 100;
+    else score += 60;
+  }
+  // DLP dictionaries — each dict is a signal
+  const dicts = Array.isArray(row.dlpDictionaries) ? row.dlpDictionaries : [];
+  score += Math.min(dicts.length * 10, 50);
+  // Unsanctioned app
+  if (String(row.applicationStatus || '').toUpperCase().includes('UNSANCTIONED')) score += 30;
+  // Prompt classification of interest
+  const cls = String(row.promptClassification || '').toLowerCase();
+  if (cls && cls !== 'none' && cls !== '') score += 20;
+  // Risk signals
+  score += Math.min(row.riskIndex || 0, 10) * 2;
+  score += Math.min(Math.floor((row.riskScore || 0) / 10), 10);
+  // No SSL decryption = coverage gap, flag distinctly
+  if (row.isSslDecrypted === false) score += 15;
+  return score;
+}
+
+async function handleGenAiIngest(context, req) {
+  if (!ZINSIGHTS_LIST_URL) {
+    context.res = {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        error: 'ZINSIGHTS list endpoint not yet configured',
+        action: 'Capture the list/search XHR from Zscaler Web Insights (GenAI filter applied) and set ZINSIGHTS_LIST_URL in api/db/index.js — see §7 in zscaler-genai-audit-plan.md',
+      }),
+    };
+    return;
+  }
+
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+
+  try {
+    const token = await getZiaToken();
+    const triggeredBy = req.headers['x-ms-client-principal'] ? 'sso-user' : 'scheduled-sync';
+
+    // Incremental: pull since last sync, or last 24h on first run
+    let store = await loadStore(target, GENAI_QUEUE_BLOB);
+    if (!store) store = { id: GENAI_QUEUE_BLOB, records: [], syncHistory: [] };
+    store.records = store.records || [];
+    store.syncHistory = store.syncHistory || [];
+
+    const lastRun = store.syncHistory.length
+      ? store.syncHistory[store.syncHistory.length - 1].runAt
+      : null;
+    const endMs = Date.now();
+    const startMs = lastRun ? new Date(lastRun).getTime() : endMs - 24 * 60 * 60 * 1000;
+
+    // Paginate — each request capped at 30s; max 8 pages to stay inside 45s function limit
+    const allRows = [];
+    let pageToken = null;
+    let page = 0;
+    do {
+      const qs = `startTime=${startMs}&endTime=${endMs}&pageSize=200` + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+      const res = await curlGet(`${ZINSIGHTS_LIST_URL}?${qs}`, {
+        'Authorization': 'Bearer ' + token,
+        'Accept': 'application/json',
+      }, 30);
+      if (res.status !== 200) throw new Error(`ZINSIGHTS ${res.status}: ${res.body.slice(0, 300)}`);
+      const parsed = JSON.parse(res.body);
+      // Accommodate different envelope shapes the API might use
+      const rows = parsed.records || parsed.transactions || parsed.data || parsed.results || [];
+      allRows.push(...rows);
+      pageToken = parsed.nextPageToken || parsed.nextToken || parsed.cursor || null;
+      page++;
+    } while (pageToken && page < 8);
+
+    let added = 0, updated = 0;
+    const now = new Date().toISOString();
+
+    for (const row of allRows) {
+      // Skip blocked transactions — allowed traffic audit only
+      const action = String(row.action || row.policyAction || '').toLowerCase();
+      if (action && action.includes('block')) continue;
+
+      const statusId = row.statusId || row.statusid || row.status_id || row.id;
+      if (!statusId) continue;
+
+      // Project to safe schema — prompt and urlPath are intentionally excluded
+      const record = {
+        id: String(statusId),
+        statusId: String(statusId),
+        logTimestamp: row.logTimestamp || row.timestamp || 0,
+        eventTimestamp: row.eventTimestamp || 0,
+        userName: row.userName || row.user || '',
+        departmentName: row.departmentName || row.department || '',
+        locationName: row.locationName || row.location || '',
+        // urlPath excluded per guardrail — domain only
+        urlDomain: row.urlDomain || (row.url ? String(row.url).split('/')[2] || '' : ''),
+        urlCategory: row.urlCategory || '',
+        appClass: row.appClass || row.cloudApplicationClass || '',
+        application: row.application || row.cloudApplication || '',
+        applicationStatus: row.applicationStatus || '',
+        applicationActivity: row.applicationActivity || '',
+        promptClassification: row.promptClassification || '',
+        riskIndex: Number(row.riskIndex) || 0,
+        riskScore: Number(row.riskScore) || 0,
+        bytesSent: Number(row.bytesSent || row.sentBytes) || 0,
+        bytesReceived: Number(row.bytesReceived || row.receivedBytes) || 0,
+        bytesTotal: Number(row.bytesTotal || row.totalBytes) || 0,
+        dlpEngine: Array.isArray(row.dlpEngine) ? row.dlpEngine : (row.dlpEngine ? [String(row.dlpEngine)] : []),
+        dlpDictionaries: Array.isArray(row.dlpDictionaries) ? row.dlpDictionaries : (row.dlpDictionaries ? [String(row.dlpDictionaries)] : []),
+        threatCategory: row.threatCategory || '',
+        threatName: row.threatName || '',
+        isSslDecrypted: row.isSslDecrypted !== undefined ? Boolean(row.isSslDecrypted) : true,
+        urlFilteringPolicyName: row.urlFilteringPolicyName || '',
+        action: row.action || row.policyAction || '',
+        prompt_present: true,
+        lastSyncedAt: now,
+      };
+      record.priority_score = gqComputePriority(record);
+
+      const idx = store.records.findIndex(r => r.id === record.id);
+      if (idx >= 0) {
+        record.disposition = store.records[idx].disposition;
+        record.createdAt = store.records[idx].createdAt || now;
+        store.records[idx] = record;
+        updated++;
+      } else {
+        record.disposition = { status: 'new', by: '', at: '', note: '' };
+        record.createdAt = now;
+        store.records.push(record);
+        added++;
+      }
+    }
+
+    store.syncHistory.push({ id: genId(), runAt: now, added, updated, total: allRows.length, triggeredBy });
+    store.id = GENAI_QUEUE_BLOB;
+    await target.items.upsert(store);
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ added, updated, total: allRows.length, pages: page, syncedAt: now }),
+    };
+  } catch (e) {
+    context.res = { status: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ZINSIGHTS endpoint discovery probe — tries plausible OneAPI paths with
+   Bearer token to find the list/search endpoint and its response shape.
+   Reports 200s and any non-404 responses (403 RBA_LIMITED confirms the
+   path exists but needs the ZINSIGHTS Reader role on the OAuth client). */
+async function handleZinsightsProbe(context, req) {
+  try {
+    const token = await getZiaToken();
+    const base = 'https://api.zsapi.net';
+    const endMs = Date.now();
+    const startMs = endMs - 60 * 60 * 1000; // 1h window
+    const t = `startTime=${startMs}&endTime=${endMs}&pageSize=5`;
+
+    const candidates = [
+      `${base}/zia/api/v1/webInsights/records?${t}`,
+      `${base}/zia/api/v1/webInsights/transactions?${t}`,
+      `${base}/zia/api/v1/webInsights/genai?${t}`,
+      `${base}/zia/api/v1/zinsights/transactions?${t}`,
+      `${base}/zia/api/v1/zinsights/records?${t}`,
+      `${base}/zia/api/v1/analyticsData/webRequest?${t}`,
+      `${base}/zia/api/v1/analyticsData/genai?${t}`,
+      `${base}/zinsights/v1/transactions?${t}`,
+      `${base}/zinsights/v1/webRequest?${t}`,
+      `${base}/zia/api/v1/genai/transactions?${t}`,
+      `${base}/zia/api/v1/genai/logs?${t}`,
+      `${base}/zia/api/v1/analytics/webRequest?${t}`,
+    ];
+
+    const results = [];
+    for (const url of candidates) {
+      const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 10);
+      let body = null;
+      try { body = JSON.parse(res.body); } catch (e) { body = res.body.slice(0, 400); }
+      if (res.status !== 404) results.push({ url, status: res.status, body });
+    }
+    const hits = results.filter(r => r.status === 200);
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        verdict: hits.length ? 'found' : results.length ? 'endpoints_exist_wrong_role' : 'all_404',
+        hits,
+        nonFourOhFours: results,
+        probedAt: new Date().toISOString(),
+      }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 function mergeDlpPoliciesServer(store, incoming, sourceLabel, triggeredBy) {
   const now = new Date().toISOString();
   incoming = (incoming || []).filter(r => r && r.ruleId);
@@ -1875,7 +2090,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -1905,6 +2120,14 @@ module.exports = async function (context, req) {
       }
       if (action === 'zia-incidents-probe') {
         await handleZiaIncidentsProbe(context, req);
+        return;
+      }
+      if (action === 'genai-ingest') {
+        await handleGenAiIngest(context, req);
+        return;
+      }
+      if (action === 'zinsights-probe') {
+        await handleZinsightsProbe(context, req);
         return;
       }
       if (action === 'auto-sync') {
