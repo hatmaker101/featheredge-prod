@@ -888,6 +888,110 @@ async function handleZscalerDlpSync(context) {
 const DLP_BLOB = 'dlp-data';
 
 /* ============================================================
+   NSS HTTP FEED RECEIVER
+   Zscaler NSS posts JSON batches to /api/db?action=nss-ingest.
+   Auth: x-featheredge-cron-secret header (same secret as cron).
+   The NSS feed template excludes prompt and full urlPath.
+   We still strip defensively before any persistence.
+   ============================================================ */
+async function handleNssIngest(context, req) {
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+
+  try {
+    const now = new Date().toISOString();
+
+    // Parse body — NSS sends either a JSON array or an object keyed by recordid
+    let raw = req.body;
+    if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
+    if (!raw) { context.res = { status: 400, body: JSON.stringify({ error: 'empty or invalid body' }) }; return; }
+
+    // Normalise to array of records
+    let rows = [];
+    if (Array.isArray(raw)) {
+      rows = raw;
+    } else if (typeof raw === 'object') {
+      // Object keyed by recordid: { "abc123": { datetime, user, ... }, ... }
+      rows = Object.entries(raw).map(([recordid, fields]) => ({ recordid, ...fields }));
+    }
+
+    if (!rows.length) { context.res = { status: 200, body: JSON.stringify({ accepted: 0 }) }; return; }
+
+    let store = await loadStore(target, GENAI_QUEUE_BLOB);
+    if (!store) store = { id: GENAI_QUEUE_BLOB, records: [], syncHistory: [] };
+    store.records     = store.records     || [];
+    store.syncHistory = store.syncHistory || [];
+
+    let added = 0, updated = 0, skipped = 0;
+
+    for (const row of rows) {
+      // Belt-and-suspenders: skip anything that slipped through the feed filter
+      const action = String(row.action || '').toLowerCase();
+      if (action && action.includes('block')) { skipped++; continue; }
+
+      const recordid = String(row.recordid || row.id || '');
+      if (!recordid) { skipped++; continue; }
+
+      // Project to safe schema.
+      // prompt, url (full path) are intentionally absent from the NSS template.
+      // Drop them here too in case the feed config ever changes.
+      const record = {
+        id:                  recordid,
+        statusId:            recordid,
+        logTimestamp:        row.datetime ? new Date(row.datetime).getTime() : 0,
+        userName:            String(row.user            || ''),
+        departmentName:      String(row.department      || ''),
+        locationName:        String(row.location        || ''),
+        urlDomain:           String(row.urlhost         || ''),
+        urlCategory:         String(row.urlcategory     || ''),
+        appClass:            String(row.appclass        || ''),
+        application:         String(row.appname         || ''),
+        applicationStatus:   String(row.applicationstatus || ''),
+        action:              String(row.action          || ''),
+        bytesSent:           Number(row.requestsize)    || 0,
+        bytesReceived:       Number(row.responsesize)   || 0,
+        bytesTotal:          Number(row.totalsize)      || 0,
+        dlpEngine:           row.dlpenginenames ? String(row.dlpenginenames).split(',').map(s => s.trim()).filter(Boolean) : [],
+        dlpDictionaries:     row.dlpdictnames   ? String(row.dlpdictnames).split(',').map(s => s.trim()).filter(Boolean)   : [],
+        riskScore:           Number(row.riskscore)  || 0,
+        riskIndex:           Number(row.riskscore)  || 0,
+        promptClassification: String(row.promptclassification || ''),
+        isSslDecrypted:      true,
+        prompt_present:      true,
+        ingestSource:        'nss-http-feed',
+        lastSyncedAt:        now,
+      };
+      record.priority_score = gqComputePriority(record);
+
+      const idx = store.records.findIndex(r => r.id === recordid);
+      if (idx >= 0) {
+        record.disposition = store.records[idx].disposition;
+        record.createdAt   = store.records[idx].createdAt || now;
+        store.records[idx] = record;
+        updated++;
+      } else {
+        record.disposition = { status: 'new', by: '', at: '', note: '' };
+        record.createdAt   = now;
+        store.records.push(record);
+        added++;
+      }
+    }
+
+    store.syncHistory.push({ id: genId(), runAt: now, added, updated, skipped, total: rows.length, triggeredBy: 'nss-http-feed' });
+    store.id = GENAI_QUEUE_BLOB;
+    await target.items.upsert(store);
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accepted: added + updated, added, updated, skipped, total: rows.length }),
+    };
+  } catch (e) {
+    context.res = { status: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    GENAI INGEST — Zscaler OneAPI ZINSIGHTS
    Pulls allowed GenAI prompt-present transactions and upserts
    metadata to genai-audit-queue blob. Prompt / urlPath stripped
@@ -2213,7 +2317,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -2247,6 +2351,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'genai-ingest') {
         await handleGenAiIngest(context, req);
+        return;
+      }
+      if (action === 'nss-ingest') {
+        await handleNssIngest(context, req);
         return;
       }
       if (action === 'zinsights-probe') {
