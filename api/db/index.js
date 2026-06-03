@@ -901,10 +901,15 @@ async function handleNssIngest(context, req) {
   try {
     const now = new Date().toISOString();
 
-    // Parse body — NSS sends either a JSON array or an object keyed by recordid
+    // Parse body — NSS sends either a JSON array or an object keyed by recordid.
+    // Empty body = Zscaler connectivity test probe — return 200 immediately so the
+    // test passes. No auth required for an empty body since nothing is written.
     let raw = req.body;
     if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
-    if (!raw) { context.res = { status: 400, body: JSON.stringify({ error: 'empty or invalid body' }) }; return; }
+    if (!raw || (Array.isArray(raw) && raw.length === 0) || (typeof raw === 'string' && raw.trim() === '')) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, accepted: 0 }) };
+      return;
+    }
 
     // Normalise to array of records.
     // NSS default template wraps each record in {"sourcetype":"zscalernss-web","event":{...}}
