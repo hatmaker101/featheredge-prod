@@ -1125,6 +1125,56 @@ async function handleZinsightsProbe(context, req) {
   }
 }
 
+/* ZINSIGHTS GraphQL probe — reuses getZiaToken() verbatim, fires a schema
+   introspection query against every plausible GraphQL endpoint on api.zsapi.net
+   and the tenant's api.<cloud> host. Returns raw responses for all non-404s. */
+async function handleZinsightsGraphqlProbe(context, req) {
+  try {
+    const token = await getZiaToken();
+    const cloud = process.env.ZSCALER_CLOUD || 'zscalertwo.net';
+
+    const introspection = JSON.stringify({
+      query: '{ __schema { queryType { fields { name description } } } }'
+    });
+
+    const candidates = [
+      `https://api.zsapi.net/graphql`,
+      `https://api.zsapi.net/zia/api/v1/graphql`,
+      `https://api.zsapi.net/zinsights/graphql`,
+      `https://api.zsapi.net/zinsights/v1/graphql`,
+      `https://api.zsapi.net/zia/api/v1/analytics/graphql`,
+      `https://api.zsapi.net/private/zia/zsapi/v1/graphql`,
+      `https://api.${cloud}/graphql`,
+      `https://api.${cloud}/zia/api/v1/graphql`,
+      `https://api.${cloud}/zinsights/graphql`,
+    ];
+
+    const results = [];
+    for (const url of candidates) {
+      const res = await curlPostJson(url, introspection, 'Bearer ' + token, 10);
+      let body = null;
+      try { body = JSON.parse(res.body); } catch (e) { body = res.body.slice(0, 600); }
+      results.push({ url, status: res.status, body });
+    }
+
+    const hits = results.filter(r => r.status === 200);
+    const nonFourOhFours = results.filter(r => r.status !== 404);
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        verdict: hits.length ? 'graphql_found' : nonFourOhFours.length ? 'endpoints_exist_check_roles' : 'all_404',
+        hits,
+        nonFourOhFours,
+        probedAt: new Date().toISOString(),
+      }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 function mergeDlpPoliciesServer(store, incoming, sourceLabel, triggeredBy) {
   const now = new Date().toISOString();
   incoming = (incoming || []).filter(r => r && r.ruleId);
@@ -2151,6 +2201,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'zinsights-probe') {
         await handleZinsightsProbe(context, req);
+        return;
+      }
+      if (action === 'zinsights-graphql-probe') {
+        await handleZinsightsGraphqlProbe(context, req);
         return;
       }
       if (action === 'auto-sync') {
