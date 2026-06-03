@@ -126,6 +126,8 @@ All outbound HTTP is done via `curlGet()` — a wrapper around `child_process.ex
 | `zia-incidents-probe` | Legacy GenAI endpoint probe (superseded by `zinsights-probe`) |
 | `genai-ingest` | Trigger GenAI queue ingest — POST/poll to ZINSIGHTS endpoint (cron-allowed) |
 | `zinsights-probe` | Test Bearer auth on `api.zsapi.net/private/` endpoint; returns field names from sample row |
+| `zinsights-graphql-probe` | Tests GraphQL introspection across candidate ZINSIGHTS endpoints; also decodes JWT claims |
+| `nss-ingest` | NSS HTTP feed receiver — accepts Zscaler batch POSTs, strips prompt, upserts to genai-audit-queue (cron-allowed) |
 
 ### curl helpers
 | Helper | Auth | Use |
@@ -179,13 +181,13 @@ Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The functio
 
 | Item | Status | Notes |
 |---|---|---|
-| Automated cron sync | Pinned | Skeleton exists. Auth issue: SWA returns 302 before function runs. Clean solution is function key or Timer Trigger — not yet implemented |
+| Automated cron sync | Unblocked | SWA route now anonymous — cron secret auth handled by the function. Was previously blocked by 302 redirect. |
 | Zscaler ZIA DLP import | Next to build | Stub exists in backend. Need to build full DLP policy sync + audit workflow in frontend |
 | Azure Roles refinement | Partially done | Per-member approve/remove/investigate done. May need further UX polish |
 | `RoleManagement.Read.Directory` | Pending consent | Permission needs adding to app registration for directory roles to work |
 | `Device.Read.All` | Pending consent | Needed for device display names in group membership |
-| **GenAI Prompt Audit Queue** | **Blocked on auth — one step from live** | UI built, ingest skeleton wired. One blocker: ZINSIGHTS Reader role needed on OAuth2 client. See §GenAI below. |
-| **Claude sanctioned in ZIA** | Pending | User is adding Sanctioned status to Claude in ZIA Cloud App Control. Will lower priority score on future records. |
+| **GenAI automated ingest** | **Paused — all paths blocked** | UI live. Three ingest paths exhausted. See §GenAI below. XLSX manual import is the active production path. |
+| **Claude sanctioned in ZIA** | Pending | User adding Sanctioned status in ZIA Cloud App Control. Lowers priority score on future records. |
 
 ---
 
@@ -247,23 +249,45 @@ Both pages share `renderGenAiQueueTable()` which normalises both OneAPI camelCas
 
 ---
 
-### Current blocker — ZINSIGHTS Reader role
+### Ingest paths investigated (2026-06-02 / 2026-06-03) — all blocked
 
-Probe result 2026-06-02: `401 unauthorized` when using OAuth2 client credentials on the `/private/` endpoint. The browser sends a user-level Bearer token; our machine-to-machine client credentials token is rejected.
+**Path 1 — OneAPI Bearer token pull (`genai-ingest` action)**
+- Endpoint confirmed: `POST https://api.zsapi.net/private/zia/zsapi/v1/transactionData/webRequest`
+- Auth in browser: Bearer token ✓
+- Our OAuth2 client credentials token: `401 unauthorized`
+- ZINSIGHTS Reader role IS assigned to the client in ZIdentity
+- GraphQL probe: 4 endpoints exist (`api.zsapi.net/graphql`, `zinsights/graphql`, etc.) all return `401`
+- Scope variants tried (all rejected 400 by ZIdentity): `ZINSIGHTS_Reader`, `ZINSIGHTS Reader`, `Role:ZINSIGHTS Reader`, `zinsights`, `ZINSIGHTS`
+- Conclusion: `/private/` path requires user-session Bearer token, not client credentials. No public API equivalent.
 
-**Fix:** Assign **ZINSIGHTS Reader** role to the `Featheredge-Firewall-Reader` OAuth2 client in ZIdentity (ZIA admin task, ~2 min). Then re-run the probe:
-```javascript
-fetch('/api/db?action=zinsights-probe').then(r => r.json()).then(console.log)
-```
-`verdict: "bearer_accepted"` → hit Sync Now on the GenAI Queue page.
+**Path 2 — NSS HTTP feed → Azure SWA**
+- NSS HTTP feed built and configured. Feed requires an NSS Server object (field uneditable after creation).
+- NSS Server generates a `.crt` + `.key` (server cert + private key) — this is a **client certificate** Zscaler presents on every outbound HTTP request.
+- Azure SWA managed functions cannot validate inbound client certificates (mTLS not supported at that layer).
+- Result: TLS handshake fails → 408 timeout on both custom domain and default `azurestaticapps.net` URL.
+- The `handleNssIngest` receiver IS built and deployed — it will work if the mTLS issue is resolved upstream (e.g., via Azure APIM or Application Gateway in front of SWA).
 
-If the role assignment doesn't fix the 401 (meaning `/private/` is session-only regardless of role), fall back to the Manual Import path which is already live.
+**Path 3 — XLSX manual import**
+- **Live and working.** Available under DLP Audit → Manual Import.
+- Export from Zscaler: Analytics → Web Insights → filter Prompt is not null → Export XLSX.
+- Prompt column stripped client-side via SheetJS before any data reaches the server.
 
----
+### Path forward — Azure Event Hub (~$10/month)
+
+Zscaler has native Event Hub integration. Event Hub accepts Zscaler's NSS cert/mTLS natively. An Azure Function triggered by Event Hub would receive the batches, strip prompt, and upsert to `genai-audit-queue.json`. No SWA TLS limitations.
+
+**Prerequisites:**
+1. Create Azure Event Hub namespace + hub (~15 min in Azure portal)
+2. In Zscaler NSS feed, change destination type to Azure Event Hub and provide the connection string
+3. Add an Event Hub-triggered function to the repo (separate from the HTTP function)
+
+**Other notes:**
+- SWA `/api/db` route changed to `anonymous` (2026-06-03) — function handles its own auth. This also unblocked the cron sync.
+- `nss-ingest` action and `handleNssIngest` function are in place — if Azure APIM/AppGateway is ever added in front of SWA to handle mTLS, the receiver is ready.
 
 ### PHI acceptance gate
 
-After first real sync: inspect `genai-audit-queue.json` in Cosmos **and** the rendered DOM — zero prompt content, zero `urlPath`. Feature is not done until this passes.
+After first real automated sync: inspect `genai-audit-queue.json` in Cosmos **and** the rendered DOM — zero prompt content, zero `urlPath`. Feature is not done until this passes.
 
 ---
 
@@ -281,4 +305,4 @@ Always provide:
 
 ---
 
-*Last updated 2026-06-02 — GenAI queue UI live (two DLP sidebar pages). Ingest skeleton wired to confirmed endpoint. One remaining blocker: ZINSIGHTS Reader role on OAuth2 client. Manual Import path already working.*
+*Last updated 2026-06-03 — All automated GenAI ingest paths exhausted (Bearer token rejected, NSS mTLS incompatible with SWA). XLSX Manual Import is live production path. Azure Event Hub is the right long-term automated path (~$10/month). SWA /api/db route unblocked (anonymous). Next: Zscaler DLP policy workflow.*
