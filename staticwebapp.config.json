@@ -11,7 +11,7 @@
     }
   },
   "routes": [
-    { "route": "/api/db", "allowedRoles": ["authenticated"] },
+    { "route": "/api/db", "allowedRoles": ["anonymous"] },
     { "route": "/.auth/login/aad", "allowedRoles": ["anonymous"] },
     { "route": "/*", "allowedRoles": ["authenticated"] }
   ],
