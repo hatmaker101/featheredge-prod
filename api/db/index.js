@@ -1125,48 +1125,76 @@ async function handleZinsightsProbe(context, req) {
   }
 }
 
-/* ZINSIGHTS GraphQL probe — reuses getZiaToken() verbatim, fires a schema
-   introspection query against every plausible GraphQL endpoint on api.zsapi.net
-   and the tenant's api.<cloud> host. Returns raw responses for all non-404s. */
+/* ZINSIGHTS GraphQL probe — fetches tokens with each candidate ZINSIGHTS scope
+   variant, then tries the introspection query against the confirmed live endpoints.
+   Tells us both which scope format ZIdentity accepts AND which GraphQL URL responds. */
 async function handleZinsightsGraphqlProbe(context, req) {
   try {
-    const token = await getZiaToken();
-    const cloud = process.env.ZSCALER_CLOUD || 'zscalertwo.net';
+    const clientId     = process.env.ZSCALER_CLIENT_ID;
+    const clientSecret = process.env.ZSCALER_CLIENT_SECRET;
+    const vanity       = process.env.ZSCALER_VANITY_DOMAIN;
+    if (!clientId || !clientSecret || !vanity) throw new Error('Zscaler creds not configured');
 
+    const tokenUrl = `https://${vanity}.zslogin.net/oauth2/v1/token`;
     const introspection = JSON.stringify({
       query: '{ __schema { queryType { fields { name description } } } }'
     });
 
-    const candidates = [
-      `https://api.zsapi.net/graphql`,
-      `https://api.zsapi.net/zia/api/v1/graphql`,
-      `https://api.zsapi.net/zinsights/graphql`,
-      `https://api.zsapi.net/zinsights/v1/graphql`,
-      `https://api.zsapi.net/zia/api/v1/analytics/graphql`,
-      `https://api.zsapi.net/private/zia/zsapi/v1/graphql`,
-      `https://api.${cloud}/graphql`,
-      `https://api.${cloud}/zia/api/v1/graphql`,
-      `https://api.${cloud}/zinsights/graphql`,
+    // Try each scope variant — ZIdentity may require any of these formats.
+    // Also include no-scope baseline to show before/after comparison.
+    const scopeVariants = [
+      '',                          // baseline (current behaviour — no scope)
+      'ZINSIGHTS_Reader',
+      'ZINSIGHTS Reader',
+      'Role:ZINSIGHTS Reader',
+      'zinsights_reader',
+      'zinsights',
+      'ZINSIGHTS',
+    ];
+
+    // GraphQL endpoints confirmed non-404 in previous probe
+    const graphqlUrls = [
+      'https://api.zsapi.net/graphql',
+      'https://api.zsapi.net/zinsights/graphql',
+      'https://api.zsapi.net/zinsights/v1/graphql',
+      'https://api.zsapi.net/private/zia/zsapi/v1/graphql',
     ];
 
     const results = [];
-    for (const url of candidates) {
-      const res = await curlPostJson(url, introspection, 'Bearer ' + token, 10);
-      let body = null;
-      try { body = JSON.parse(res.body); } catch (e) { body = res.body.slice(0, 600); }
-      results.push({ url, status: res.status, body });
+    for (const scope of scopeVariants) {
+      const form = 'grant_type=client_credentials'
+        + '&client_id='     + encodeURIComponent(clientId)
+        + '&client_secret=' + encodeURIComponent(clientSecret)
+        + '&audience='      + encodeURIComponent('https://api.zscaler.com')
+        + (scope ? '&scope=' + encodeURIComponent(scope) : '');
+
+      const tokRes = await curlPostForm(tokenUrl, form);
+      if (tokRes.status !== 200) {
+        results.push({ scope, tokenStatus: tokRes.status, note: 'token request failed — scope likely invalid' });
+        continue;
+      }
+      let tok;
+      try { tok = JSON.parse(tokRes.body).access_token; } catch (e) { continue; }
+
+      // Try introspection against each live GraphQL URL with this token
+      for (const url of graphqlUrls) {
+        const res = await curlPostJson(url, introspection, 'Bearer ' + tok, 10);
+        let body = null;
+        try { body = JSON.parse(res.body); } catch (e) { body = res.body.slice(0, 400); }
+        if (res.status !== 401) { // record anything interesting
+          results.push({ scope: scope || '(none)', url, status: res.status, body });
+        }
+      }
     }
 
     const hits = results.filter(r => r.status === 200);
-    const nonFourOhFours = results.filter(r => r.status !== 404);
-
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        verdict: hits.length ? 'graphql_found' : nonFourOhFours.length ? 'endpoints_exist_check_roles' : 'all_404',
+        verdict: hits.length ? 'graphql_found' : 'all_401_try_adding_scope_in_zidentity',
         hits,
-        nonFourOhFours,
+        nonFourOhFours: results,
         probedAt: new Date().toISOString(),
       }),
     };
