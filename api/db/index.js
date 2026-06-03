@@ -906,13 +906,17 @@ async function handleNssIngest(context, req) {
     if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
     if (!raw) { context.res = { status: 400, body: JSON.stringify({ error: 'empty or invalid body' }) }; return; }
 
-    // Normalise to array of records
+    // Normalise to array of records.
+    // NSS default template wraps each record in {"sourcetype":"zscalernss-web","event":{...}}
+    // Unwrap if present, then handle both array and bare-object shapes.
     let rows = [];
+    const unwrap = r => (r && typeof r === 'object' && r.event) ? r.event : r;
     if (Array.isArray(raw)) {
-      rows = raw;
+      rows = raw.map(unwrap);
+    } else if (typeof raw === 'object' && raw.event) {
+      rows = [raw.event]; // single wrapped record
     } else if (typeof raw === 'object') {
-      // Object keyed by recordid: { "abc123": { datetime, user, ... }, ... }
-      rows = Object.entries(raw).map(([recordid, fields]) => ({ recordid, ...fields }));
+      rows = [raw]; // already flat
     }
 
     if (!rows.length) { context.res = { status: 200, body: JSON.stringify({ accepted: 0 }) }; return; }
@@ -929,37 +933,49 @@ async function handleNssIngest(context, req) {
       const action = String(row.action || '').toLowerCase();
       if (action && action.includes('block')) { skipped++; continue; }
 
-      const recordid = String(row.recordid || row.id || '');
+      // event_id is the recordid in the default NSS template
+      const recordid = String(row.event_id || row.recordid || row.id || '');
       if (!recordid) { skipped++; continue; }
 
-      // Project to safe schema.
-      // prompt, url (full path) are intentionally absent from the NSS template.
-      // Drop them here too in case the feed config ever changes.
+      // Defensively drop prompt and url (full path) even if they slip into the feed
+      const safeRow = Object.assign({}, row);
+      delete safeRow.prompt;
+      delete safeRow.url;
+
+      // epochtime is seconds; fall back to parsing the datetime string
+      const ts = safeRow.epochtime
+        ? Number(safeRow.epochtime) * 1000
+        : (safeRow.datetime ? new Date(safeRow.datetime).getTime() : 0);
+
+      // Field name mapping: NSS default template JSON keys → our schema
+      // hostname = domain only (ehost), pagerisk = risk score, dlpengine/dlpdictionaries as-is
       const record = {
-        id:                  recordid,
-        statusId:            recordid,
-        logTimestamp:        row.datetime ? new Date(row.datetime).getTime() : 0,
-        userName:            String(row.user            || ''),
-        departmentName:      String(row.department      || ''),
-        locationName:        String(row.location        || ''),
-        urlDomain:           String(row.urlhost         || ''),
-        urlCategory:         String(row.urlcategory     || ''),
-        appClass:            String(row.appclass        || ''),
-        application:         String(row.appname         || ''),
-        applicationStatus:   String(row.applicationstatus || ''),
-        action:              String(row.action          || ''),
-        bytesSent:           Number(row.requestsize)    || 0,
-        bytesReceived:       Number(row.responsesize)   || 0,
-        bytesTotal:          Number(row.totalsize)      || 0,
-        dlpEngine:           row.dlpenginenames ? String(row.dlpenginenames).split(',').map(s => s.trim()).filter(Boolean) : [],
-        dlpDictionaries:     row.dlpdictnames   ? String(row.dlpdictnames).split(',').map(s => s.trim()).filter(Boolean)   : [],
-        riskScore:           Number(row.riskscore)  || 0,
-        riskIndex:           Number(row.riskscore)  || 0,
-        promptClassification: String(row.promptclassification || ''),
-        isSslDecrypted:      true,
-        prompt_present:      true,
-        ingestSource:        'nss-http-feed',
-        lastSyncedAt:        now,
+        id:                   recordid,
+        statusId:             recordid,
+        logTimestamp:         ts,
+        userName:             String(safeRow.user              || ''),
+        departmentName:       String(safeRow.department        || ''),
+        locationName:         String(safeRow.location          || ''),
+        urlDomain:            String(safeRow.hostname          || ''),
+        urlCategory:          String(safeRow.urlcategory       || ''),
+        appClass:             String(safeRow.appclass          || ''),
+        application:          String(safeRow.appname           || ''),
+        applicationStatus:    String(safeRow.app_status        || ''),
+        action:               String(safeRow.action            || ''),
+        bytesSent:            Number(safeRow.requestsize)      || 0,
+        bytesReceived:        Number(safeRow.responsesize)     || 0,
+        bytesTotal:           Number(safeRow.transactionsize)  || 0,
+        dlpEngine:            safeRow.dlpengine      ? String(safeRow.dlpengine).split(',').map(s => s.trim()).filter(Boolean)      : [],
+        dlpDictionaries:      safeRow.dlpdictionaries ? String(safeRow.dlpdictionaries).split(',').map(s => s.trim()).filter(Boolean) : [],
+        riskScore:            Number(safeRow.pagerisk)         || 0,
+        riskIndex:            Number(safeRow.pagerisk)         || 0,
+        threatCategory:       String(safeRow.threatcategory    || ''),
+        threatName:           String(safeRow.threatname        || ''),
+        promptClassification: String(safeRow.promptclassification || ''),
+        isSslDecrypted:       true,
+        prompt_present:       true,
+        ingestSource:         'nss-http-feed',
+        lastSyncedAt:         now,
       };
       record.priority_score = gqComputePriority(record);
 
