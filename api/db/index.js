@@ -1160,6 +1160,25 @@ async function handleZinsightsGraphqlProbe(context, req) {
       'https://api.zsapi.net/private/zia/zsapi/v1/graphql',
     ];
 
+    // First: decode the baseline (no-scope) token to see what claims/scopes it carries.
+    // JWT payload is the middle base64url segment.
+    const baseForm = 'grant_type=client_credentials'
+      + '&client_id='     + encodeURIComponent(clientId)
+      + '&client_secret=' + encodeURIComponent(clientSecret)
+      + '&audience='      + encodeURIComponent('https://api.zscaler.com');
+    const baseRes = await curlPostForm(tokenUrl, baseForm);
+    let baseToken = null, tokenClaims = null;
+    if (baseRes.status === 200) {
+      try {
+        baseToken = JSON.parse(baseRes.body).access_token;
+        const parts = baseToken.split('.');
+        if (parts.length === 3) {
+          const payload = Buffer.from(parts[1], 'base64url').toString('utf8');
+          tokenClaims = JSON.parse(payload);
+        }
+      } catch (e) { tokenClaims = { parseError: e.message }; }
+    }
+
     const results = [];
     for (const scope of scopeVariants) {
       const form = 'grant_type=client_credentials'
@@ -1181,7 +1200,7 @@ async function handleZinsightsGraphqlProbe(context, req) {
         const res = await curlPostJson(url, introspection, 'Bearer ' + tok, 10);
         let body = null;
         try { body = JSON.parse(res.body); } catch (e) { body = res.body.slice(0, 400); }
-        if (res.status !== 401) { // record anything interesting
+        if (res.status !== 401) {
           results.push({ scope: scope || '(none)', url, status: res.status, body });
         }
       }
@@ -1195,6 +1214,9 @@ async function handleZinsightsGraphqlProbe(context, req) {
         verdict: hits.length ? 'graphql_found' : 'all_401_try_adding_scope_in_zidentity',
         hits,
         nonFourOhFours: results,
+        // JWT claims from baseline token — look at 'scp', 'scope', or 'roles' fields
+        // to find the exact scope identifiers ZIdentity is issuing
+        tokenClaims,
         probedAt: new Date().toISOString(),
       }),
     };
