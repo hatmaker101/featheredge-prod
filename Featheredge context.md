@@ -128,13 +128,16 @@ All outbound HTTP is done via `curlGet()` — a wrapper around `child_process.ex
 | `zinsights-probe` | Test Bearer auth on `api.zsapi.net/private/` endpoint; returns field names from sample row |
 | `zinsights-graphql-probe` | Tests GraphQL introspection across candidate ZINSIGHTS endpoints; also decodes JWT claims |
 | `nss-ingest` | NSS HTTP feed receiver — accepts Zscaler batch POSTs, strips prompt, upserts to genai-audit-queue (cron-allowed) |
+| `vanta-probe` | Lists all Vanta documents with IDs, titles, categories (uses `parsed.results.data`) |
+| `vanta-push` | Generates review CSV and uploads to matching Vanta document (`&type=firewall\|azure-roles\|security-groups`) |
 
 ### curl helpers
 | Helper | Auth | Use |
 |---|---|---|
 | `curlGet(url, headers, maxTimeSec)` | Caller-supplied headers | All GET requests |
 | `curlPostForm(url, formBody, maxTimeSec)` | None (form-encoded) | OAuth2 token requests |
-| `curlPostJson(url, jsonBody, authHeader, maxTimeSec)` | Caller-supplied `Authorization` header | JSON POSTs with Bearer or Basic auth |
+| `curlPostJson(url, jsonBody, authHeader, maxTimeSec)` | Caller-supplied `Authorization` header (skipped if empty) | JSON POSTs with Bearer or Basic auth |
+| `curlUploadFile(url, filePath, mimeType, authHeader, maxTimeSec)` | Caller-supplied `Authorization` header | Multipart file upload (Vanta evidence) |
 | `fsCurlPostJson(url, jsonBody, basicAuthHeader, maxTimeSec)` | Basic auth | FreshService only |
 
 ### Blob storage (GET/PUT `?blob=xxx.json`)
@@ -188,6 +191,7 @@ Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The functio
 | `Device.Read.All` | Pending consent | Needed for device display names in group membership |
 | **GenAI automated ingest** | **Paused — all paths blocked** | UI live. Three ingest paths exhausted. See §GenAI below. XLSX manual import is the active production path. |
 | **Claude sanctioned in ZIA** | Pending | User adding Sanctioned status in ZIA Cloud App Control. Lowers priority score on future records. |
+| **Vanta evidence push** | **Live ✓** | One-click evidence upload from Firewall and Identity review cycles into Vanta documents. See §Vanta below. |
 
 ---
 
@@ -309,4 +313,45 @@ Always provide:
 
 ---
 
-*Last updated 2026-06-04 — APIM built and configured but NSS HTTP feed 408s against every external URL including httpbin — Zscaler-side outbound issue, needs support ticket. All Azure infra is ready. XLSX manual import is production path. Moving on to Zscaler DLP policy workflow.*
+---
+
+## Vanta Evidence Integration
+
+Automated evidence upload from Featheredge review cycles into Vanta compliance documents. Removes the manual step of exporting and uploading evidence after each review.
+
+### Auth
+- OAuth2 client credentials: `VANTA_CLIENT_ID` / `VANTA_CLIENT_SECRET` (set in Azure SWA app settings)
+- Token endpoint: `POST https://api.vanta.com/oauth/token` (JSON body, no Authorization header)
+- **One active token per app** — requesting a new token revokes the previous. Module-level cache with 60s safety margin prevents redundant requests on warm invocations.
+- Base API URL: `https://api.vanta.com/v1/`
+
+### Document mappings (stable IDs)
+
+| Review type | Vanta document ID | Vanta document title |
+|---|---|---|
+| `firewall` | `annual-firewall-review` | Firewall reviewed annually |
+| `azure-roles` | `698b4d03761b619ef9429b85` | Privileged Access Review |
+| `security-groups` | `access-reviews` | Proof of completed access review |
+
+### How it works
+1. User completes a review cycle in Featheredge
+2. Clicks **Push to Vanta** on the Imports & Sync page (Firewall or Identity)
+3. Backend generates a date-stamped CSV from the relevant Cosmos document
+4. Uploads via `POST https://api.vanta.com/v1/documents/{id}/uploads` (multipart)
+5. Vanta returns `201 Created` — evidence appears in the document immediately
+
+### CSV content per type
+- **firewall**: All rules with Rule ID, Platform, Name, Direction, Action, Compliance, Last Reviewed By/At, Justification
+- **azure-roles**: All role review actions with Principal Name/Email, Role, Action Taken, Reviewed By/At
+- **security-groups**: All group reviews with Group Name, Compliance Outcome, Reviewed By/At
+
+### UI location
+- **Firewall Audit → Imports & Sync** — Vanta Evidence card at bottom of page
+- **Identity Audit → Imports & Sync** — Vanta Evidence card with two buttons (roles + groups)
+
+### Response envelope quirk
+Vanta's `GET /v1/documents` response shape: `{ results: { pageInfo: {...}, data: [{...}] } }` — the array is at `parsed.results.data`, not `parsed.data` or `parsed.results` directly.
+
+---
+
+*Last updated 2026-06-04 — Vanta evidence push live for all three review types. NSS/APIM Zscaler-side blocked (support ticket needed). XLSX manual import is GenAI production path. Next: Zscaler DLP policy workflow.*
