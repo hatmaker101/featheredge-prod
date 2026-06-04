@@ -2377,23 +2377,11 @@ async function handleVantaProbe(context, req) {
     let parsed;
     try { parsed = JSON.parse(res.body); } catch (e) { parsed = { raw: res.body.slice(0, 1000) }; }
 
-    // Return raw response first so we can inspect Vanta's actual envelope shape
-    const rawList = parsed.data || parsed.results || parsed.documents || parsed;
-    const arr = Array.isArray(rawList) ? rawList : (Array.isArray(rawList?.results) ? rawList.results : null);
-
-    const docs = arr ? arr.map(d => ({
-      id:          d.id,
-      name:        d.name || d.displayName,
-      description: d.description,
-      status:      d.status,
-      controls:    (d.controls || d.linkedControls || []).map(c => c.id || c.controlId || c),
-      frameworks:  (d.frameworks || []).map(f => f.id || f),
-    })) : null;
-
+    // Return raw so we can see Vanta's exact response structure
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ total: arr ? arr.length : null, docs, rawKeys: Object.keys(parsed) }),
+      body: JSON.stringify({ raw: parsed }),
     };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
