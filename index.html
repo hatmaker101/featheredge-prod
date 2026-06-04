@@ -2900,7 +2900,49 @@
             `}
           </div>
         </div>
+
+        <div class="hh-card" style="margin-top:24px;border-color:var(--hh-primary,#2563eb);">
+          <div class="hh-card-header">
+            <span class="hh-card-title">🏅 Vanta Evidence</span>
+          </div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+            Push a timestamped CSV of all reviewed firewall rules directly to the
+            <strong>Firewall reviewed annually</strong> document in Vanta.
+            Run this after completing a review cycle to satisfy the evidence requirement without manual uploads.
+          </p>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="hh-btn hh-btn-primary" id="vantaFirewallBtn" onclick="pushToVanta('firewall','vantaFirewallBtn')">
+              📤 Push to Vanta
+            </button>
+            <span id="vantaFirewallStatus" style="font-size:13px;color:var(--hh-text-light);"></span>
+          </div>
+        </div>
       `;
+    }
+
+    async function pushToVanta(type, btnId) {
+      const btn    = document.getElementById(btnId);
+      const statusId = btnId.replace('Btn', 'Status');
+      const status = document.getElementById(statusId);
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Pushing…'; }
+      if (status) status.textContent = '';
+      try {
+        const res  = await fetch(`/api/db?action=vanta-push&type=${encodeURIComponent(type)}`);
+        const data = await res.json();
+        if (data.success) {
+          if (status) status.innerHTML = `<span style="color:var(--hh-success,#16a34a);">✓ Uploaded ${escapeHtml(data.filename)} to Vanta</span>`;
+          showToast(`Evidence pushed to Vanta — ${data.filename}`);
+        } else {
+          const msg = data.vantaResponse?.message || data.error || `Vanta returned ${data.vantaStatus}`;
+          if (status) status.innerHTML = `<span style="color:var(--hh-danger);">✗ ${escapeHtml(msg)}</span>`;
+          showToast('Vanta push failed — ' + msg);
+        }
+      } catch(e) {
+        if (status) status.innerHTML = `<span style="color:var(--hh-danger);">✗ ${escapeHtml(e.message)}</span>`;
+        showToast('Vanta push error — ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '📤 Push to Vanta'; }
+      }
     }
 
     function switchImpTab(tab) {
@@ -4427,6 +4469,32 @@
                   </tr>`).join('')}
                 </tbody>
               </table>`}
+        </div>
+
+        <div class="hh-card" style="margin-top:24px;border-color:var(--hh-primary,#2563eb);">
+          <div class="hh-card-header">
+            <span class="hh-card-title">🏅 Vanta Evidence</span>
+          </div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+            Push review evidence directly to Vanta after completing an access review cycle.
+            Each button generates a timestamped CSV and uploads it to the matching Vanta document.
+          </p>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div>
+              <div style="font-size:13px;font-weight:600;margin-bottom:6px;">Azure Role Assignments → Privileged Access Review</div>
+              <div style="display:flex;gap:10px;align-items:center;">
+                <button class="hh-btn hh-btn-primary" id="vantaRolesBtn" onclick="pushToVanta('azure-roles','vantaRolesBtn')">📤 Push to Vanta</button>
+                <span id="vantaRolesStatus" style="font-size:13px;color:var(--hh-text-light);"></span>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:13px;font-weight:600;margin-bottom:6px;">Security Groups → Proof of Completed Access Review</div>
+              <div style="display:flex;gap:10px;align-items:center;">
+                <button class="hh-btn hh-btn-primary" id="vantaGroupsBtn" onclick="pushToVanta('security-groups','vantaGroupsBtn')">📤 Push to Vanta</button>
+                <span id="vantaGroupsStatus" style="font-size:13px;color:var(--hh-text-light);"></span>
+              </div>
+            </div>
+          </div>
         </div>
       `;
     }
