@@ -1,5 +1,8 @@
 const { CosmosClient } = require('@azure/cosmos');
 const { execFile } = require('child_process');
+const fs   = require('fs');
+const os   = require('os');
+const path = require('path');
 
 let client = null;
 let container = null;
@@ -91,6 +94,31 @@ function curlPostJson(url, jsonBody, authHeader, maxTimeSec = 30) {
       '-H', 'Accept: application/json',
       ...(authHeader ? ['-H', 'Authorization: ' + authHeader] : []),
       '--data', jsonBody,
+      url,
+    ];
+    execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && !stdout) { reject(new Error('curl exec failed: ' + (stderr || err.message))); return; }
+      const lines = (stdout || '').trim().split('\n');
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      if (!statusCode || isNaN(statusCode)) {
+        resolve({ status: 0, body: 'curl status invalid (statusLine=' + statusLine + ', stderr=' + (stderr || '') + ')' });
+        return;
+      }
+      resolve({ status: statusCode, body: lines.join('\n') });
+    });
+  });
+}
+
+// Multipart file upload — used for posting evidence CSVs to Vanta documents.
+function curlUploadFile(url, filePath, mimeType, authHeader, maxTimeSec = 30) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-s', '-S', '-w', '\n%{http_code}',
+      '--max-time', String(maxTimeSec),
+      '-X', 'POST',
+      '-H', 'Authorization: ' + authHeader,
+      '-F', `file=@${filePath};type=${mimeType}`,
       url,
     ];
     execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -2396,6 +2424,132 @@ async function handleVantaProbe(context, req) {
 }
 
 /* ============================================================
+   VANTA EVIDENCE PUSH
+   Generates a CSV summary of a completed review cycle and uploads
+   it to the matching Vanta document as audit evidence. Called from
+   the "Push to Vanta" button on Firewall and Identity review pages.
+
+   Vanta document IDs (set once, stable):
+     firewall       → annual-firewall-review
+     azure-roles    → 698b4d03761b619ef9429b85  (Privileged Access Review)
+     security-groups → TODO: set once document ID is confirmed in Vanta
+   ============================================================ */
+
+const VANTA_DOCS = {
+  'firewall':        'annual-firewall-review',
+  'azure-roles':     '698b4d03761b619ef9429b85',
+  'security-groups': null, // TODO: paste document ID once found in Vanta
+};
+
+// Escapes a value for CSV — wraps in quotes if it contains commas, quotes, or newlines.
+function csvEsc(val) {
+  if (val == null) return '';
+  const s = String(val);
+  return (s.includes(',') || s.includes('"') || s.includes('\n'))
+    ? '"' + s.replace(/"/g, '""') + '"'
+    : s;
+}
+
+function generateFirewallCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const rules   = data.rules   || [];
+  const reviews = data.reviews || [];
+  const reviewMap = {};
+  reviews.forEach(r => { reviewMap[r.ruleId] = r; });
+
+  const header = ['Review Date','Rule ID','Platform','Rule Name','Direction','Action','Compliance','Last Reviewed By','Last Reviewed At','Justification'];
+  const rows = rules.map(r => {
+    const rev = reviewMap[r.ruleId] || {};
+    return [date, r.ruleId, r.platform, r.name, r.direction, r.action, r.compliance,
+            rev.lastReviewedBy || r.updatedBy || '', rev.lastReviewedAt || r.updatedAt || '',
+            r.justification || ''].map(csvEsc).join(',');
+  });
+  return [header.join(','), ...rows].join('\n');
+}
+
+function generateAzureRolesCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const reviews = data.roleReviews || [];
+  const header  = ['Review Date','Principal Name','Principal Email','Role Name','Action Taken','Reviewed By','Reviewed At'];
+  const rows = reviews.map(r =>
+    [date, r.memberName, r.memberUpn, r.roleName, r.action, r.createdBy, r.createdAt].map(csvEsc).join(',')
+  );
+  return [header.join(','), ...rows].join('\n');
+}
+
+function generateSecurityGroupsCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const reviews = data.reviews || [];
+  const header  = ['Review Date','Group Name','Compliance Outcome','Reviewed By','Reviewed At','Notes'];
+  const rows = reviews.map(r =>
+    [date, r.displayName || r.groupId, r.compliance || r.outcome, r.createdBy, r.createdAt, r.notes || ''].map(csvEsc).join(',')
+  );
+  return [header.join(','), ...rows].join('\n');
+}
+
+async function handleVantaPush(context, req) {
+  const type  = (req.query.type || '').toLowerCase();
+  const docId = VANTA_DOCS[type];
+
+  if (!type || !(type in VANTA_DOCS)) {
+    context.res = { status: 400, body: JSON.stringify({ error: `type must be one of: ${Object.keys(VANTA_DOCS).join(', ')}` }) };
+    return;
+  }
+  if (!docId) {
+    context.res = { status: 503, body: JSON.stringify({ error: `Document ID for '${type}' not yet configured — set it in VANTA_DOCS in api/db/index.js` }) };
+    return;
+  }
+
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+
+  try {
+    const token = await getVantaToken();
+    const date  = new Date().toISOString().slice(0, 10);
+    let csvContent, filename;
+
+    if (type === 'firewall') {
+      const data = await loadStore(target, 'firewall-data');
+      csvContent = generateFirewallCsv(data || {});
+      filename   = `firewall-review-${date}.csv`;
+    } else if (type === 'azure-roles') {
+      const data = await loadStore(target, 'identity-data');
+      csvContent = generateAzureRolesCsv(data || {});
+      filename   = `azure-roles-review-${date}.csv`;
+    } else {
+      const data = await loadStore(target, 'identity-data');
+      csvContent = generateSecurityGroupsCsv(data || {});
+      filename   = `security-groups-review-${date}.csv`;
+    }
+
+    // Write to temp file so curl can upload it as multipart
+    const tmpPath = path.join(os.tmpdir(), filename);
+    fs.writeFileSync(tmpPath, csvContent, 'utf8');
+
+    let vantaStatus, vantaBody;
+    try {
+      const res = await curlUploadFile(
+        `https://api.vanta.com/v1/documents/${docId}/uploads`,
+        tmpPath, 'text/csv', 'Bearer ' + token, 30
+      );
+      vantaStatus = res.status;
+      try { vantaBody = JSON.parse(res.body); } catch (e) { vantaBody = res.body.slice(0, 400); }
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch (e) {}
+    }
+
+    const success = vantaStatus === 200 || vantaStatus === 201;
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ success, vantaStatus, vantaResponse: vantaBody, filename, documentId: docId }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    MAIN HANDLER
    ============================================================ */
 
@@ -2470,6 +2624,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'vanta-probe') {
         await handleVantaProbe(context, req);
+        return;
+      }
+      if (action === 'vanta-push') {
+        await handleVantaPush(context, req);
         return;
       }
       if (action === 'auto-sync') {
