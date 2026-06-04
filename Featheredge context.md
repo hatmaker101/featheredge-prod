@@ -249,41 +249,45 @@ Both pages share `renderGenAiQueueTable()` which normalises both OneAPI camelCas
 
 ---
 
-### Ingest paths investigated (2026-06-02 / 2026-06-03) — all blocked
+### Ingest paths investigated (2026-06-02 / 2026-06-04) — all blocked
 
 **Path 1 — OneAPI Bearer token pull (`genai-ingest` action)**
 - Endpoint confirmed: `POST https://api.zsapi.net/private/zia/zsapi/v1/transactionData/webRequest`
-- Auth in browser: Bearer token ✓
-- Our OAuth2 client credentials token: `401 unauthorized`
-- ZINSIGHTS Reader role IS assigned to the client in ZIdentity
-- GraphQL probe: 4 endpoints exist (`api.zsapi.net/graphql`, `zinsights/graphql`, etc.) all return `401`
-- Scope variants tried (all rejected 400 by ZIdentity): `ZINSIGHTS_Reader`, `ZINSIGHTS Reader`, `Role:ZINSIGHTS Reader`, `zinsights`, `ZINSIGHTS`
-- Conclusion: `/private/` path requires user-session Bearer token, not client credentials. No public API equivalent.
+- Auth in browser: Bearer token ✓ — our OAuth2 client credentials token: `401 unauthorized`
+- ZINSIGHTS Reader role IS assigned in ZIdentity. All scope variants rejected 400.
+- Conclusion: `/private/` path requires user-session Bearer token, not client credentials.
 
-**Path 2 — NSS HTTP feed → Azure SWA**
-- NSS HTTP feed built and configured. Feed requires an NSS Server object (field uneditable after creation).
-- NSS Server generates a `.crt` + `.key` (server cert + private key) — this is a **client certificate** Zscaler presents on every outbound HTTP request.
-- Azure SWA managed functions cannot validate inbound client certificates (mTLS not supported at that layer).
-- Result: TLS handshake fails → 408 timeout on both custom domain and default `azurestaticapps.net` URL.
-- The `handleNssIngest` receiver IS built and deployed — it will work if the mTLS issue is resolved upstream (e.g., via Azure APIM or Application Gateway in front of SWA).
+**Path 2 — NSS HTTP feed → Azure SWA (direct)**
+- NSS Server required to create feed (field uneditable). Generates `.crt`/`.key` client cert.
+- SWA cannot validate mTLS client certs. Result: 408 on both custom domain and default URL.
 
-**Path 3 — XLSX manual import**
-- **Live and working.** Available under DLP Audit → Manual Import.
+**Path 3 — NSS HTTP feed → Azure APIM → SWA**
+- APIM Consumption tier created (`featheredge-apim`).
+- Zscaler `.cer` cert uploaded. Named value `featheredge-cron-secret` configured.
+- API `NSS Ingest` created with POST operation `/ingest`, suffix `nss`.
+- Policy: validates client cert by thumbprint, injects cron secret header, rewrites URL to `/api/db?action=nss-ingest`.
+- NSS feed updated to `https://featheredge-apim.azure-api.net/nss/ingest`.
+- Result: still 408. `httpbin.org` also 408. **Zscaler NSS HTTP feed cannot make outbound connections to any external URL regardless of destination.** Not an Azure or cert issue — Zscaler-side network/config problem.
+- **Action needed:** Zscaler support ticket. Tell them NSS HTTP feed Test Connectivity returns 408 against all external URLs including httpbin.org. Ask whether Cloud NSS outbound delivery requires a firewall rule, feature flag, or additional configuration on the account.
+
+**Path 4 — XLSX manual import**
+- **Live and working today.** DLP Audit → Manual Import.
 - Export from Zscaler: Analytics → Web Insights → filter Prompt is not null → Export XLSX.
 - Prompt column stripped client-side via SheetJS before any data reaches the server.
 
-### Path forward — Azure Event Hub (~$10/month)
+### Azure infrastructure built and ready
 
-Zscaler has native Event Hub integration. Event Hub accepts Zscaler's NSS cert/mTLS natively. An Azure Function triggered by Event Hub would receive the batches, strip prompt, and upsert to `genai-audit-queue.json`. No SWA TLS limitations.
+Everything is deployed — it just needs Zscaler's outbound connectivity fixed:
 
-**Prerequisites:**
-1. Create Azure Event Hub namespace + hub (~15 min in Azure portal)
-2. In Zscaler NSS feed, change destination type to Azure Event Hub and provide the connection string
-3. Add an Event Hub-triggered function to the repo (separate from the HTTP function)
+| Resource | Purpose | Status |
+|---|---|---|
+| `handleNssIngest` in SWA function | Receives, validates, strips, upserts NSS batches | Built and deployed |
+| APIM `featheredge-apim` | Validates Zscaler client cert, injects cron secret, proxies to SWA | Configured |
+| APIM API `NSS Ingest` | POST `https://featheredge-apim.azure-api.net/nss/ingest` | Configured |
+| `genai-audit-queue.json` Cosmos doc | Stores GenAI metadata records | Ready |
+| GenAI Queue UI (DLP sidebar) | Sortable review queue with disposition | Live |
 
-**Other notes:**
-- SWA `/api/db` route changed to `anonymous` (2026-06-03) — function handles its own auth. This also unblocked the cron sync.
-- `nss-ingest` action and `handleNssIngest` function are in place — if Azure APIM/AppGateway is ever added in front of SWA to handle mTLS, the receiver is ready.
+Once Zscaler support resolves outbound connectivity, point the NSS feed at `https://featheredge-apim.azure-api.net/nss/ingest` and it flows through end-to-end.
 
 ### PHI acceptance gate
 
@@ -305,4 +309,4 @@ Always provide:
 
 ---
 
-*Last updated 2026-06-03 — All automated GenAI ingest paths exhausted (Bearer token rejected, NSS mTLS incompatible with SWA). XLSX Manual Import is live production path. Azure Event Hub is the right long-term automated path (~$10/month). SWA /api/db route unblocked (anonymous). Next: Zscaler DLP policy workflow.*
+*Last updated 2026-06-04 — APIM built and configured but NSS HTTP feed 408s against every external URL including httpbin — Zscaler-side outbound issue, needs support ticket. All Azure infra is ready. XLSX manual import is production path. Moving on to Zscaler DLP policy workflow.*
