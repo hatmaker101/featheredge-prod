@@ -2377,11 +2377,18 @@ async function handleVantaProbe(context, req) {
     let parsed;
     try { parsed = JSON.parse(res.body); } catch (e) { parsed = { raw: res.body.slice(0, 1000) }; }
 
-    // Return raw so we can see Vanta's exact response structure
+    const arr = parsed?.results?.data || [];
+    const docs = arr.map(d => ({
+      id:          d.id,
+      title:       d.title,
+      category:    d.category,
+      uploadStatus: d.uploadStatus,
+      url:         d.url,
+    }));
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw: parsed }),
+      body: JSON.stringify({ total: docs.length, docs }),
     };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
