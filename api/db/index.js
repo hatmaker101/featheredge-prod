@@ -89,7 +89,7 @@ function curlPostJson(url, jsonBody, authHeader, maxTimeSec = 30) {
       '-X', 'POST',
       '-H', 'Content-Type: application/json',
       '-H', 'Accept: application/json',
-      '-H', 'Authorization: ' + authHeader,
+      ...(authHeader ? ['-H', 'Authorization: ' + authHeader] : []),
       '--data', jsonBody,
       url,
     ];
@@ -2314,6 +2314,90 @@ async function handleZiaIncidentsProbe(context, req) {
 }
 
 /* ============================================================
+   VANTA INTEGRATION
+   Pushes review evidence from Featheredge into existing Vanta
+   documents so audit evidence collection is automated after
+   each Firewall or Azure role review cycle.
+
+   Auth: OAuth2 client credentials (VANTA_CLIENT_ID / VANTA_CLIENT_SECRET).
+   Token endpoint: POST https://api.vanta.com/oauth/token (JSON body).
+   IMPORTANT: Vanta allows only ONE active token per application.
+   Requesting a new token revokes the previous one. The module-level
+   cache prevents redundant requests on warm function invocations.
+
+   Env vars required:
+     VANTA_CLIENT_ID      OAuth2 client ID from Vanta Developer Console
+     VANTA_CLIENT_SECRET  OAuth2 client secret from Vanta Developer Console
+   ============================================================ */
+
+let cachedVantaToken = null;
+let cachedVantaTokenExpiry = 0;
+
+async function getVantaToken() {
+  const now = Date.now();
+  if (cachedVantaToken && now < cachedVantaTokenExpiry - 60_000) return cachedVantaToken;
+
+  const clientId     = process.env.VANTA_CLIENT_ID;
+  const clientSecret = process.env.VANTA_CLIENT_SECRET;
+  if (!clientId || !clientSecret) throw new Error('VANTA_CLIENT_ID and VANTA_CLIENT_SECRET are required');
+
+  // Credentials are passed in the JSON body — no Authorization header on the token request.
+  const body = JSON.stringify({
+    grant_type:    'client_credentials',
+    client_id:     clientId,
+    client_secret: clientSecret,
+    scope:         'vanta-api.all:read vanta-api.documents:upload',
+  });
+  const res = await curlPostJson('https://api.vanta.com/oauth/token', body, '', 15);
+  if (res.status !== 200) throw new Error(`Vanta token request failed: HTTP ${res.status} — ${res.body.slice(0, 300)}`);
+  let parsed;
+  try { parsed = JSON.parse(res.body); } catch (e) { throw new Error('Vanta token response not JSON'); }
+  if (!parsed.access_token) throw new Error('No access_token in Vanta token response');
+
+  cachedVantaToken = parsed.access_token;
+  cachedVantaTokenExpiry = now + (parsed.expires_in || 3600) * 1000;
+  return cachedVantaToken;
+}
+
+/* Lists Vanta documents with their IDs, names, framework associations,
+   and control links. Used for discovery so we know which document IDs
+   to target when uploading evidence. */
+async function handleVantaProbe(context, req) {
+  try {
+    const token = await getVantaToken();
+    const res = await curlGet(
+      'https://api.vanta.com/v1/documents?pageSize=100',
+      { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' },
+      15
+    );
+    if (res.status !== 200) {
+      context.res = { status: res.status, body: res.body.slice(0, 500) };
+      return;
+    }
+    let parsed;
+    try { parsed = JSON.parse(res.body); } catch (e) { parsed = { raw: res.body.slice(0, 1000) }; }
+
+    // Return a simplified list so it's easy to read in the browser console
+    const docs = (parsed.data || parsed.results || parsed.documents || []).map(d => ({
+      id:          d.id,
+      name:        d.name || d.displayName,
+      description: d.description,
+      status:      d.status,
+      controls:    (d.controls || d.linkedControls || []).map(c => c.id || c.controlId || c),
+      frameworks:  (d.frameworks || []).map(f => f.id || f),
+    }));
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ total: docs.length, docs, raw: parsed.data ? undefined : parsed }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    MAIN HANDLER
    ============================================================ */
 
@@ -2384,6 +2468,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'zinsights-graphql-probe') {
         await handleZinsightsGraphqlProbe(context, req);
+        return;
+      }
+      if (action === 'vanta-probe') {
+        await handleVantaProbe(context, req);
         return;
       }
       if (action === 'auto-sync') {
