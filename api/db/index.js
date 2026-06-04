@@ -2438,7 +2438,7 @@ async function handleVantaProbe(context, req) {
 const VANTA_DOCS = {
   'firewall':        'annual-firewall-review',
   'azure-roles':     '698b4d03761b619ef9429b85',
-  'security-groups': null, // TODO: paste document ID once found in Vanta
+  'security-groups': 'access-reviews', // Proof of completed access review
 };
 
 // Escapes a value for CSV — wraps in quotes if it contains commas, quotes, or newlines.
