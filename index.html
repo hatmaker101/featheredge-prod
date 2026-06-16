@@ -3995,10 +3995,33 @@
       }
       const filteredCount = rows.length;
       const shown = rows.slice(0, activityFilter.limit);
+      const due = getReviewsDue();
 
       c.innerHTML = `
         <div class="section-title">Activity Log</div>
         <div class="section-sub">Append-only audit trail of every review, finding, change request and sync across all products — SOC 2 evidence of control operation.</div>
+        <div class="hh-card" style="margin-bottom:16px;">
+          <div class="hh-card-header">
+            <span class="hh-card-title">🔁 Re-attestation</span>
+            <span style="font-size:12px;color:var(--hh-text-light);">Review cadence
+              <input type="number" min="1" value="${getReviewCadence()}" class="hh-input" style="width:64px;display:inline-block;margin:0 4px;"
+                onchange="setReviewCadence(this.value); renderActivityLog();"> days</span>
+          </div>
+          <div style="display:flex;gap:24px;flex-wrap:wrap;font-size:13px;align-items:baseline;">
+            <div><strong style="color:var(--hh-danger);font-size:20px;">${due.overdue.length}</strong> overdue / never reviewed</div>
+            <div><strong style="color:#b45309;font-size:20px;">${due.dueSoon.length}</strong> due soon</div>
+            <div><strong style="font-size:20px;">${due.current}</strong> current</div>
+            <div style="color:var(--hh-text-light);">of ${due.total} reviewable items</div>
+          </div>
+          ${due.overdue.length ? `<div style="margin-top:12px;border-top:1px solid var(--hh-border-light);padding-top:10px;">
+            <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Top overdue</div>
+            ${[...due.overdue].sort((a, b) => (b.overdueDays || 99999) - (a.overdueDays || 99999)).slice(0, 8).map(i => `
+              <div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;">
+                <span><span class="hh-badge hh-badge-neutral">${escapeHtml(i.product)}</span> ${escapeHtml(i.type)}: ${escapeHtml(i.name)}</span>
+                <span style="color:var(--hh-danger);">${i.state === 'never' ? 'never reviewed' : 'overdue ' + i.overdueDays + 'd'}</span>
+              </div>`).join('')}
+          </div>` : ''}
+        </div>
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
             <span class="hh-badge hh-badge-neutral">${total} events</span>
@@ -4055,6 +4078,86 @@
       a.click();
       URL.revokeObjectURL(url);
       showToast('Activity log exported');
+    }
+
+    /* ================================================================
+       RE-ATTESTATION CADENCE — periodic review tracking (cross-product)
+       ----------------------------------------------------------------
+       Reviewed items don't stay "reviewed" forever — SOC 2 expects a
+       recurring cycle. reviewStatus() derives current/due-soon/overdue
+       from a configurable cadence; getReviewsDue() aggregates posture
+       across every reviewable entity for the worklist + exec dashboard.
+       ================================================================ */
+    const REVIEW_CADENCE_DEFAULT = 90;
+    const REVIEW_DUE_SOON_DAYS = 14;
+
+    function getReviewCadence() {
+      const v = parseInt(localStorage.getItem('fe_review_cadence'), 10);
+      return (v && v > 0) ? v : REVIEW_CADENCE_DEFAULT;
+    }
+    function setReviewCadence(n) {
+      const v = parseInt(n, 10);
+      if (!v || v < 1) return;
+      localStorage.setItem('fe_review_cadence', String(v));
+      logActivity({ product: 'Platform', action: 'Cadence changed', severity: 'info', detail: `Review cadence set to ${v} days` });
+    }
+
+    // Review status from the last review date (ISO string) or null.
+    function reviewStatus(lastReviewedAt) {
+      const cadence = getReviewCadence();
+      if (!lastReviewedAt) return { state: 'never', label: 'Never reviewed', cls: 'hh-badge-danger', overdueDays: null, dueDate: null };
+      const last = new Date(lastReviewedAt).getTime();
+      if (isNaN(last)) return { state: 'never', label: 'Never reviewed', cls: 'hh-badge-danger', overdueDays: null, dueDate: null };
+      const due = last + cadence * 86400000;
+      const now = Date.now();
+      const daysToDue = Math.floor((due - now) / 86400000);
+      if (now > due) return { state: 'overdue', label: `Overdue ${Math.abs(daysToDue)}d`, cls: 'hh-badge-danger', overdueDays: Math.abs(daysToDue), dueDate: new Date(due).toISOString() };
+      if (daysToDue <= REVIEW_DUE_SOON_DAYS) return { state: 'due-soon', label: `Due ${daysToDue}d`, cls: 'hh-badge-warning', overdueDays: 0, dueDate: new Date(due).toISOString() };
+      return { state: 'current', label: 'Current', cls: 'hh-badge-success', overdueDays: 0, dueDate: new Date(due).toISOString() };
+    }
+    function reviewStatusBadge(lastReviewedAt) {
+      const s = reviewStatus(lastReviewedAt);
+      return `<span class="hh-badge ${s.cls}" title="${s.dueDate ? 'Next review due ' + fmtDate(s.dueDate) : 'No prior review'}">${s.label}</span>`;
+    }
+
+    // Resolve an entity's last review date: explicit field, else newest matching review.
+    function lastReviewDate(entity, reviews, matchFn) {
+      if (entity.lastReviewedAt) return entity.lastReviewedAt;
+      const rel = (reviews || []).filter(matchFn);
+      if (!rel.length) return null;
+      return rel.reduce((a, b) => (new Date(a.createdAt) > new Date(b.createdAt) ? a : b)).createdAt;
+    }
+    // Cross-product review posture. Consumed by the Activity worklist + Exec dashboard.
+    function getReviewsDue() {
+      const items = [];
+      const add = (product, type, name, lastReviewedAt) => {
+        const s = reviewStatus(lastReviewedAt);
+        items.push({ product, type, name: name || '—', lastReviewedAt, state: s.state, overdueDays: s.overdueDays });
+      };
+      for (const r of (data.rules || [])) {
+        if (r.compliance === 'Stale') continue;
+        add('Firewall', 'Rule', r.name || r.ruleId, lastReviewDate(r, data.reviews, rv => rv.ruleInternalId === r.id || (rv.ruleId && rv.ruleId === r.ruleId)));
+      }
+      for (const g of (idData.groups || [])) {
+        if (g.compliance === 'Stale') continue;
+        add('Identity', 'Group', g.displayName, lastReviewDate(g, idData.reviews, rv => rv.groupId === g.groupId));
+      }
+      for (const ra of (idData.roles || [])) {
+        if (ra.compliance === 'Stale') continue;
+        add('Identity', 'Role', `${ra.principalName} — ${ra.roleName}`, ra.lastReviewedAt || null);
+      }
+      for (const a of (idData.externalAccounts || [])) {
+        if (a.compliance === 'Stale') continue;
+        add('Identity', 'Guest', a.displayName, lastReviewDate(a, idData.reviews, rv => rv.accountId === a.accountId));
+      }
+      for (const p of (dlpData.policies || [])) {
+        if (p.compliance === 'Stale') continue;
+        add('DLP', 'Policy', p.name, lastReviewDate(p, dlpData.reviews, rv => rv.policyId === (p.policyId || p.ruleId)));
+      }
+      const overdue = items.filter(i => i.state === 'overdue' || i.state === 'never');
+      const dueSoon = items.filter(i => i.state === 'due-soon');
+      const current = items.filter(i => i.state === 'current');
+      return { items, overdue, dueSoon, current: current.length, total: items.length };
     }
 
     async function saveDlpData() {
@@ -4441,7 +4544,7 @@
                     <td style="text-align:right;">${g.memberCount ?? (g.members||[]).length}</td>
                     <td style="text-align:right;">${g.ownerCount ?? (g.owners||[]).length}</td>
                     <td><span class="hh-badge ${compClass}">${comp}</span></td>
-                    <td style="font-size:12px;color:var(--hh-text-light);">${lastReview ? fmtDate(lastReview.createdAt) : '—'}</td>
+                    <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${g.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
                     <td>
                       <button class="hh-btn hh-btn-sm" onclick="loadGroupMembersInline('${g.groupId}', this)">${g.membersLoaded ? '🔄' : '📥 Load Members'}</button>
                       <button class="hh-btn hh-btn-sm" onclick="openIdReviewModal('${g.groupId}')">Review</button>
@@ -5040,7 +5143,7 @@
                     <td style="font-size:12px;">${signInLabel}</td>
                     <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
                     <td><span class="hh-badge ${compClass}">${comp}</span></td>
-                    <td style="font-size:12px;color:var(--hh-text-light);">${lastReview ? fmtDate(lastReview.createdAt) : '—'}</td>
+                    <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${a.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
                     <td style="white-space:nowrap;">
                       <button class="hh-btn hh-btn-sm" onclick="openIdExtReviewModal('${a.accountId}')">Review</button>
                       <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagExternalAccount('${a.accountId}')">Flag</button>
@@ -5070,6 +5173,10 @@
       for (const inc of incoming) {
         const existing = idData.externalAccounts.find(a => a.accountId === inc.accountId);
         if (existing) {
+          // Capture prior state to detect material changes since last review
+          const prevEnabled = existing.accountEnabled;
+          const prevDormant = existing.dormantDays;
+          const wasReviewed = existing.compliance === 'Compliant';
           // Refresh synced fields, preserve compliance + review state
           Object.assign(existing, {
             displayName: inc.displayName,
@@ -5086,6 +5193,19 @@
             lastSyncedAt: now
           });
           if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+          // Re-attestation: a previously-approved guest that materially
+          // changed (newly disabled, or newly crossed the dormancy line)
+          // is forced back into review rather than silently staying Compliant.
+          if (wasReviewed) {
+            const newlyDisabled = prevEnabled !== false && inc.accountEnabled === false;
+            const newlyDormant = (prevDormant == null || prevDormant <= EXT_DORMANT_DAYS) && inc.dormantDays != null && inc.dormantDays > EXT_DORMANT_DAYS;
+            if (newlyDisabled || newlyDormant) {
+              existing.compliance = 'Needs Review';
+              existing.autoRevertedAt = now;
+              const reason = newlyDisabled ? 'account disabled' : 'became dormant';
+              logActivity({ product: 'Identity', action: 'Review reopened', severity: 'medium', entityType: 'Guest', entityId: existing.accountId, entityName: existing.displayName, detail: `Re-attestation: ${reason} since last review` });
+            }
+          }
           updated++;
         } else {
           idData.externalAccounts.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
