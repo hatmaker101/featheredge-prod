@@ -2548,6 +2548,12 @@ function handleTokenStatus(context) {
   // Azure (service principal secret expiration is harder to inspect — track separately if you want)
   out.azure = { configured: !!(process.env.AZURE_TENANT_ID && process.env.AZURE_CLIENT_ID && process.env.AZURE_CLIENT_SECRET) };
 
+  // Microsoft Graph uses the same Azure app registration credentials.
+  out.graph = { configured: out.azure.configured };
+
+  // Vanta — OAuth2 client credentials for evidence push.
+  out.vanta = { configured: !!(process.env.VANTA_CLIENT_ID && process.env.VANTA_CLIENT_SECRET) };
+
   // Zscaler ZIA — OAuth2 client credentials. Secrets don't auto-expire short-term,
   // but ZIdentity admins can set expiration policies. Surface configuration only.
   out.zscaler = { configured: !!(process.env.ZSCALER_CLIENT_ID && process.env.ZSCALER_CLIENT_SECRET && process.env.ZSCALER_VANITY_DOMAIN && process.env.ZSCALER_CLOUD) };

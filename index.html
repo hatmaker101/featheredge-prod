@@ -346,6 +346,9 @@
     <button class="fe-toptab" data-product="activity" onclick="showProduct('activity')">
       📜 Activity Log
     </button>
+    <button class="fe-toptab" data-product="health" onclick="showProduct('health')">
+      🩺 Sync Health
+    </button>
   </nav>
 
   <!-- Loading state -->
@@ -464,6 +467,15 @@
   <div id="activityLayout" style="display: none;" data-product-area="activity">
     <main class="hh-sidebar-content" id="activityPageContent" style="max-width: none; padding: 24px 32px;">
       <!-- Activity log renders here -->
+    </main>
+  </div>
+
+  <!-- ========================================================
+       SYNC HEALTH — operational observability
+       ======================================================== -->
+  <div id="healthLayout" style="display: none;" data-product-area="health">
+    <main class="hh-sidebar-content" id="healthPageContent" style="max-width: none; padding: 24px 32px;">
+      <!-- Sync health renders here -->
     </main>
   </div>
 
@@ -932,7 +944,7 @@
     // Live integration status from the server (token-status endpoint).
     // Refreshed on init + when settings page renders. Source of truth for
     // whether FreshService submit / sync buttons should be enabled.
-    let integrationStatus = { azure: { configured: false }, sentinelone: { configured: false }, zscaler: { configured: false }, freshservice: { configured: false } };
+    let integrationStatus = { azure: { configured: false }, sentinelone: { configured: false }, zscaler: { configured: false }, freshservice: { configured: false }, graph: { configured: false }, vanta: { configured: false } };
 
     async function refreshIntegrationStatus() {
       try {
@@ -943,9 +955,32 @@
           azure: s.azure || { configured: false },
           sentinelone: s.sentinelone || { configured: false },
           zscaler: s.zscaler || { configured: false },
-          freshservice: s.freshservice || { configured: false }
+          freshservice: s.freshservice || { configured: false },
+          graph: s.graph || { configured: false },
+          vanta: s.vanta || { configured: false }
         };
       } catch (e) { /* leave stale */ }
+    }
+
+    // fetch() with retry + exponential backoff on transient failures (429 / 5xx /
+    // network). Returns a Response just like fetch so call-sites are unchanged.
+    async function apiFetch(url, opts, tries = 3) {
+      let lastErr;
+      for (let i = 0; i < tries; i++) {
+        try {
+          const res = await fetch(url, opts);
+          if ((res.status === 429 || res.status >= 500) && i < tries - 1) {
+            await new Promise(r => setTimeout(r, 400 * Math.pow(2, i)));
+            continue;
+          }
+          return res;
+        } catch (e) {
+          lastErr = e;
+          if (i < tries - 1) { await new Promise(r => setTimeout(r, 400 * Math.pow(2, i))); continue; }
+          throw e;
+        }
+      }
+      if (lastErr) throw lastErr;
     }
 
     async function init() {
@@ -1010,6 +1045,7 @@
       reports: 'reportsLayout',
       dlp: 'dlpLayout',
       activity: 'activityLayout',
+      health: 'healthLayout',
     };
 
     function showProduct(product) {
@@ -1052,6 +1088,9 @@
       }
       if (product === 'exec') {
         renderExecDashboard();
+      }
+      if (product === 'health') {
+        renderSyncHealth();
       }
       if (typeof updateNotifBell === 'function') updateNotifBell();
     }
@@ -4631,6 +4670,134 @@
       showToast('Executive summary exported');
     }
 
+    /* ================================================================
+       SYNC HEALTH — operational observability: integration/token status,
+       per-source freshness, credential expiry, and blob-size headroom.
+       ================================================================ */
+    function _blobSizeKb(obj) { try { return Math.round(JSON.stringify(obj).length / 1024); } catch (e) { return 0; } }
+    function _freshness(iso) {
+      if (!iso) return { label: 'Never', cls: 'hh-badge-danger' };
+      const ageH = (Date.now() - new Date(iso).getTime()) / 3600000;
+      if (ageH < 24) return { label: 'Fresh', cls: 'hh-badge-success' };
+      if (ageH < 24 * 7) return { label: 'Aging', cls: 'hh-badge-warning' };
+      return { label: 'Stale', cls: 'hh-badge-danger' };
+    }
+    function _lastSync(hist, match) {
+      const arr = (hist || []).filter(match).sort((a, b) => new Date(b.runAt) - new Date(a.runAt));
+      return arr[0] || null;
+    }
+
+    async function renderSyncHealth() {
+      const c = document.getElementById('healthPageContent');
+      if (!c) return;
+      await refreshIntegrationStatus();
+
+      const s1 = integrationStatus.sentinelone || {};
+      const integ = [
+        { name: 'Azure / Microsoft Graph', ok: !!(integrationStatus.azure.configured || integrationStatus.graph.configured) },
+        { name: 'SentinelOne', ok: !!s1.configured, expiry: s1.level ? { level: s1.level, daysLeft: s1.daysLeft } : null },
+        { name: 'Zscaler ZIA', ok: !!integrationStatus.zscaler.configured },
+        { name: 'Freshservice', ok: !!integrationStatus.freshservice.configured },
+        { name: 'Vanta', ok: !!integrationStatus.vanta.configured }
+      ];
+
+      const sources = [
+        { name: 'Firewall — Azure NSG', last: _lastSync(data.syncHistory, s => s.platform === 'Azure NSG') },
+        { name: 'Firewall — SentinelOne', last: _lastSync(data.syncHistory, s => s.platform === 'SentinelOne') },
+        { name: 'Firewall — Zscaler', last: _lastSync(data.syncHistory, s => s.platform === 'Zscaler') },
+        { name: 'Identity — Groups', last: _lastSync(idData.syncHistory, s => !s.kind) },
+        { name: 'Identity — Azure Roles', last: _lastSync(idData.rolesyncHistory, () => true) },
+        { name: 'Identity — External Access', last: _lastSync(idData.syncHistory, s => s.kind === 'external') },
+        { name: 'Identity — App Registrations', last: _lastSync(idData.syncHistory, s => s.kind === 'apps') },
+        { name: 'Identity — Auth Posture', last: _lastSync(idData.syncHistory, s => s.kind === 'authposture') },
+        { name: 'DLP — Policies', last: _lastSync(dlpData.syncHistory, () => true) }
+      ];
+      const staleCount = sources.filter(s => _freshness(s.last && s.last.runAt).label === 'Stale').length;
+
+      // Credential expiry rollup from app registrations
+      const expiringApps = (idData.apps || []).filter(a => a.expiredCount > 0 || a.expiringCount > 0)
+        .sort((a, b) => (a.soonestExpiry ? new Date(a.soonestExpiry) : Infinity) - (b.soonestExpiry ? new Date(b.soonestExpiry) : Infinity)).slice(0, 12);
+
+      // Storage headroom (Cosmos 2 MB / doc)
+      const blobs = [
+        { name: 'firewall-data', kb: _blobSizeKb(data) },
+        { name: 'identity-data', kb: _blobSizeKb(idData) },
+        { name: 'dlp-data', kb: _blobSizeKb(dlpData) },
+        { name: 'activity-log', kb: _blobSizeKb(activityData) },
+        { name: 'posture-history', kb: _blobSizeKb(postureHistory) }
+      ];
+      const LIMIT_KB = 2048;
+
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Sync Health</span>${staleCount ? `<span class="hh-badge hh-badge-danger">${staleCount} stale</span>` : '<span class="hh-badge hh-badge-success">All current</span>'}</div>
+          <div class="hh-toolbar-group"><button class="hh-btn" onclick="renderSyncHealth()">🔄 Refresh</button></div>
+        </div>
+        <div class="section-sub">Integration connectivity, data freshness, credential expiry and storage headroom.</div>
+
+        <div class="hh-grid hh-grid-2" style="margin-bottom:16px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">🔌 Integrations</span></div>
+            <table class="hh-table">
+              <tbody>${integ.map(i => {
+                let extra = '';
+                if (i.expiry) {
+                  const lv = i.expiry.level;
+                  const cls = lv === 'expired' || lv === 'critical' ? 'hh-badge-danger' : lv === 'warning' ? 'hh-badge-warning' : 'hh-badge-neutral';
+                  extra = ` <span class="hh-badge ${cls}">${lv === 'expired' ? 'token expired' : (i.expiry.daysLeft != null ? 'token ' + i.expiry.daysLeft + 'd left' : lv)}</span>`;
+                }
+                return `<tr><td>${escapeHtml(i.name)}</td><td style="text-align:right;">${i.ok ? '<span class="hh-badge hh-badge-success">Configured</span>' : '<span class="hh-badge hh-badge-neutral">Not configured</span>'}${extra}</td></tr>`;
+              }).join('')}</tbody>
+            </table>
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">💾 Storage Headroom</span><span style="font-size:12px;color:var(--hh-text-light);">Cosmos limit 2 MB / doc</span></div>
+            <div style="display:flex;flex-direction:column;gap:10px;padding:8px 0;">
+              ${blobs.map(b => {
+                const pct = Math.min(100, Math.round(b.kb / LIMIT_KB * 100));
+                const col = pct > 75 ? 'var(--hh-danger,#dc2626)' : pct > 50 ? '#b45309' : 'var(--hh-primary,#2563eb)';
+                return `<div>
+                  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;"><span class="mono">${b.name}</span><span>${b.kb} KB${pct > 75 ? ' ⚠' : ''}</span></div>
+                  <div style="background:var(--hh-border-light,#eee);height:7px;border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${col};"></div></div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="hh-card" style="margin-bottom:16px;">
+          <div class="hh-card-header"><span class="hh-card-title">📡 Data Freshness</span></div>
+          <table class="hh-table">
+            <thead><tr><th>Source</th><th>Last Sync</th><th>Freshness</th><th>By</th><th style="text-align:right;">Errors</th></tr></thead>
+            <tbody>${sources.map(s => {
+              const fr = _freshness(s.last && s.last.runAt);
+              return `<tr>
+                <td>${escapeHtml(s.name)}</td>
+                <td style="font-size:12px;">${s.last ? fmtDateTime(s.last.runAt) : '<span style="color:var(--hh-text-light);">never</span>'}</td>
+                <td><span class="hh-badge ${fr.cls}">${fr.label}</span></td>
+                <td style="font-size:12px;color:var(--hh-text-light);">${s.last ? escapeHtml(s.last.triggeredBy || '—') : '—'}</td>
+                <td style="text-align:right;">${s.last && s.last.errors ? `<span class="hh-badge hh-badge-danger">${s.last.errors}</span>` : '0'}</td>
+              </tr>`;
+            }).join('')}</tbody>
+          </table>
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">🔑 Credential Expiry (App Registrations)</span></div>
+          ${expiringApps.length === 0
+            ? '<div class="hh-state" style="padding:20px;"><span>No expired or soon-to-expire app credentials. Sync App Registrations to refresh.</span></div>'
+            : `<table class="hh-table">
+                <thead><tr><th>App</th><th>Soonest Expiry</th><th>Status</th></tr></thead>
+                <tbody>${expiringApps.map(a => `<tr>
+                  <td>${escapeHtml(a.displayName)}</td>
+                  <td style="font-size:12px;">${a.soonestExpiry ? fmtDate(a.soonestExpiry) : '—'}</td>
+                  <td>${a.expiredCount > 0 ? `<span class="hh-badge hh-badge-danger">${a.expiredCount} expired</span>` : ''} ${a.expiringCount > 0 ? `<span class="hh-badge hh-badge-warning">${a.expiringCount} expiring &lt;30d</span>` : ''}</td>
+                </tr>`).join('')}</tbody>
+              </table>`}
+        </div>
+      `;
+    }
+
     async function saveDlpData() {
       try { await DlpStorage.save(dlpData); }
       catch (e) { showToast('Failed to save DLP data'); throw e; }
@@ -5648,7 +5815,7 @@
 
     /* ---- Guest account sync — shared merge + two entry points ---- */
     async function fetchAndMergeGuests() {
-      const res = await fetch('/api/db?action=graph-guests');
+      const res = await apiFetch('/api/db?action=graph-guests');
       if (!res.ok) throw new Error('Proxy returned ' + res.status);
       const payload = await res.json();
       if (payload.error) throw new Error(payload.error);
@@ -5925,7 +6092,7 @@
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing app registrations from Microsoft Graph…');
       try {
-        const res = await fetch('/api/db?action=graph-apps');
+        const res = await apiFetch('/api/db?action=graph-apps');
         if (!res.ok) throw new Error('Proxy returned ' + res.status);
         const payload = await res.json();
         if (payload.error) throw new Error(payload.error);
@@ -6130,7 +6297,7 @@
       try {
         // Conditional Access
         try {
-          const r = await fetch('/api/db?action=graph-ca-policies'); const p = await r.json();
+          const r = await apiFetch('/api/db?action=graph-ca-policies'); const p = await r.json();
           if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
           const prev = (idData.caPolicies || []).map(x => ({ policyId: x.policyId, displayName: x.displayName, state: x.state, requiresMfa: x.requiresMfa }));
           idData.caPolicies = p.policies || [];
@@ -6149,13 +6316,13 @@
         } catch (e) { errs.push('CA: ' + e.message); }
         // MFA registration
         try {
-          const r = await fetch('/api/db?action=graph-mfa'); const p = await r.json();
+          const r = await apiFetch('/api/db?action=graph-mfa'); const p = await r.json();
           if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
           idData.mfaSummary = { ...p.summary, syncedAt: now };
         } catch (e) { errs.push('MFA: ' + e.message); }
         // Internal member accounts
         try {
-          const r = await fetch('/api/db?action=graph-members'); const p = await r.json();
+          const r = await apiFetch('/api/db?action=graph-members'); const p = await r.json();
           if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
           const incoming = p.accounts || [];
           const prev = (idData.memberAccounts || []).map(a => ({ accountId: a.accountId, displayName: a.displayName, accountEnabled: a.accountEnabled }));
