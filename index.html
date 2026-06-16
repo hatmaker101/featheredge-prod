@@ -3947,6 +3947,13 @@
           }
         }
       }
+      // This load is async and not awaited by init(). If the user is already
+      // viewing an identity page (e.g. they refreshed straight onto it), the
+      // page rendered before idData was populated — re-render it now.
+      if (currentProduct === 'identity') {
+        const c = document.getElementById('idPageContent');
+        if (c) showIdPage(currentIdPage);
+      }
     }
     // Load identity data in the background on startup
     initIdentity();
