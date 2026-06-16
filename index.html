@@ -328,9 +328,8 @@
 
   <!-- Suite-level top tabs -->
   <nav class="fe-toptabs" id="feTopTabs">
-    <button class="fe-toptab coming-soon" data-product="exec" onclick="showProduct('exec')">
+    <button class="fe-toptab" data-product="exec" onclick="showProduct('exec')">
       📈 Executive Dashboard
-      <span class="fe-toptab-badge">Soon</span>
     </button>
     <button class="fe-toptab active" data-product="firewall" onclick="showProduct('firewall')">
       🛡️ Firewall Audit
@@ -386,26 +385,10 @@
   <!-- ========================================================
        EXECUTIVE DASHBOARD — placeholder (Push 2+)
        ======================================================== -->
-  <div id="execLayout" style="display: none; padding: 48px 24px;" data-product-area="exec">
-    <div style="max-width: 720px; margin: 0 auto; text-align: center;">
-      <div style="font-size: 64px; margin-bottom: 16px;">📈</div>
-      <h1 style="font-family: var(--hh-font-heading); font-size: 28px; color: var(--hh-dark); margin-bottom: 8px;">Executive Dashboard</h1>
-      <p style="font-size: 16px; color: var(--hh-text-light); margin-bottom: 24px;">
-        Cross-product security posture for leadership and board reporting.
-      </p>
-      <div class="hh-card" style="text-align: left; max-width: 520px; margin: 0 auto;">
-        <div style="font-size: 14px; color: var(--hh-text-light); line-height: 1.7;">
-          <strong style="color: var(--hh-text);">Coming soon. This view will roll up:</strong>
-          <ul style="margin: 12px 0 0 20px; padding: 0;">
-            <li>Open findings + remediation status across all audit products</li>
-            <li>Critical/High risk exposures by source</li>
-            <li>MTTR (mean time to remediate) trends</li>
-            <li>Rule/role/policy review coverage over time</li>
-            <li>PDF and Excel exports for board packets and auditors</li>
-          </ul>
-        </div>
-      </div>
-    </div>
+  <div id="execLayout" style="display: none;" data-product-area="exec">
+    <main class="hh-sidebar-content" id="execPageContent" style="max-width: none; padding: 24px 32px;">
+      <!-- Executive dashboard renders here -->
+    </main>
   </div>
 
   <!-- ========================================================
@@ -989,8 +972,9 @@
 
       await statusPromise;
 
-      // Load the cross-product activity log in the background (non-blocking).
+      // Load the cross-product activity log + posture history (non-blocking).
       loadActivity();
+      loadPostureHistory();
 
       document.getElementById('loadingState').style.display = 'none';
       // Restore last-used product + page from localStorage (UI state only — no PHI/data)
@@ -1063,6 +1047,9 @@
       }
       if (product === 'activity') {
         openActivityLog();
+      }
+      if (product === 'exec') {
+        renderExecDashboard();
       }
       if (typeof updateNotifBell === 'function') updateNotifBell();
     }
@@ -4410,6 +4397,228 @@
     function createDlpFindingTicket(id) {
       const f = dlpData.findings.find(x => x.id === id); if (!f) return;
       createFreshserviceTicket('DLP', f, saveDlpData, () => showDlpPage('dlp-findings'));
+    }
+
+    /* ================================================================
+       EXECUTIVE DASHBOARD — cross-product posture rollup + SOC 2 map
+       + daily posture-history trend. Aggregates Phases 1–5.
+       ================================================================ */
+    const POSTURE_DOC_NAME = 'posture-history';
+    let postureHistory = { snapshots: [] };
+    const PostureStorage = {
+      async load() {
+        try {
+          const res = await fetch(`/api/db?blob=${POSTURE_DOC_NAME}.json`);
+          if (!res.ok) return null;
+          return await res.json();
+        } catch (e) { return null; }
+      },
+      async save(d) {
+        try {
+          await fetch(`/api/db?blob=${POSTURE_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
+        } catch (e) { console.warn('posture save failed', e); }
+      }
+    };
+    async function loadPostureHistory() {
+      const s = await PostureStorage.load();
+      if (s && Array.isArray(s.snapshots)) postureHistory = s;
+    }
+
+    function _bucketCompliance(arr) {
+      const b = { compliant: 0, needsReview: 0, nonCompliant: 0, stale: 0, total: 0 };
+      for (const e of arr) {
+        b.total++;
+        const c = e.compliance || 'Needs Review';
+        if (c === 'Compliant') b.compliant++;
+        else if (c === 'Non-Compliant') b.nonCompliant++;
+        else if (c === 'Stale') b.stale++;
+        else b.needsReview++;
+      }
+      return b;
+    }
+    function _lastSyncOf(hist) {
+      const h = [...(hist || [])].sort((a, b) => new Date(b.runAt) - new Date(a.runAt))[0];
+      return h ? h.runAt : null;
+    }
+    function computeExecPosture() {
+      const products = [
+        { key: 'firewall', name: 'Firewall', entities: data.rules || [], findings: data.findings || [], lastSync: _lastSyncOf(data.syncHistory) },
+        { key: 'identity', name: 'Identity', entities: [...(idData.groups || []), ...(idData.roles || []), ...(idData.externalAccounts || [])], findings: idData.findings || [], lastSync: _lastSyncOf(idData.syncHistory) },
+        { key: 'dlp', name: 'DLP', entities: dlpData.policies || [], findings: dlpData.findings || [], lastSync: _lastSyncOf(dlpData.syncHistory) }
+      ].map(p => ({ ...p, buckets: _bucketCompliance(p.entities), openFindings: (p.findings || []).filter(f => f.status === 'Open' || f.status === 'In Progress').length }));
+
+      const allFindings = [...(data.findings || []), ...(idData.findings || []), ...(dlpData.findings || [])];
+      const openFindings = allFindings.filter(f => f.status === 'Open' || f.status === 'In Progress');
+      const findingsByRisk = { Critical: 0, High: 0, Medium: 0, Low: 0 };
+      for (const f of openFindings) { const r = f.risk || 'Low'; if (findingsByRisk[r] != null) findingsByRisk[r]++; }
+      const totalEntities = products.reduce((s, p) => s + p.buckets.total, 0);
+      const compliant = products.reduce((s, p) => s + p.buckets.compliant, 0);
+      const due = getReviewsDue();
+      const driftHigh = recentDrift(7 * 86400000).filter(e => /high|critical/i.test(e.severity)).length;
+      const seen = getNotifSeen();
+      const unreadAlerts = buildNotifications().filter(n => !seen.has(n.id)).length;
+      return { products, totalEntities, compliant, compliancePct: totalEntities ? Math.round(compliant / totalEntities * 100) : 0, openFindings: openFindings.length, findingsByRisk, due, driftHigh, unreadAlerts };
+    }
+
+    async function recordPostureSnapshot(p) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (postureHistory.snapshots.some(s => s.date === today)) return;
+      postureHistory.snapshots.push({ date: today, totalEntities: p.totalEntities, compliancePct: p.compliancePct, openFindings: p.openFindings, overdue: p.due.overdue.length });
+      if (postureHistory.snapshots.length > 180) postureHistory.snapshots = postureHistory.snapshots.slice(-180);
+      await PostureStorage.save(postureHistory);
+    }
+
+    const SOC2_CONTROLS = [
+      { id: 'CC6.1', name: 'Logical access controls', slug: 'identity', covers: () => (idData.roles || []).length > 0 },
+      { id: 'CC6.2', name: 'Access provisioning & external access', slug: 'identity', covers: () => (idData.externalAccounts || []).length > 0 || (idData.groups || []).length > 0 },
+      { id: 'CC6.3', name: 'Least privilege / privileged access', slug: 'identity', covers: () => (idData.roles || []).some(r => /owner|admin|contributor/i.test(r.roleName || '')) },
+      { id: 'CC6.6', name: 'Network boundary protection', slug: 'firewall', covers: () => (data.rules || []).length > 0 },
+      { id: 'CC6.7', name: 'Data loss prevention', slug: 'dlp', covers: () => (dlpData.policies || []).length > 0 },
+      { id: 'CC7.2', name: 'Change / drift monitoring', slug: 'activity', covers: () => (activityData.events || []).some(e => (e.action || '').startsWith('Drift')) }
+    ];
+
+    function _trendBars(snaps, field) {
+      if (!snaps.length) return '<span style="color:var(--hh-text-light);font-size:12px;">No history yet — a snapshot is recorded once per day.</span>';
+      const recent = snaps.slice(-30);
+      const vals = recent.map(s => s[field] || 0);
+      const max = Math.max(1, ...vals);
+      return `<div style="display:flex;align-items:flex-end;gap:2px;height:48px;">${recent.map(s => {
+        const v = s[field] || 0;
+        const h = Math.round((v / max) * 44) + 2;
+        return `<div title="${s.date}: ${v}" style="flex:1;min-width:3px;height:${h}px;background:var(--hh-primary,#2563eb);opacity:0.75;border-radius:2px;"></div>`;
+      }).join('')}</div>`;
+    }
+
+    function renderExecDashboard() {
+      const c = document.getElementById('execPageContent');
+      if (!c) return;
+      const p = computeExecPosture();
+      recordPostureSnapshot(p); // once/day, fire-and-forget
+
+      const riskColor = { Critical: 'var(--hh-danger,#dc2626)', High: '#ea580c', Medium: '#b45309', Low: 'var(--hh-text-light,#888)' };
+      const covered = SOC2_CONTROLS.filter(ctrl => { try { return ctrl.covers(); } catch (e) { return false; } }).length;
+
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span class="section-title" style="margin-bottom:0;">Executive Dashboard</span>
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn" onclick="exportExecCsv()">📤 Export summary</button>
+            <button class="hh-btn" onclick="window.print()">🖨️ Print / PDF</button>
+          </div>
+        </div>
+        <div class="section-sub">Cross-product security posture for leadership and auditors — generated ${fmtDateTime(new Date().toISOString())}.</div>
+
+        <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
+          <div class="hh-card stat-card stat-mint">
+            <div class="stat-label">Compliance</div>
+            <div class="stat-value">${p.compliancePct}%</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.compliant} of ${p.totalEntities} items</div>
+          </div>
+          <div class="hh-card stat-card stat-danger" style="cursor:pointer;" onclick="showProduct('activity')">
+            <div class="stat-label">Open Findings</div>
+            <div class="stat-value">${p.openFindings}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.findingsByRisk.Critical} critical · ${p.findingsByRisk.High} high</div>
+          </div>
+          <div class="hh-card stat-card stat-warning" style="cursor:pointer;" onclick="showProduct('activity')">
+            <div class="stat-label">Reviews Overdue</div>
+            <div class="stat-value">${p.due.overdue.length}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.due.dueSoon.length} due soon</div>
+          </div>
+          <div class="hh-card stat-card stat-frost">
+            <div class="stat-label">High-Risk Drift (7d)</div>
+            <div class="stat-value">${p.driftHigh}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.unreadAlerts} unread alerts</div>
+          </div>
+        </div>
+
+        <div class="hh-grid hh-grid-2" style="margin-bottom:16px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Posture by Product</span></div>
+            <table class="hh-table">
+              <thead><tr><th>Product</th><th style="text-align:right;">Items</th><th style="text-align:right;">Compliant</th><th style="text-align:right;">Needs Review</th><th style="text-align:right;">Non-Compliant</th><th style="text-align:right;">Open Findings</th><th>Last Sync</th></tr></thead>
+              <tbody>${p.products.map(pr => `
+                <tr style="cursor:pointer;" onclick="showProduct('${pr.key}')">
+                  <td><strong>${pr.name}</strong></td>
+                  <td style="text-align:right;">${pr.buckets.total}</td>
+                  <td style="text-align:right;color:#15803d;">${pr.buckets.compliant}</td>
+                  <td style="text-align:right;color:#b45309;">${pr.buckets.needsReview}</td>
+                  <td style="text-align:right;color:var(--hh-danger,#dc2626);">${pr.buckets.nonCompliant}</td>
+                  <td style="text-align:right;">${pr.openFindings}</td>
+                  <td style="font-size:12px;color:var(--hh-text-light);">${pr.lastSync ? fmtDate(pr.lastSync) : '—'}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Open Findings by Risk</span></div>
+            <div style="display:flex;flex-direction:column;gap:10px;padding:8px 0;">
+              ${['Critical', 'High', 'Medium', 'Low'].map(r => {
+                const n = p.findingsByRisk[r];
+                const pct = p.openFindings ? Math.round(n / p.openFindings * 100) : 0;
+                return `<div>
+                  <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px;"><span>${r}</span><strong>${n}</strong></div>
+                  <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${riskColor[r]};"></div></div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="hh-grid hh-grid-2" style="margin-bottom:16px;">
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">SOC 2 Control Coverage</span><span class="hh-badge hh-badge-neutral">${covered}/${SOC2_CONTROLS.length}</span></div>
+            <table class="hh-table">
+              <thead><tr><th>Control</th><th>Area</th><th>Status</th></tr></thead>
+              <tbody>${SOC2_CONTROLS.map(ctrl => {
+                let ok = false; try { ok = ctrl.covers(); } catch (e) {}
+                return `<tr style="cursor:pointer;" onclick="showProduct('${ctrl.slug}')">
+                  <td><span class="mono">${ctrl.id}</span> ${escapeHtml(ctrl.name)}</td>
+                  <td style="font-size:12px;text-transform:capitalize;">${ctrl.slug}</td>
+                  <td>${ok ? '<span class="hh-badge hh-badge-success">Covered</span>' : '<span class="hh-badge hh-badge-warning">No data</span>'}</td>
+                </tr>`;
+              }).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div class="hh-card">
+            <div class="hh-card-header"><span class="hh-card-title">Trends (last 30 snapshots)</span></div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:4px;">Compliance %</div>
+            ${_trendBars(postureHistory.snapshots, 'compliancePct')}
+            <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Open findings</div>
+            ${_trendBars(postureHistory.snapshots, 'openFindings')}
+          </div>
+        </div>
+      `;
+    }
+
+    function exportExecCsv() {
+      const p = computeExecPosture();
+      const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const lines = [];
+      lines.push('Section,Metric,Value');
+      lines.push(['Summary', 'Compliance %', p.compliancePct].map(esc).join(','));
+      lines.push(['Summary', 'Total items', p.totalEntities].map(esc).join(','));
+      lines.push(['Summary', 'Open findings', p.openFindings].map(esc).join(','));
+      lines.push(['Summary', 'Reviews overdue', p.due.overdue.length].map(esc).join(','));
+      lines.push(['Summary', 'High-risk drift (7d)', p.driftHigh].map(esc).join(','));
+      for (const r of ['Critical', 'High', 'Medium', 'Low']) lines.push(['Open findings by risk', r, p.findingsByRisk[r]].map(esc).join(','));
+      for (const pr of p.products) {
+        lines.push([pr.name, 'Items', pr.buckets.total].map(esc).join(','));
+        lines.push([pr.name, 'Compliant', pr.buckets.compliant].map(esc).join(','));
+        lines.push([pr.name, 'Needs review', pr.buckets.needsReview].map(esc).join(','));
+        lines.push([pr.name, 'Non-compliant', pr.buckets.nonCompliant].map(esc).join(','));
+        lines.push([pr.name, 'Open findings', pr.openFindings].map(esc).join(','));
+      }
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'feather-exec-summary-' + new Date().toISOString().slice(0, 10) + '.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Executive summary exported');
     }
 
     async function saveDlpData() {
