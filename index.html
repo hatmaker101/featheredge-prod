@@ -317,6 +317,10 @@
       <span class="hh-header-title">Featheredge</span>
     </div>
     <div class="hh-header-right">
+      <div style="position:relative;display:inline-block;">
+        <button id="notifBell" onclick="toggleNotifPanel()" title="Notifications" style="background:none;border:none;cursor:pointer;font-size:18px;line-height:1;padding:4px;color:white;opacity:0.85;transition:opacity 0.2s;position:relative;" aria-label="Notifications">🔔<span id="notifCount" style="display:none;position:absolute;top:-2px;right:-4px;background:#dc2626;color:#fff;font-size:10px;font-weight:700;line-height:1;padding:2px 4px;border-radius:9px;min-width:14px;text-align:center;">0</span></button>
+        <div id="notifPanel" style="display:none;position:absolute;right:0;top:36px;width:360px;max-height:480px;overflow:auto;background:var(--hh-surface,#fff);color:var(--hh-dark,#111);border:1px solid var(--hh-border,#ddd);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.18);z-index:1000;"></div>
+      </div>
       <button id="darkToggle" onclick="toggleDarkMode()" title="Switch to dark mode" style="background:none;border:none;cursor:pointer;font-size:18px;line-height:1;padding:4px;color:white;opacity:0.85;transition:opacity 0.2s;" aria-label="Switch to dark mode">🌙</button>
       <span id="userDisplay"></span>
     </div>
@@ -1060,6 +1064,7 @@
       if (product === 'activity') {
         openActivityLog();
       }
+      if (typeof updateNotifBell === 'function') updateNotifBell();
     }
 
     /* ============================================================
@@ -3914,6 +3919,7 @@
       const stored = await ActivityStorage.load();
       if (stored && Array.isArray(stored.events)) activityData = stored;
       activityLoaded = true;
+      if (typeof updateNotifBell === 'function') updateNotifBell();
     }
 
     // Append a persisted activity event. Never throws into the caller —
@@ -4254,6 +4260,108 @@
         watchFields: [], severityFn: kind => kind === 'removed' ? 'warning' : 'info'
       });
       return recordDrift('Identity', 'Group', events);
+    }
+
+    /* ================================================================
+       NOTIFICATION CENTER — derives alerts from drift, overdue reviews,
+       high-risk findings and sync errors. Read-state persists in
+       localStorage; external channels (Teams/email) are deferred.
+       ================================================================ */
+    function getNotifSeen() { try { return new Set(JSON.parse(localStorage.getItem('fe_notif_seen') || '[]')); } catch (e) { return new Set(); } }
+    function setNotifSeen(set) { try { localStorage.setItem('fe_notif_seen', JSON.stringify([...set].slice(-500))); } catch (e) {} }
+    function _notifProductSlug(p) { return ({ Firewall: 'firewall', Identity: 'identity', DLP: 'dlp' })[p] || 'activity'; }
+
+    function buildNotifications() {
+      const list = [];
+      // High / critical drift in the last 30 days
+      for (const e of recentDrift(30 * 86400000)) {
+        const sev = (e.severity || '').toLowerCase();
+        if (sev === 'high' || sev === 'critical') {
+          list.push({ id: 'drift:' + e.id, ts: e.ts, severity: e.severity, product: e.product, title: e.action, detail: (e.entityName ? e.entityName + ' — ' : '') + e.detail, slug: _notifProductSlug(e.product) });
+        }
+      }
+      // Overdue re-attestation (aggregate, so it doesn't flood)
+      const dueCount = getReviewsDue().overdue.length;
+      if (dueCount) list.push({ id: 'reviews-overdue:' + dueCount, ts: new Date().toISOString(), severity: 'medium', product: 'Platform', title: `${dueCount} items overdue for review`, detail: 'Re-attestation cadence exceeded', slug: 'activity' });
+      // New high-risk open findings
+      const findingSrc = [
+        ...(data.findings || []).map(f => ({ f, product: 'Firewall' })),
+        ...(idData.findings || []).map(f => ({ f, product: 'Identity' })),
+        ...(dlpData.findings || []).map(f => ({ f, product: 'DLP' }))
+      ];
+      for (const { f, product } of findingSrc) {
+        const risk = (f.risk || '').toLowerCase();
+        const open = f.status === 'Open' || f.status === 'In Progress';
+        if (open && (risk === 'critical' || risk === 'high')) {
+          list.push({ id: 'finding:' + (f.id || f.findingId), ts: f.createdAt, severity: f.risk, product, title: `${f.risk} finding ${f.findingId || ''}`.trim(), detail: (f.description || '').slice(0, 120), slug: _notifProductSlug(product) });
+        }
+      }
+      // Last sync per product reported errors
+      const lastErr = (hist, label) => {
+        const h = [...(hist || [])].sort((a, b) => new Date(b.runAt) - new Date(a.runAt))[0];
+        if (h && h.errors > 0) list.push({ id: 'syncerr:' + label + ':' + h.runAt, ts: h.runAt, severity: 'medium', product: label, title: `${label} sync reported ${h.errors} error(s)`, detail: 'Last sync completed with errors', slug: _notifProductSlug(label) });
+      };
+      lastErr(data.syncHistory, 'Firewall');
+      lastErr(idData.syncHistory, 'Identity');
+      lastErr(dlpData.syncHistory, 'DLP');
+
+      list.sort((a, b) => new Date(b.ts) - new Date(a.ts));
+      return list;
+    }
+
+    function updateNotifBell() {
+      const el = document.getElementById('notifCount');
+      if (!el) return;
+      const seen = getNotifSeen();
+      const unread = buildNotifications().filter(n => !seen.has(n.id)).length;
+      if (unread > 0) { el.textContent = unread > 99 ? '99+' : String(unread); el.style.display = 'inline-block'; }
+      else el.style.display = 'none';
+    }
+    function toggleNotifPanel() {
+      const p = document.getElementById('notifPanel');
+      if (!p) return;
+      if (p.style.display === 'block') { p.style.display = 'none'; return; }
+      renderNotifPanel();
+      p.style.display = 'block';
+    }
+    function renderNotifPanel() {
+      const p = document.getElementById('notifPanel');
+      if (!p) return;
+      const seen = getNotifSeen();
+      const list = buildNotifications();
+      p.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--hh-border-light,#eee);position:sticky;top:0;background:var(--hh-surface,#fff);">
+          <strong style="font-size:13px;">Notifications</strong>
+          ${list.length ? '<button class="hh-btn hh-btn-sm" onclick="markAllNotifsRead()">Mark all read</button>' : ''}
+        </div>
+        ${list.length === 0
+          ? '<div style="padding:28px;text-align:center;color:var(--hh-text-light,#888);font-size:13px;">Nothing needs attention 🎉</div>'
+          : list.slice(0, 50).map(n => {
+            const unread = !seen.has(n.id);
+            const sevColor = /critical|high/i.test(n.severity) ? 'var(--hh-danger,#dc2626)' : /medium|warning/i.test(n.severity) ? '#b45309' : 'var(--hh-text-light,#888)';
+            return `<div onclick="openNotif('${n.id.replace(/'/g, '')}','${n.slug}')" style="padding:10px 12px;border-bottom:1px solid var(--hh-border-light,#f0f0f0);cursor:pointer;${unread ? 'background:rgba(37,99,235,0.06);' : ''}">
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span style="width:8px;height:8px;border-radius:50%;background:${sevColor};display:inline-block;flex:0 0 auto;"></span>
+                <span style="font-size:12px;font-weight:600;">${escapeHtml(n.title)}</span>
+              </div>
+              <div style="font-size:11px;color:var(--hh-text-light,#888);margin:2px 0 0 14px;">${escapeHtml(n.product)} · ${fmtDateTime(n.ts)}</div>
+              ${n.detail ? `<div style="font-size:11px;color:var(--hh-text-light,#888);margin-left:14px;">${escapeHtml(String(n.detail).slice(0, 140))}</div>` : ''}
+            </div>`;
+          }).join('')}
+      `;
+    }
+    function openNotif(id, slug) {
+      const seen = getNotifSeen(); seen.add(id); setNotifSeen(seen);
+      const p = document.getElementById('notifPanel'); if (p) p.style.display = 'none';
+      updateNotifBell();
+      if (slug) showProduct(slug);
+    }
+    function markAllNotifsRead() {
+      const seen = getNotifSeen();
+      for (const n of buildNotifications()) seen.add(n.id);
+      setNotifSeen(seen);
+      renderNotifPanel();
+      updateNotifBell();
     }
 
     async function saveDlpData() {
