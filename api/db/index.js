@@ -520,6 +520,109 @@ async function handleAppRegistrationsSync(context) {
 }
 
 /* ============================================================
+   ENTRA AUTH POSTURE — Conditional Access, MFA registration,
+   dormant internal (member) accounts.
+   ============================================================ */
+function normalizeCaPolicy(p) {
+  const grant = p.grantControls || {};
+  const built = grant.builtInControls || [];
+  const conditions = p.conditions || {};
+  const apps = (conditions.applications && conditions.applications.includeApplications) || [];
+  const users = (conditions.users && conditions.users.includeUsers) || [];
+  return {
+    policyId: p.id,
+    displayName: p.displayName || '(unnamed)',
+    state: p.state || '',
+    requiresMfa: built.includes('mfa'),
+    requiresCompliantDevice: built.includes('compliantDevice') || built.includes('domainJoinedDevice'),
+    blocks: built.includes('block'),
+    includesAllApps: apps.includes('All'),
+    includesAllUsers: users.includes('All'),
+    modifiedDateTime: p.modifiedDateTime || p.createdDateTime || ''
+  };
+}
+async function fetchConditionalAccess() {
+  const token = await getGraphToken();
+  const url = 'https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies'
+    + '?$select=id,displayName,state,conditions,grantControls,createdDateTime,modifiedDateTime';
+  const raw = await graphGetAllPages(token, url);
+  return { policies: raw.map(normalizeCaPolicy), errors: [], syncedAt: new Date().toISOString() };
+}
+async function handleConditionalAccessSync(context) {
+  try {
+    const result = await fetchConditionalAccess();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+  } catch (e) {
+    context.log.error('Conditional Access sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+async function fetchMfaRegistration() {
+  const token = await getGraphToken();
+  const url = 'https://graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails'
+    + '?$select=id,userPrincipalName,userDisplayName,isMfaRegistered,isMfaCapable,isSsprRegistered,isAdmin&$top=500';
+  const raw = await graphGetAllPages(token, url);
+  let total = 0, mfaRegistered = 0, mfaCapable = 0, ssprRegistered = 0, adminsNotMfa = 0;
+  const notRegistered = [];
+  for (const u of raw) {
+    total++;
+    if (u.isMfaRegistered) mfaRegistered++;
+    else if (notRegistered.length < 200) notRegistered.push({ upn: u.userPrincipalName, name: u.userDisplayName, isAdmin: !!u.isAdmin });
+    if (u.isMfaCapable) mfaCapable++;
+    if (u.isSsprRegistered) ssprRegistered++;
+    if (u.isAdmin && !u.isMfaRegistered) adminsNotMfa++;
+  }
+  return { summary: { total, mfaRegistered, mfaCapable, ssprRegistered, adminsNotMfa, notRegistered }, syncedAt: new Date().toISOString() };
+}
+async function handleMfaRegistrationSync(context) {
+  try {
+    const result = await fetchMfaRegistration();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+  } catch (e) {
+    context.log.error('MFA registration sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+async function fetchMemberAccounts() {
+  const token = await getGraphToken();
+  const baseSelect = 'id,displayName,mail,userPrincipalName,accountEnabled,createdDateTime,jobTitle,department';
+  const filter = '$filter=' + encodeURIComponent("userType eq 'Member'");
+  const withSignIn = 'https://graph.microsoft.com/v1.0/users?' + filter + '&$select=' + baseSelect + ',signInActivity&$count=true&$top=200';
+  const errors = [];
+  let raw;
+  try {
+    raw = await graphGetAllPages(token, withSignIn);
+  } catch (e) {
+    errors.push({ field: 'signInActivity', error: e.message });
+    raw = await graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/users?' + filter + '&$select=' + baseSelect + '&$count=true&$top=200');
+  }
+  const now = Date.now();
+  const accounts = raw.map(u => {
+    const lastSignIn = (u.signInActivity && u.signInActivity.lastSignInDateTime) || '';
+    let dormantDays = null;
+    if (lastSignIn) { const t = new Date(lastSignIn).getTime(); if (!isNaN(t)) dormantDays = Math.floor((now - t) / 86400000); }
+    return {
+      accountId: u.id, displayName: u.displayName || '(no name)', mail: u.mail || u.userPrincipalName || '',
+      userPrincipalName: u.userPrincipalName || '', accountEnabled: u.accountEnabled !== false,
+      createdDateTime: u.createdDateTime || '', jobTitle: u.jobTitle || '', department: u.department || '',
+      lastSignIn, dormantDays
+    };
+  });
+  return { accounts, errors, syncedAt: new Date().toISOString() };
+}
+async function handleMemberAccountsSync(context) {
+  try {
+    const result = await fetchMemberAccounts();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+  } catch (e) {
+    context.log.error('Member accounts sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    AZURE NSG SYNC — list rules across each subscription in
    AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs)
    ============================================================ */
@@ -2854,6 +2957,18 @@ module.exports = async function (context, req) {
       }
       if (action === 'graph-apps') {
         await handleAppRegistrationsSync(context);
+        return;
+      }
+      if (action === 'graph-ca-policies') {
+        await handleConditionalAccessSync(context);
+        return;
+      }
+      if (action === 'graph-mfa') {
+        await handleMfaRegistrationSync(context);
+        return;
+      }
+      if (action === 'graph-members') {
+        await handleMemberAccountsSync(context);
         return;
       }
       if (action === 'graph-groups') {

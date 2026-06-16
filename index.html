@@ -403,6 +403,7 @@
         <button class="hh-sidebar-link" data-idpage="id-roles" onclick="showIdPage('id-roles')">🔑 Azure Roles</button>
         <button class="hh-sidebar-link" data-idpage="id-external" onclick="showIdPage('id-external')">🌐 External Access</button>
         <button class="hh-sidebar-link" data-idpage="id-apps" onclick="showIdPage('id-apps')">🔑 App Registrations</button>
+        <button class="hh-sidebar-link" data-idpage="id-authposture" onclick="showIdPage('id-authposture')">🔐 Auth Posture</button>
         <button class="hh-sidebar-link" data-idpage="id-reviews" onclick="showIdPage('id-reviews')">📚 Review History</button>
         <button class="hh-sidebar-link" data-idpage="id-findings" onclick="showIdPage('id-findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-idpage="id-sync" onclick="showIdPage('id-sync')">📥 Imports & Sync</button>
@@ -3971,7 +3972,7 @@
       // Identity
       for (const r of (idData.reviews || [])) push(r.createdAt, r.createdBy, 'Identity', 'Review', 'info', r.groupName, r.outcome);
       for (const f of (idData.findings || [])) push(f.createdAt, f.createdBy, 'Identity', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
-      for (const s of (idData.syncHistory || [])) push(s.runAt, s.triggeredBy, 'Identity', 'Sync', 'info', s.kind === 'external' ? 'Guests' : s.kind === 'apps' ? 'App Registrations' : 'Groups', activitySyncDetail(s));
+      for (const s of (idData.syncHistory || [])) push(s.runAt, s.triggeredBy, 'Identity', 'Sync', 'info', s.kind === 'external' ? 'Guests' : s.kind === 'apps' ? 'App Registrations' : s.kind === 'authposture' ? 'Auth Posture' : 'Groups', activitySyncDetail(s));
       // DLP
       for (const r of (dlpData.reviews || [])) push(r.createdAt, r.createdBy, 'DLP', 'Review', 'info', r.policyName, r.outcome);
       for (const f of (dlpData.findings || [])) push(f.createdAt, f.createdBy, 'DLP', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
@@ -4296,6 +4297,10 @@
       lastErr(data.syncHistory, 'Firewall');
       lastErr(idData.syncHistory, 'Identity');
       lastErr(dlpData.syncHistory, 'DLP');
+      // Privileged accounts without MFA
+      if (idData.mfaSummary && idData.mfaSummary.adminsNotMfa > 0) {
+        list.push({ id: 'mfa-admins:' + idData.mfaSummary.adminsNotMfa, ts: idData.mfaSummary.syncedAt || new Date().toISOString(), severity: 'high', product: 'Identity', title: `${idData.mfaSummary.adminsNotMfa} admin(s) without MFA registered`, detail: 'Privileged accounts lacking MFA registration', slug: 'identity' });
+      }
 
       list.sort((a, b) => new Date(b.ts) - new Date(a.ts));
       return list;
@@ -4668,6 +4673,9 @@
       findings: [],
       externalAccounts: [],
       apps: [],
+      caPolicies: [],
+      mfaSummary: null,
+      memberAccounts: [],
       syncHistory: [],
       rolesyncHistory: [],
       config: { nextFindingNumber: 1 }
@@ -4727,6 +4735,9 @@
         idData.findings = idData.findings || [];
         idData.externalAccounts = idData.externalAccounts || [];
         idData.apps = idData.apps || [];
+        idData.caPolicies = idData.caPolicies || [];
+        idData.mfaSummary = idData.mfaSummary || null;
+        idData.memberAccounts = idData.memberAccounts || [];
         idData.syncHistory = idData.syncHistory || [];
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.config = idData.config || { nextFindingNumber: 1 };
@@ -4802,6 +4813,7 @@
       else if (page === 'id-roles') renderIdRolesPage(c, params);
       else if (page === 'id-external') renderIdExternalPage(c, params);
       else if (page === 'id-apps') renderIdAppsPage(c, params);
+      else if (page === 'id-authposture') renderIdAuthPosturePage(c, params);
       else if (page === 'id-reviews') renderIdReviewsPage(c);
       else if (page === 'id-findings') renderIdFindingsPage(c);
       else if (page === 'id-sync') renderIdSyncPage(c);
@@ -5339,6 +5351,7 @@
               <tr><td class="mono">User.Read.All</td><td>Application</td><td>Resolve member names, email &amp; guest accounts</td></tr>
               <tr><td class="mono">AuditLog.Read.All</td><td>Application</td><td>Guest last sign-in (External Access dormancy) — needs Entra ID P1</td></tr>
               <tr><td class="mono">Application.Read.All</td><td>Application</td><td>App registration credential &amp; permission audit</td></tr>
+              <tr><td class="mono">Policy.Read.All</td><td>Application</td><td>Conditional Access policy posture</td></tr>
             </tbody>
           </table>
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
@@ -5346,7 +5359,7 @@
             AuditLog.Read.All is optional — without it guests still sync, but without last sign-in data.
           </p>
           <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
-            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],apps:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],apps:[],caPolicies:[],mfaSummary:null,memberAccounts:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
           </div>
         </div>
       `;
@@ -5998,6 +6011,168 @@
       document.getElementById('idFindingRecommendation').value =
         `Verify business owner and least-privilege scope for ${a.displayName}. Rotate/remove expired credentials and remove unused high-risk permissions.`;
       openModal('idFindingModal');
+    }
+
+    /* ================================================================
+       ENTRA AUTH POSTURE — Conditional Access + MFA registration +
+       dormant internal (member) accounts. Read-only posture with
+       auto-flags; drift on CA policy + member enable/disable changes.
+       ================================================================ */
+    let idMembersFlaggedOnly = true;
+
+    function caPolicyFlags(p) {
+      const f = [];
+      if (p.state === 'disabled') f.push({ label: 'Disabled', cls: 'hh-badge-danger' });
+      else if (p.state && /reporting/i.test(p.state)) f.push({ label: 'Report-only', cls: 'hh-badge-warning' });
+      if (p.state === 'enabled' && !p.requiresMfa && !p.blocks && p.includesAllUsers && p.includesAllApps) f.push({ label: 'No MFA (broad scope)', cls: 'hh-badge-warning' });
+      return f;
+    }
+    function memberRiskFlags(a) {
+      const f = [];
+      if (a.accountEnabled === false) f.push({ label: 'Disabled', cls: 'hh-badge-neutral' });
+      if (a.dormantDays != null && a.dormantDays > EXT_DORMANT_DAYS) f.push({ label: `Dormant ${a.dormantDays}d`, cls: 'hh-badge-danger' });
+      else if (!a.lastSignIn && a.createdDateTime) {
+        const age = Math.floor((Date.now() - new Date(a.createdDateTime).getTime()) / 86400000);
+        if (age > EXT_DORMANT_DAYS) f.push({ label: 'Never signed in', cls: 'hh-badge-danger' });
+      }
+      return f;
+    }
+
+    function renderIdAuthPosturePage(c) {
+      const ca = idData.caPolicies || [];
+      const mfa = idData.mfaSummary;
+      const members = idData.memberAccounts || [];
+      const caEnabled = ca.filter(p => p.state === 'enabled').length;
+      const caDisabled = ca.filter(p => p.state === 'disabled').length;
+      const caReport = ca.filter(p => /reporting/i.test(p.state || '')).length;
+      const flaggedMembers = members.filter(m => memberRiskFlags(m).length > 0);
+      const memberRows = (idMembersFlaggedOnly ? flaggedMembers : members).slice(0, 300);
+      const mfaPct = mfa && mfa.total ? Math.round(mfa.mfaRegistered / mfa.total * 100) : 0;
+
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Auth Posture</span></div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="idAuthSyncBtn" onclick="syncAuthPosture()">🔄 Sync Auth Posture</button>
+          </div>
+        </div>
+        <div class="section-sub">Conditional Access, MFA registration and dormant internal accounts — SOC 2 CC6.1 access controls.</div>
+
+        <div class="hh-card" style="margin-bottom:16px;">
+          <div class="hh-card-header"><span class="hh-card-title">🛡️ Conditional Access Policies</span>
+            <span>${ca.length ? `<span class="hh-badge hh-badge-success">${caEnabled} on</span> <span class="hh-badge hh-badge-warning">${caReport} report-only</span> <span class="hh-badge hh-badge-danger">${caDisabled} off</span>` : ''}</span>
+          </div>
+          ${ca.length === 0
+            ? '<div class="hh-state" style="padding:20px;"><span>No policies synced — requires Policy.Read.All consent.</span></div>'
+            : `<table class="hh-table">
+                <thead><tr><th>Policy</th><th>State</th><th>Requires MFA</th><th>Scope</th><th>Flags</th></tr></thead>
+                <tbody>${ca.map(p => {
+                  const flags = caPolicyFlags(p);
+                  const stateBadge = p.state === 'enabled' ? '<span class="hh-badge hh-badge-success">On</span>'
+                    : p.state === 'disabled' ? '<span class="hh-badge hh-badge-danger">Off</span>'
+                    : '<span class="hh-badge hh-badge-warning">Report-only</span>';
+                  return `<tr>
+                    <td style="font-weight:500;">${escapeHtml(p.displayName)}</td>
+                    <td>${stateBadge}</td>
+                    <td>${p.requiresMfa ? '<span class="hh-badge hh-badge-success">Yes</span>' : (p.blocks ? '<span class="hh-badge hh-badge-neutral">Block</span>' : '<span class="hh-badge hh-badge-neutral">No</span>')}</td>
+                    <td style="font-size:12px;">${p.includesAllUsers ? 'All users' : 'Scoped'} · ${p.includesAllApps ? 'All apps' : 'Scoped'}</td>
+                    <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
+                  </tr>`;
+                }).join('')}</tbody>
+              </table>`}
+        </div>
+
+        <div class="hh-card" style="margin-bottom:16px;">
+          <div class="hh-card-header"><span class="hh-card-title">🔐 MFA Registration</span></div>
+          ${!mfa
+            ? '<div class="hh-state" style="padding:20px;"><span>No MFA data — requires AuditLog.Read.All consent + Entra ID P1.</span></div>'
+            : `<div class="hh-grid hh-grid-4" style="margin-bottom:12px;">
+                <div class="hh-card stat-card ${mfaPct >= 95 ? 'stat-mint' : 'stat-warning'}"><div class="stat-label">MFA Registered</div><div class="stat-value">${mfaPct}%</div><div style="font-size:12px;color:var(--hh-text-light);">${mfa.mfaRegistered}/${mfa.total}</div></div>
+                <div class="hh-card stat-card stat-frost"><div class="stat-label">MFA Capable</div><div class="stat-value">${mfa.mfaCapable}</div></div>
+                <div class="hh-card stat-card stat-frost"><div class="stat-label">SSPR Registered</div><div class="stat-value">${mfa.ssprRegistered}</div></div>
+                <div class="hh-card stat-card ${mfa.adminsNotMfa > 0 ? 'stat-danger' : 'stat-mint'}"><div class="stat-label">Admins w/o MFA</div><div class="stat-value">${mfa.adminsNotMfa}</div></div>
+              </div>
+              ${(mfa.notRegistered || []).length ? `<details><summary style="cursor:pointer;font-size:13px;font-weight:600;">${mfa.notRegistered.length} users without MFA registered</summary>
+                <div style="max-height:240px;overflow:auto;margin-top:8px;">${mfa.notRegistered.map(u => `<div style="font-size:12px;padding:3px 0;border-bottom:1px solid var(--hh-border-light);">${u.isAdmin ? '<span class="hh-badge hh-badge-danger" style="margin-right:4px;">Admin</span>' : ''}${escapeHtml(u.name || u.upn || '')} <span style="color:var(--hh-text-light);">${escapeHtml(u.upn || '')}</span></div>`).join('')}</div></details>` : '<div style="font-size:13px;color:#15803d;">All users have MFA registered 🎉</div>'}`}
+        </div>
+
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">👤 Internal Accounts ${members.length ? `<span class="hh-badge hh-badge-neutral">${members.length}</span> ${flaggedMembers.length ? `<span class="hh-badge hh-badge-danger">${flaggedMembers.length} flagged</span>` : ''}` : ''}</span>
+            <label style="font-size:12px;cursor:pointer;"><input type="checkbox" ${idMembersFlaggedOnly ? 'checked' : ''} onchange="idMembersFlaggedOnly=this.checked; renderIdAuthPosturePage(document.getElementById('idPageContent'))"> Flagged only</label>
+          </div>
+          ${members.length === 0
+            ? '<div class="hh-state" style="padding:20px;"><span>No member accounts synced yet.</span></div>'
+            : `<table class="hh-table">
+                <thead><tr><th>Name</th><th>UPN</th><th>Dept</th><th>Enabled</th><th>Last Sign-in</th><th>Risk</th></tr></thead>
+                <tbody>${memberRows.map(a => {
+                  const flags = memberRiskFlags(a);
+                  return `<tr>
+                    <td style="font-weight:500;">${escapeHtml(a.displayName)}</td>
+                    <td style="font-size:12px;">${escapeHtml(a.userPrincipalName || a.mail || '—')}</td>
+                    <td style="font-size:12px;">${escapeHtml(a.department || '—')}</td>
+                    <td>${a.accountEnabled === false ? '<span class="hh-badge hh-badge-neutral">Disabled</span>' : '<span class="hh-badge hh-badge-success">Enabled</span>'}</td>
+                    <td style="font-size:12px;">${a.lastSignIn ? fmtDate(a.lastSignIn) + (a.dormantDays != null ? ` <span style="color:var(--hh-text-light);font-size:11px;">(${a.dormantDays}d)</span>` : '') : '<span style="color:var(--hh-text-light);">Never</span>'}</td>
+                    <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
+                  </tr>`;
+                }).join('')}</tbody>
+              </table>
+              ${(idMembersFlaggedOnly ? flaggedMembers : members).length > memberRows.length ? `<div style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">Showing first ${memberRows.length}.</div>` : ''}`}
+        </div>
+      `;
+    }
+
+    async function syncAuthPosture() {
+      const btn = document.getElementById('idAuthSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing Conditional Access, MFA registration and member accounts…');
+      const now = new Date().toISOString();
+      const errs = [];
+      try {
+        // Conditional Access
+        try {
+          const r = await fetch('/api/db?action=graph-ca-policies'); const p = await r.json();
+          if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
+          const prev = (idData.caPolicies || []).map(x => ({ policyId: x.policyId, displayName: x.displayName, state: x.state, requiresMfa: x.requiresMfa }));
+          idData.caPolicies = p.policies || [];
+          await recordDrift('Identity', 'CA Policy', detectDrift({
+            existingList: prev, incomingList: idData.caPolicies,
+            keyFn: x => x.policyId, nameFn: x => x.displayName,
+            watchFields: [{ key: 'state', label: 'State' }, { key: 'requiresMfa', label: 'Requires MFA' }],
+            severityFn: (kind, inc, ex, changes) => {
+              if (kind === 'removed') return 'medium';
+              if (kind === 'added') return 'info';
+              const st = changes.find(c => c.field === 'State'); if (st && /disabled/i.test(String(st.to))) return 'high';
+              const mfaC = changes.find(c => c.field === 'Requires MFA'); if (mfaC && String(mfaC.to) === 'false') return 'high';
+              return 'info';
+            }
+          }));
+        } catch (e) { errs.push('CA: ' + e.message); }
+        // MFA registration
+        try {
+          const r = await fetch('/api/db?action=graph-mfa'); const p = await r.json();
+          if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
+          idData.mfaSummary = { ...p.summary, syncedAt: now };
+        } catch (e) { errs.push('MFA: ' + e.message); }
+        // Internal member accounts
+        try {
+          const r = await fetch('/api/db?action=graph-members'); const p = await r.json();
+          if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
+          const incoming = p.accounts || [];
+          const prev = (idData.memberAccounts || []).map(a => ({ accountId: a.accountId, displayName: a.displayName, accountEnabled: a.accountEnabled }));
+          idData.memberAccounts = incoming;
+          await recordDrift('Identity', 'Member', detectDrift({
+            existingList: prev, incomingList: incoming,
+            keyFn: a => a.accountId, nameFn: a => a.displayName,
+            watchFields: [{ key: 'accountEnabled', label: 'Enabled' }],
+            severityFn: (kind, inc, ex, changes) => kind === 'removed' ? 'info' : (changes && changes.some(c => c.field === 'Enabled') ? 'medium' : 'info')
+          }));
+        } catch (e) { errs.push('Members: ' + e.message); }
+
+        idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'authposture', total: (idData.caPolicies || []).length + (idData.memberAccounts || []).length, added: 0, updated: 0, errors: errs.length });
+        await saveIdData();
+        showToast(errs.length ? 'Auth posture synced with issues: ' + errs.join(' | ') : 'Auth posture synced');
+        renderIdAuthPosturePage(document.getElementById('idPageContent'));
+      } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Auth Posture'; } }
     }
 
     /* ================================================================
