@@ -4781,6 +4781,7 @@
                 <th style="cursor:pointer;" onclick="sortIdExt('companyName')">Company${idExtSortIcon('companyName')}</th>
                 <th>Invite State</th>
                 <th>Enabled</th>
+                <th style="cursor:pointer;" onclick="sortIdExt('createdDateTime')">Created${idExtSortIcon('createdDateTime')}</th>
                 <th style="cursor:pointer;" onclick="sortIdExt('dormantDays')">Last Sign-in${idExtSortIcon('dormantDays')}</th>
                 <th>Risk</th>
                 <th style="cursor:pointer;" onclick="sortIdExt('compliance')">Compliance${idExtSortIcon('compliance')}</th>
@@ -4807,6 +4808,7 @@
                     <td style="font-size:12px;">${escapeHtml(a.companyName || '—')}</td>
                     <td>${stateLabel}</td>
                     <td>${a.accountEnabled === false ? '<span class="hh-badge hh-badge-neutral">Disabled</span>' : '<span class="hh-badge hh-badge-success">Enabled</span>'}</td>
+                    <td style="font-size:12px;color:var(--hh-text-light);">${a.createdDateTime ? fmtDate(a.createdDateTime) : '—'}</td>
                     <td style="font-size:12px;">${signInLabel}</td>
                     <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
                     <td><span class="hh-badge ${compClass}">${comp}</span></td>
