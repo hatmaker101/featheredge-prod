@@ -1788,6 +1788,72 @@ async function handleFreshServiceSubmit(context, req) {
   }
 }
 
+// Create a FreshService incident ticket from an audit finding (remediation loop).
+// Body: { findingId, subject, description, risk, product, entity, requesterEmail }
+// FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent.
+async function handleFreshServiceTicket(context, req) {
+  const domain = process.env.FRESHSERVICE_DOMAIN;
+  const apiKey = process.env.FRESHSERVICE_API_KEY;
+  if (!domain || !apiKey) {
+    context.res = { status: 500, body: { error: 'FreshService not configured (FRESHSERVICE_DOMAIN, FRESHSERVICE_API_KEY required)' } };
+    return;
+  }
+  const f = req.body || {};
+  const requesterEmail = f.requesterEmail || process.env.FRESHSERVICE_REQUESTER_EMAIL;
+  if (!requesterEmail) {
+    context.res = { status: 400, body: { error: 'requesterEmail required (or set FRESHSERVICE_REQUESTER_EMAIL)' } };
+    return;
+  }
+  const priority = fsRiskCode(f.risk) >= 4 ? 4 : (fsRiskCode(f.risk) || 1);
+  const subject = (f.subject || `${f.product || 'Audit'} finding ${f.findingId || ''}`).slice(0, 240);
+  const descParts = [];
+  if (f.findingId) descParts.push(`<b>Finding:</b> ${escapeHtml(f.findingId)}`);
+  if (f.product) descParts.push(`<b>Product:</b> ${escapeHtml(f.product)}`);
+  if (f.entity) descParts.push(`<b>Subject:</b> ${escapeHtml(f.entity)}`);
+  if (f.risk) descParts.push(`<b>Risk:</b> ${escapeHtml(f.risk)}`);
+  if (f.description) descParts.push(`<br>${escapeHtml(f.description)}`);
+  if (f.recommendation) descParts.push(`<br><b>Recommendation:</b> ${escapeHtml(f.recommendation)}`);
+  descParts.push('<br><br><i>Raised from FeatherEdge security audit.</i>');
+
+  const ticket = {
+    subject,
+    description: descParts.join('<br>'),
+    email: requesterEmail,
+    priority,
+    status: 2, // Open
+    tags: ['featheredge', 'security-finding']
+  };
+  const groupIdRaw = process.env.FRESHSERVICE_GROUP_ID;
+  if (groupIdRaw && parseInt(groupIdRaw, 10)) ticket.group_id = parseInt(groupIdRaw, 10);
+
+  const url = `https://${domain}/api/v2/tickets`;
+  const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+  try {
+    const res = await fsCurlPostJson(url, JSON.stringify(ticket), basicAuth);
+    if (res.status === 401) throw new Error(`FreshService 401 — API key rejected. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 403) throw new Error(`FreshService 403 — agent lacks Ticket Create permission. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status < 200 || res.status >= 300) throw new Error(`FreshService ${res.status}: ${(res.body || '(empty)').slice(0, 1200)}`);
+    let parsed;
+    try { parsed = JSON.parse(res.body); }
+    catch (e) { throw new Error('FreshService response not JSON: ' + (res.body || '').slice(0, 200)); }
+    const created = parsed.ticket || parsed;
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        id: created.id,
+        displayId: created.id,
+        url: `https://${domain}/a/tickets/${created.id || ''}`,
+        status: created.status,
+        createdAt: created.created_at || new Date().toISOString()
+      }
+    };
+  } catch (e) {
+    context.log.error('FreshService ticket failed:', e.message);
+    context.res = { status: 500, body: { error: 'FreshService ticket failed: ' + e.message } };
+  }
+}
+
 // Lightweight HTML escape — keeps user-entered text safe in the rich-text description
 function escapeHtml(s) {
   if (s == null) return '';
@@ -2734,6 +2800,14 @@ module.exports = async function (context, req) {
           return;
         }
         await handleFreshServiceSubmit(context, req);
+        return;
+      }
+      if (action === 'freshservice-ticket') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') {
+          context.res = { status: 405, body: { error: 'freshservice-ticket action requires POST' } };
+          return;
+        }
+        await handleFreshServiceTicket(context, req);
         return;
       }
       if (action === 'token-status') {

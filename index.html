@@ -4364,6 +4364,54 @@
       updateNotifBell();
     }
 
+    /* ================================================================
+       FRESHSERVICE REMEDIATION — turn an audit finding into a tracked
+       ticket and surface its number/link on the finding. (Firewall
+       findings already remediate via Change Requests → FS changes.)
+       ================================================================ */
+    async function createFreshserviceTicket(product, finding, saveFn, rerenderFn) {
+      if (finding.ticketId) { if (finding.ticketUrl) window.open(finding.ticketUrl, '_blank'); return; }
+      if (!confirm('Create a Freshservice ticket for ' + (finding.findingId || 'this finding') + '?')) return;
+      showToast('Creating Freshservice ticket…');
+      try {
+        const entity = finding.groupName || finding.policyName || finding.ruleId || finding.entityName || '';
+        const res = await fetch('/api/db?action=freshservice-ticket', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            findingId: finding.findingId,
+            subject: `[${product}] ${finding.findingId || ''} ${(finding.description || '').slice(0, 80)}`.trim(),
+            description: finding.description, recommendation: finding.recommendation,
+            risk: finding.risk, product, entity, requesterEmail: currentUser.email
+          })
+        });
+        const payload = await res.json();
+        if (!res.ok || payload.error) throw new Error(payload.error || ('HTTP ' + res.status));
+        finding.ticketId = payload.id;
+        finding.ticketUrl = payload.url;
+        finding.ticketStatus = payload.status;
+        finding.ticketCreatedAt = payload.createdAt;
+        await saveFn();
+        logActivity({ product, action: 'Ticket created', severity: 'info', entityType: 'Finding', entityId: finding.findingId, entityName: finding.findingId, detail: 'Freshservice ticket #' + payload.id });
+        showToast('Freshservice ticket #' + payload.id + ' created');
+        if (rerenderFn) rerenderFn();
+      } catch (e) {
+        console.error('Ticket creation failed:', e);
+        showToast('Ticket creation failed — ' + e.message);
+      }
+    }
+    function findingTicketCell(f) {
+      if (!f.ticketId) return '';
+      return `<a class="hh-badge hh-badge-info" href="${escapeHtml(f.ticketUrl || '#')}" target="_blank" rel="noopener" title="Open Freshservice ticket" style="text-decoration:none;">🎫 #${escapeHtml(String(f.ticketId))}</a>`;
+    }
+    function createIdFindingTicket(id) {
+      const f = idData.findings.find(x => x.id === id); if (!f) return;
+      createFreshserviceTicket('Identity', f, saveIdData, () => showIdPage('id-findings'));
+    }
+    function createDlpFindingTicket(id) {
+      const f = dlpData.findings.find(x => x.id === id); if (!f) return;
+      createFreshserviceTicket('DLP', f, saveDlpData, () => showDlpPage('dlp-findings'));
+    }
+
     async function saveDlpData() {
       try { await DlpStorage.save(dlpData); }
       catch (e) { showToast('Failed to save DLP data'); throw e; }
@@ -4968,6 +5016,7 @@
                   <td>${escapeHtml((f.description||'').slice(0,100))}</td>
                   <td style="font-size:12px;">${fmtDate(f.createdAt)}</td>
                   <td>
+                    ${f.ticketId ? findingTicketCell(f) : `<button class="hh-btn hh-btn-sm hh-btn-primary" onclick="createIdFindingTicket('${f.id}')" title="Create Freshservice ticket">🎫 Ticket</button>`}
                     <button class="hh-btn hh-btn-sm" onclick="openIdFindingModal(null,'${f.id}')">Edit</button>
                     <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteIdFinding('${f.id}')">Delete</button>
                   </td>
@@ -6458,6 +6507,7 @@
                     <td style="font-size:12px;">${escapeHtml((f.description||'').slice(0,80))}${(f.description||'').length>80?'…':''}</td>
                     <td style="font-size:12px;white-space:nowrap;">${fmtDate(f.createdAt)}</td>
                     <td style="white-space:nowrap;">
+                      ${f.ticketId ? findingTicketCell(f) : `<button class="hh-btn hh-btn-sm hh-btn-primary" onclick="createDlpFindingTicket('${f.id}')" title="Create Freshservice ticket">🎫 Ticket</button>`}
                       <button class="hh-btn hh-btn-sm" onclick="openDlpFindingModal('${f.id}')">Edit</button>
                       <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="deleteDlpFinding('${f.id}')">Delete</button>
                     </td>
