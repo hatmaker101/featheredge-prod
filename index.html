@@ -2984,6 +2984,8 @@
       // Normalize incoming
       incoming = incoming.filter(r => r && r.ruleId);
       const incomingIds = new Set(incoming.map(r => r.ruleId));
+      // Snapshot prior state (this platform) for drift detection
+      const driftPrev = data.rules.filter(r => r.platform === platform).map(r => ({ ruleId: r.ruleId, name: r.name, action: r.action, source: r.source, destination: r.destination, destPort: r.destPort }));
 
       let added = 0, updated = 0, stale = 0;
 
@@ -3049,6 +3051,26 @@
           }
         }
       }
+
+      // Drift detection — surfaces newly opened / broadened / removed rules
+      const _broad = v => /(^|[^\w])(any|0\.0\.0\.0\/0|\*)([^\w]|$)/i.test(String(v || ''));
+      const driftEvents = detectDrift({
+        existingList: driftPrev,
+        incomingList: incoming,
+        keyFn: r => r.ruleId,
+        nameFn: r => `[${platform}] ${r.name || r.ruleId}`,
+        watchFields: [{ key: 'action', label: 'Action' }, { key: 'source', label: 'Source' }, { key: 'destination', label: 'Destination' }, { key: 'destPort', label: 'Dest Port' }],
+        severityFn: (kind, inc, ex, changes) => {
+          if (kind === 'added') return (inc.action === 'Allow' && _broad(inc.source)) ? 'high' : (inc.action === 'Allow' ? 'medium' : 'info');
+          if (kind === 'removed') return 'medium';
+          const act = changes.find(c => c.field === 'Action');
+          if (act && act.to === 'Allow') return 'high';
+          const src = changes.find(c => c.field === 'Source');
+          if (src && _broad(src.to) && !_broad(src.from)) return 'high';
+          return 'info';
+        }
+      });
+      recordDrift('Firewall', 'Rule', driftEvents);
 
       // Log sync
       data.syncHistory.push({
@@ -4160,6 +4182,80 @@
       return { items, overdue, dueSoon, current: current.length, total: items.length };
     }
 
+    /* ================================================================
+       DRIFT DETECTION — diff each sync against the prior snapshot and
+       record security-relevant deltas (added / removed / changed, with
+       field-level detail + severity) into the activity trail. Feeds the
+       notification center (Phase 4) and exec dashboard (Phase 6).
+       ================================================================ */
+    function _driftNorm(v) {
+      if (v == null) return '';
+      if (typeof v === 'boolean') return v ? 'true' : 'false';
+      return String(v).trim();
+    }
+    // Compare incoming vs existing by key; emit added/removed/modified events.
+    function detectDrift(opts) {
+      const { existingList, incomingList, keyFn, nameFn, watchFields = [], severityFn } = opts;
+      const events = [];
+      const exMap = new Map((existingList || []).map(e => [keyFn(e), e]));
+      const inMap = new Map((incomingList || []).map(e => [keyFn(e), e]));
+      for (const [k, inc] of inMap) {
+        const ex = exMap.get(k);
+        if (!ex) {
+          events.push({ kind: 'added', name: nameFn(inc), changes: [], severity: severityFn ? severityFn('added', inc, null, []) : 'info' });
+        } else {
+          const changes = [];
+          for (const f of watchFields) {
+            if (_driftNorm(ex[f.key]) !== _driftNorm(inc[f.key])) changes.push({ field: f.label || f.key, from: ex[f.key], to: inc[f.key] });
+          }
+          if (changes.length) events.push({ kind: 'modified', name: nameFn(inc), changes, severity: severityFn ? severityFn('modified', inc, ex, changes) : 'info' });
+        }
+      }
+      for (const [k, ex] of exMap) {
+        if (!inMap.has(k)) events.push({ kind: 'removed', name: nameFn(ex), changes: [], severity: severityFn ? severityFn('removed', null, ex, []) : 'warning' });
+      }
+      return events;
+    }
+    // Persist a batch of drift events to the activity trail in a single save.
+    async function recordDrift(product, entityType, events) {
+      if (!events || !events.length) return [];
+      const recorded = [];
+      try {
+        if (!activityLoaded) await loadActivity();
+        const now = new Date().toISOString();
+        for (const e of events) {
+          const verb = e.kind === 'added' ? 'added' : e.kind === 'removed' ? 'removed' : 'changed';
+          const detail = e.kind === 'modified'
+            ? e.changes.map(c => `${c.field}: ${_driftNorm(c.from) || '∅'} → ${_driftNorm(c.to) || '∅'}`).join('; ')
+            : `${entityType} ${verb}`;
+          const evt = {
+            id: genId(), ts: now, actor: (currentUser && currentUser.email) || 'system',
+            product, action: `Drift — ${entityType} ${verb}`, severity: e.severity || 'info',
+            entityType, entityId: '', entityName: e.name || '—', detail
+          };
+          activityData.events.push(evt);
+          recorded.push(evt);
+        }
+        if (activityData.events.length > ACTIVITY_CAP) activityData.events = activityData.events.slice(-ACTIVITY_CAP);
+        await ActivityStorage.save(activityData);
+      } catch (err) { console.warn('recordDrift failed:', err); }
+      return recorded;
+    }
+    // Drift events, optionally within the last `sinceMs` ms (for alerts/dashboard).
+    function recentDrift(sinceMs) {
+      const cut = sinceMs ? Date.now() - sinceMs : 0;
+      return (activityData.events || []).filter(e => (e.action || '').startsWith('Drift') && (!cut || new Date(e.ts).getTime() >= cut));
+    }
+    // Group additions/removals (shared by both group-sync entry points).
+    function recordGroupDrift(prev, incoming) {
+      const events = detectDrift({
+        existingList: prev, incomingList: incoming,
+        keyFn: g => g.groupId, nameFn: g => g.displayName || g.groupId,
+        watchFields: [], severityFn: kind => kind === 'removed' ? 'warning' : 'info'
+      });
+      return recordDrift('Identity', 'Group', events);
+    }
+
     async function saveDlpData() {
       try { await DlpStorage.save(dlpData); }
       catch (e) { showToast('Failed to save DLP data'); throw e; }
@@ -4900,6 +4996,7 @@
         const now = new Date().toISOString();
         let added = 0, updated = 0;
         const incomingIds = new Set(incoming.map(g => g.groupId));
+        const driftPrev = idData.groups.map(g => ({ groupId: g.groupId, displayName: g.displayName }));
 
         for (const inc of incoming) {
           const existing = idData.groups.find(g => g.groupId === inc.groupId);
@@ -4933,6 +5030,8 @@
             g.staleSince = now;
           }
         }
+
+        await recordGroupDrift(driftPrev, incoming);
 
         idData.syncHistory.push({
           id: idGenId(),
@@ -4974,6 +5073,7 @@
         const now = new Date().toISOString();
         let added = 0, updated = 0;
         const incomingIds = new Set(incoming.map(g => g.groupId));
+        const driftPrev = idData.groups.map(g => ({ groupId: g.groupId, displayName: g.displayName }));
 
         for (const inc of incoming) {
           const existing = idData.groups.find(g => g.groupId === inc.groupId);
@@ -4996,6 +5096,7 @@
         for (const g of idData.groups) {
           if (!incomingIds.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
         }
+        await recordGroupDrift(driftPrev, incoming);
         idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, total: incoming.length, added, updated, errors: (payload.errors || []).length });
         await saveIdData();
         showToast(`Sync complete: ${incoming.length} groups (${added} new). Open a group to load its members.`);
@@ -5167,6 +5268,8 @@
       const incoming = payload.accounts || [];
       const now = new Date().toISOString();
       idData.externalAccounts = idData.externalAccounts || [];
+      // Snapshot prior state for drift detection (before the merge mutates it)
+      const driftPrev = idData.externalAccounts.map(a => ({ accountId: a.accountId, displayName: a.displayName, accountEnabled: a.accountEnabled, externalUserState: a.externalUserState }));
       let added = 0, updated = 0;
       const incomingIds = new Set(incoming.map(a => a.accountId));
 
@@ -5216,6 +5319,21 @@
       for (const a of idData.externalAccounts) {
         if (!incomingIds.has(a.accountId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
       }
+
+      // Drift detection — new guests, departures, enable/disable + invite-state changes
+      const driftEvents = detectDrift({
+        existingList: driftPrev,
+        incomingList: incoming,
+        keyFn: a => a.accountId,
+        nameFn: a => a.displayName || a.mail || a.accountId,
+        watchFields: [{ key: 'accountEnabled', label: 'Enabled' }, { key: 'externalUserState', label: 'Invite state' }],
+        severityFn: (kind, inc, ex, changes) => {
+          if (kind === 'removed') return 'warning';
+          if (kind === 'modified' && changes.some(c => c.field === 'Enabled')) return 'medium';
+          return 'info';
+        }
+      });
+      await recordDrift('Identity', 'Guest', driftEvents);
 
       idData.syncHistory.push({
         id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'external',
@@ -5503,6 +5621,7 @@
         const incoming = payload.assignments || [];
         let added = 0, updated = 0;
         const incomingIds = new Set(incoming.map(a => a.assignmentId));
+        const driftPrev = idData.roles.map(r => ({ assignmentId: r.assignmentId, principalName: r.principalName, roleName: r.roleName, scopeLevel: r.scopeLevel }));
 
         for (const inc of incoming) {
           const existing = idData.roles.find(r => r.assignmentId === inc.assignmentId);
@@ -5528,6 +5647,15 @@
         for (const r of idData.roles) {
           if (!incomingIds.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
         }
+
+        // Drift detection — new/removed role assignments (privileged ⇒ high severity)
+        const _privRole = r => /owner|admin|contributor|user access administrator|global/i.test(String((r && r.roleName) || ''));
+        await recordDrift('Identity', 'Role', detectDrift({
+          existingList: driftPrev, incomingList: incoming,
+          keyFn: a => a.assignmentId, nameFn: a => `${a.principalName} → ${a.roleName}`,
+          watchFields: [{ key: 'roleName', label: 'Role' }, { key: 'scopeLevel', label: 'Scope' }],
+          severityFn: (kind, inc) => kind === 'added' ? (_privRole(inc) ? 'high' : (inc.scopeLevel === 'subscription' ? 'medium' : 'info')) : 'info'
+        }));
 
         // --- Merge directory roles (replace wholesale — members are always current) ---
         const incomingDirRoles = payload.directoryRoles || [];
@@ -6370,6 +6498,7 @@
         if (!incoming.length) { showToast('Sync returned no DLP policies'); return; }
         const now = new Date().toISOString();
         const incomingIds = new Set(incoming.map(r => r.ruleId));
+        const driftPrev = dlpData.policies.map(p => ({ ruleId: p.ruleId, name: p.name, action: p.action, state: p.state }));
         let added = 0, updated = 0;
         for (const inc of incoming) {
           const existing = dlpData.policies.find(p => p.ruleId === inc.ruleId);
@@ -6393,6 +6522,24 @@
             p.compliance = 'Stale'; p.staleSince = now; stale++;
           }
         }
+
+        // Drift detection — weakened action or disabled policy ⇒ high severity
+        const _weakAction = a => /allow|none|coach|^\s*$/i.test(String(a || ''));
+        await recordDrift('DLP', 'Policy', detectDrift({
+          existingList: driftPrev, incomingList: incoming,
+          keyFn: p => p.ruleId, nameFn: p => p.name || p.ruleId,
+          watchFields: [{ key: 'action', label: 'Action' }, { key: 'state', label: 'State' }],
+          severityFn: (kind, inc, ex, changes) => {
+            if (kind === 'removed') return 'medium';
+            if (kind === 'added') return 'info';
+            const act = changes.find(c => c.field === 'Action');
+            if (act && _weakAction(act.to) && !_weakAction(act.from)) return 'high';
+            const st = changes.find(c => c.field === 'State');
+            if (st && /disabl/i.test(String(st.to))) return 'high';
+            return 'info';
+          }
+        }));
+
         dlpData.syncHistory.push({ id: dlpGenId(), source: 'API: Zscaler ZIA DLP', runAt: now, added, updated, stale, triggeredBy: currentUser.email });
         await saveDlpData();
         showToast(`DLP sync: ${incoming.length} policies (${added} new, ${updated} updated, ${stale} stale)`);
