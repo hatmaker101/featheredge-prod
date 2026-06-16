@@ -438,6 +438,87 @@ async function handleGraphGuestsSync(context) {
   }
 }
 
+// Known high-privilege Microsoft Graph application permissions (app role GUIDs).
+// Used to flag over-permissioned app registrations during the audit.
+const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
+const HIGH_RISK_APP_ROLES = {
+  '19dbc75e-c2e2-444c-a770-ec69d8559fc7': 'Directory.ReadWrite.All',
+  '9e3f62cf-ca93-4989-b6ce-bf83c28f9fe8': 'RoleManagement.ReadWrite.Directory',
+  '1bfefb4e-e0b5-418b-a88f-73c46d2cc8e9': 'Application.ReadWrite.All',
+  '06b708a9-e830-4db3-a914-8e69da51d44f': 'AppRoleAssignment.ReadWrite.All',
+  '741f803b-c850-494e-b5df-cde7c675a1ca': 'User.ReadWrite.All',
+  'e2a3a72e-5f79-4c64-b1b1-878b674786c9': 'Mail.ReadWrite',
+  '810c84a8-4a9e-49e6-bf7d-12d183f40d01': 'Mail.Read',
+  '62a82d76-70ea-41e2-9197-370581804d09': 'Group.ReadWrite.All',
+  'b633e1c5-b582-4048-a93e-9f11b44c7e96': 'Mail.Send',
+  '01d4889c-1287-42c6-ac1f-5d1e02578ef6': 'Files.Read.All',
+  '75359482-378d-4052-8f01-80520e7db3cd': 'Files.ReadWrite.All'
+};
+
+// Map an application's requiredResourceAccess to flagged high-risk Graph permissions.
+function appHighRiskPerms(app) {
+  const flagged = [];
+  let total = 0;
+  for (const rra of (app.requiredResourceAccess || [])) {
+    const isGraph = rra.resourceAppId === GRAPH_APP_ID;
+    for (const ra of (rra.resourceAccess || [])) {
+      total++;
+      if (isGraph && ra.type === 'Role' && HIGH_RISK_APP_ROLES[ra.id]) flagged.push(HIGH_RISK_APP_ROLES[ra.id]);
+    }
+  }
+  return { flagged, total };
+}
+
+// Normalise an application object: surface credential expiry + permission risk.
+function normalizeApp(a) {
+  const now = Date.now();
+  const creds = [...(a.passwordCredentials || []).map(c => ({ ...c, kind: 'secret' })), ...(a.keyCredentials || []).map(c => ({ ...c, kind: 'cert' }))];
+  let soonestExpiry = null, expiredCount = 0, expiringCount = 0;
+  for (const c of creds) {
+    if (!c.endDateTime) continue;
+    const end = new Date(c.endDateTime).getTime();
+    if (isNaN(end)) continue;
+    if (!soonestExpiry || end < new Date(soonestExpiry).getTime()) soonestExpiry = c.endDateTime;
+    if (end < now) expiredCount++;
+    else if (end < now + 30 * 86400000) expiringCount++;
+  }
+  const perms = appHighRiskPerms(a);
+  return {
+    appObjectId: a.id,
+    clientId: a.appId || '',
+    displayName: a.displayName || '(unnamed)',
+    createdDateTime: a.createdDateTime || '',
+    signInAudience: a.signInAudience || '',
+    multiTenant: /multitenant|AzureADMultipleOrgs|AzureADandPersonalMicrosoftAccount/i.test(a.signInAudience || ''),
+    secretCount: (a.passwordCredentials || []).length,
+    certCount: (a.keyCredentials || []).length,
+    soonestExpiry,
+    expiredCount,
+    expiringCount,
+    highRiskPerms: perms.flagged,
+    permissionCount: perms.total
+  };
+}
+
+async function fetchAppRegistrations() {
+  const token = await getGraphToken();
+  const url = 'https://graph.microsoft.com/v1.0/applications'
+    + '?$select=id,appId,displayName,createdDateTime,signInAudience,passwordCredentials,keyCredentials,requiredResourceAccess'
+    + '&$top=100';
+  const raw = await graphGetAllPages(token, url);
+  return { apps: raw.map(normalizeApp), errors: [], syncedAt: new Date().toISOString() };
+}
+
+async function handleAppRegistrationsSync(context) {
+  try {
+    const result = await fetchAppRegistrations();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+  } catch (e) {
+    context.log.error('App registrations sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* ============================================================
    AZURE NSG SYNC — list rules across each subscription in
    AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs)
@@ -2769,6 +2850,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'azure-roles') {
         await handleAzureRolesSync(context);
+        return;
+      }
+      if (action === 'graph-apps') {
+        await handleAppRegistrationsSync(context);
         return;
       }
       if (action === 'graph-groups') {

@@ -402,6 +402,7 @@
         <button class="hh-sidebar-link" data-idpage="id-groups" onclick="showIdPage('id-groups')">👥 Security Groups</button>
         <button class="hh-sidebar-link" data-idpage="id-roles" onclick="showIdPage('id-roles')">🔑 Azure Roles</button>
         <button class="hh-sidebar-link" data-idpage="id-external" onclick="showIdPage('id-external')">🌐 External Access</button>
+        <button class="hh-sidebar-link" data-idpage="id-apps" onclick="showIdPage('id-apps')">🔑 App Registrations</button>
         <button class="hh-sidebar-link" data-idpage="id-reviews" onclick="showIdPage('id-reviews')">📚 Review History</button>
         <button class="hh-sidebar-link" data-idpage="id-findings" onclick="showIdPage('id-findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-idpage="id-sync" onclick="showIdPage('id-sync')">📥 Imports & Sync</button>
@@ -3970,7 +3971,7 @@
       // Identity
       for (const r of (idData.reviews || [])) push(r.createdAt, r.createdBy, 'Identity', 'Review', 'info', r.groupName, r.outcome);
       for (const f of (idData.findings || [])) push(f.createdAt, f.createdBy, 'Identity', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
-      for (const s of (idData.syncHistory || [])) push(s.runAt, s.triggeredBy, 'Identity', 'Sync', 'info', s.kind === 'external' ? 'Guests' : 'Groups', activitySyncDetail(s));
+      for (const s of (idData.syncHistory || [])) push(s.runAt, s.triggeredBy, 'Identity', 'Sync', 'info', s.kind === 'external' ? 'Guests' : s.kind === 'apps' ? 'App Registrations' : 'Groups', activitySyncDetail(s));
       // DLP
       for (const r of (dlpData.reviews || [])) push(r.createdAt, r.createdBy, 'DLP', 'Review', 'info', r.policyName, r.outcome);
       for (const f of (dlpData.findings || [])) push(f.createdAt, f.createdBy, 'DLP', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
@@ -4164,6 +4165,10 @@
       for (const a of (idData.externalAccounts || [])) {
         if (a.compliance === 'Stale') continue;
         add('Identity', 'Guest', a.displayName, lastReviewDate(a, idData.reviews, rv => rv.accountId === a.accountId));
+      }
+      for (const a of (idData.apps || [])) {
+        if (a.compliance === 'Stale') continue;
+        add('Identity', 'App', a.displayName, lastReviewDate(a, idData.reviews, rv => rv.appId === a.appObjectId));
       }
       for (const p of (dlpData.policies || [])) {
         if (p.compliance === 'Stale') continue;
@@ -4443,7 +4448,7 @@
     function computeExecPosture() {
       const products = [
         { key: 'firewall', name: 'Firewall', entities: data.rules || [], findings: data.findings || [], lastSync: _lastSyncOf(data.syncHistory) },
-        { key: 'identity', name: 'Identity', entities: [...(idData.groups || []), ...(idData.roles || []), ...(idData.externalAccounts || [])], findings: idData.findings || [], lastSync: _lastSyncOf(idData.syncHistory) },
+        { key: 'identity', name: 'Identity', entities: [...(idData.groups || []), ...(idData.roles || []), ...(idData.externalAccounts || []), ...(idData.apps || [])], findings: idData.findings || [], lastSync: _lastSyncOf(idData.syncHistory) },
         { key: 'dlp', name: 'DLP', entities: dlpData.policies || [], findings: dlpData.findings || [], lastSync: _lastSyncOf(dlpData.syncHistory) }
       ].map(p => ({ ...p, buckets: _bucketCompliance(p.entities), openFindings: (p.findings || []).filter(f => f.status === 'Open' || f.status === 'In Progress').length }));
 
@@ -4662,6 +4667,7 @@
       reviews: [],
       findings: [],
       externalAccounts: [],
+      apps: [],
       syncHistory: [],
       rolesyncHistory: [],
       config: { nextFindingNumber: 1 }
@@ -4720,6 +4726,7 @@
         idData.reviews = idData.reviews || [];
         idData.findings = idData.findings || [];
         idData.externalAccounts = idData.externalAccounts || [];
+        idData.apps = idData.apps || [];
         idData.syncHistory = idData.syncHistory || [];
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.config = idData.config || { nextFindingNumber: 1 };
@@ -4794,6 +4801,7 @@
       else if (page === 'id-group-detail') renderIdGroupDetail(c, params);
       else if (page === 'id-roles') renderIdRolesPage(c, params);
       else if (page === 'id-external') renderIdExternalPage(c, params);
+      else if (page === 'id-apps') renderIdAppsPage(c, params);
       else if (page === 'id-reviews') renderIdReviewsPage(c);
       else if (page === 'id-findings') renderIdFindingsPage(c);
       else if (page === 'id-sync') renderIdSyncPage(c);
@@ -5330,6 +5338,7 @@
               <tr><td class="mono">GroupMember.Read.All</td><td>Application</td><td>Read group members</td></tr>
               <tr><td class="mono">User.Read.All</td><td>Application</td><td>Resolve member names, email &amp; guest accounts</td></tr>
               <tr><td class="mono">AuditLog.Read.All</td><td>Application</td><td>Guest last sign-in (External Access dormancy) — needs Entra ID P1</td></tr>
+              <tr><td class="mono">Application.Read.All</td><td>Application</td><td>App registration credential &amp; permission audit</td></tr>
             </tbody>
           </table>
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
@@ -5337,7 +5346,7 @@
             AuditLog.Read.All is optional — without it guests still sync, but without last sign-in data.
           </p>
           <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
-            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],apps:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
           </div>
         </div>
       `;
@@ -5745,6 +5754,7 @@
       if (!a) return;
       const modal = document.getElementById('idReviewModal');
       modal.dataset.extAccountId = accountId;
+      modal.dataset.appId = '';
       document.getElementById('idReviewGroupId').value = '';
       document.getElementById('idReviewTitlePrefix').textContent = 'Review Guest:';
       document.getElementById('idReviewGroupName').textContent = a.displayName + (a.mail ? ' (' + a.mail + ')' : '');
@@ -5765,6 +5775,7 @@
       const modal = document.getElementById('idFindingModal');
       modal.dataset.assignmentId = '';
       modal.dataset.extAccountId = accountId;
+      modal.dataset.appId = '';
       // Subject display mode — hide the group dropdown, show a read-only subject
       document.getElementById('idFindingGroupLabel').textContent = 'Guest Account';
       document.getElementById('idFindingGroupSelect').style.display = 'none';
@@ -5778,6 +5789,214 @@
         `External guest account requires review: ${a.displayName}${a.mail ? ' (' + a.mail + ')' : ''}${a.companyName ? ' from ' + a.companyName : ''}.${flags ? ' Flags: ' + flags + '.' : ''} Verify continued business need for external access.`;
       document.getElementById('idFindingRecommendation').value =
         `Confirm a current business sponsor and need for ${a.displayName}. If access is no longer required, remove the guest account from the tenant.`;
+      openModal('idFindingModal');
+    }
+
+    /* ================================================================
+       APP REGISTRATIONS — service principal / app credential + permission audit
+       ================================================================ */
+    let idAppsFilter = { search: '', compliance: '', risk: '', sortCol: 'displayName', sortDir: 1 };
+
+    function sortIdApps(col) {
+      if (idAppsFilter.sortCol === col) { idAppsFilter.sortDir *= -1; }
+      else { idAppsFilter.sortCol = col; idAppsFilter.sortDir = 1; }
+      renderIdAppsPage(document.getElementById('idPageContent'));
+    }
+    function idAppsSortIcon(col) {
+      if (idAppsFilter.sortCol !== col) return '<span style="opacity:0.3;margin-left:4px;">↕</span>';
+      return idAppsFilter.sortDir === 1 ? '<span style="margin-left:4px;">↑</span>' : '<span style="margin-left:4px;">↓</span>';
+    }
+    // Auto-flags for an app registration (expired/expiring creds, over-permission, multi-tenant).
+    function idAppRiskFlags(a) {
+      const flags = [];
+      if (a.expiredCount > 0) flags.push({ label: `${a.expiredCount} expired cred${a.expiredCount > 1 ? 's' : ''}`, cls: 'hh-badge-danger' });
+      if (a.expiringCount > 0) flags.push({ label: `${a.expiringCount} expiring <30d`, cls: 'hh-badge-warning' });
+      if ((a.highRiskPerms || []).length) flags.push({ label: `${a.highRiskPerms.length} high-risk perm${a.highRiskPerms.length > 1 ? 's' : ''}`, cls: 'hh-badge-danger' });
+      if (a.multiTenant) flags.push({ label: 'Multi-tenant', cls: 'hh-badge-warning' });
+      if (a.secretCount + a.certCount === 0) flags.push({ label: 'No credentials', cls: 'hh-badge-neutral' });
+      return flags;
+    }
+
+    function renderIdAppsPage(c, params) {
+      if (params) idAppsFilter = { ...idAppsFilter, ...params };
+      const search = idAppsFilter.search.toLowerCase();
+      const apps = idData.apps || [];
+      const filtered = apps.filter(a => {
+        if (search && ![a.displayName, a.clientId, (a.highRiskPerms || []).join(' ')].join(' ').toLowerCase().includes(search)) return false;
+        if (idAppsFilter.compliance && (a.compliance || 'Needs Review') !== idAppsFilter.compliance) return false;
+        if (idAppsFilter.risk === 'flagged' && idAppRiskFlags(a).length === 0) return false;
+        if (idAppsFilter.risk === 'expiring' && !(a.expiredCount > 0 || a.expiringCount > 0)) return false;
+        if (idAppsFilter.risk === 'overperm' && !(a.highRiskPerms || []).length) return false;
+        return true;
+      });
+      const { sortCol, sortDir } = idAppsFilter;
+      filtered.sort((a, b) => {
+        let av, bv;
+        if (sortCol === 'soonestExpiry') { av = a.soonestExpiry ? new Date(a.soonestExpiry).getTime() : Infinity; bv = b.soonestExpiry ? new Date(b.soonestExpiry).getTime() : Infinity; return (av - bv) * sortDir; }
+        if (sortCol === 'compliance') { av = a.compliance || 'Needs Review'; bv = b.compliance || 'Needs Review'; }
+        else { av = (a[sortCol] || '').toString().toLowerCase(); bv = (b[sortCol] || '').toString().toLowerCase(); }
+        return av < bv ? -sortDir : av > bv ? sortDir : 0;
+      });
+      const flaggedCount = apps.filter(a => idAppRiskFlags(a).length > 0).length;
+
+      c.innerHTML = `
+        <div class="section-title">App Registrations</div>
+        <div class="section-sub">Azure AD application registrations — credential expiry and over-privileged Graph permissions (SOC 2 CC6.1 / CC6.3).</div>
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span class="hh-badge hh-badge-neutral">${apps.length} apps</span>
+            ${flaggedCount ? `<span class="hh-badge hh-badge-danger">${flaggedCount} flagged</span>` : ''}
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="idAppsSyncBtn" onclick="syncAppRegistrations()">🔄 Sync Apps</button>
+            <input type="text" class="hh-input" placeholder="Search apps…" style="width:200px;" value="${escapeHtml(idAppsFilter.search)}"
+              oninput="idAppsFilter.search=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
+            <select class="hh-select" style="width:150px;" onchange="idAppsFilter.compliance=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idAppsFilter.compliance ? 'selected' : ''}>All compliance</option>
+              <option value="Needs Review" ${idAppsFilter.compliance === 'Needs Review' ? 'selected' : ''}>Needs Review</option>
+              <option value="Compliant" ${idAppsFilter.compliance === 'Compliant' ? 'selected' : ''}>Compliant</option>
+              <option value="Non-Compliant" ${idAppsFilter.compliance === 'Non-Compliant' ? 'selected' : ''}>Non-Compliant</option>
+            </select>
+            <select class="hh-select" style="width:150px;" onchange="idAppsFilter.risk=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idAppsFilter.risk ? 'selected' : ''}>All risk</option>
+              <option value="flagged" ${idAppsFilter.risk === 'flagged' ? 'selected' : ''}>Flagged only</option>
+              <option value="expiring" ${idAppsFilter.risk === 'expiring' ? 'selected' : ''}>Expired / expiring</option>
+              <option value="overperm" ${idAppsFilter.risk === 'overperm' ? 'selected' : ''}>Over-privileged</option>
+            </select>
+          </div>
+        </div>
+        ${filtered.length === 0
+          ? `<div class="hh-state"><span>${apps.length === 0 ? 'No app registrations synced yet — use “Sync Apps”. Requires Application.Read.All consent.' : 'No apps match the current filters.'}</span></div>`
+          : `<div style="overflow-x:auto;"><table class="hh-table">
+              <thead><tr>
+                <th style="cursor:pointer;" onclick="sortIdApps('displayName')">Name${idAppsSortIcon('displayName')}</th>
+                <th>Client ID</th>
+                <th>Audience</th>
+                <th style="text-align:right;">Creds</th>
+                <th style="cursor:pointer;" onclick="sortIdApps('soonestExpiry')">Soonest Expiry${idAppsSortIcon('soonestExpiry')}</th>
+                <th>High-risk Perms</th>
+                <th>Risk</th>
+                <th style="cursor:pointer;" onclick="sortIdApps('compliance')">Compliance${idAppsSortIcon('compliance')}</th>
+                <th>Last Reviewed</th>
+                <th>Actions</th>
+              </tr></thead>
+              <tbody>${filtered.map(a => {
+                const comp = a.compliance || 'Needs Review';
+                const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : comp === 'Stale' ? 'hh-badge-neutral' : 'hh-badge-warning';
+                const lastReview = (idData.reviews || []).filter(r => r.appId === a.appObjectId).sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt))[0];
+                const flags = idAppRiskFlags(a);
+                const expClr = a.expiredCount > 0 ? 'var(--hh-danger,#dc2626)' : a.expiringCount > 0 ? '#b45309' : 'var(--hh-text-light)';
+                return `<tr>
+                  <td style="font-weight:500;">${escapeHtml(a.displayName)}</td>
+                  <td class="mono" style="font-size:11px;">${escapeHtml(a.clientId || '—')}</td>
+                  <td style="font-size:12px;">${a.multiTenant ? '<span class="hh-badge hh-badge-warning">Multi-tenant</span>' : '<span style="color:var(--hh-text-light);">Single</span>'}</td>
+                  <td style="text-align:right;font-size:12px;">${a.secretCount}🔑 / ${a.certCount}📜</td>
+                  <td style="font-size:12px;color:${expClr};">${a.soonestExpiry ? fmtDate(a.soonestExpiry) : '—'}</td>
+                  <td style="font-size:11px;">${(a.highRiskPerms || []).length ? a.highRiskPerms.map(pn => `<span class="hh-badge hh-badge-danger" style="margin:1px;">${escapeHtml(pn)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);">—</span>'}</td>
+                  <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
+                  <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                  <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${a.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="hh-btn hh-btn-sm" onclick="openIdAppReviewModal('${a.appObjectId}')">Review</button>
+                    <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagAppRegistration('${a.appObjectId}')">Flag</button>
+                  </td>
+                </tr>`;
+              }).join('')}</tbody>
+            </table></div>`
+        }
+      `;
+    }
+
+    async function syncAppRegistrations() {
+      const btn = document.getElementById('idAppsSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing app registrations from Microsoft Graph…');
+      try {
+        const res = await fetch('/api/db?action=graph-apps');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+        const incoming = payload.apps || [];
+        const now = new Date().toISOString();
+        idData.apps = idData.apps || [];
+        const driftPrev = idData.apps.map(a => ({ appObjectId: a.appObjectId, displayName: a.displayName, highRiskPermsStr: (a.highRiskPerms || []).join(','), credCount: a.secretCount + a.certCount }));
+        let added = 0, updated = 0;
+        const incomingIds = new Set(incoming.map(a => a.appObjectId));
+        for (const inc of incoming) {
+          const existing = idData.apps.find(a => a.appObjectId === inc.appObjectId);
+          if (existing) {
+            Object.assign(existing, inc, { compliance: existing.compliance === 'Stale' ? 'Needs Review' : existing.compliance, lastSyncedAt: now });
+            updated++;
+          } else {
+            idData.apps.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
+            added++;
+          }
+        }
+        for (const a of idData.apps) {
+          if (!incomingIds.has(a.appObjectId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
+        }
+        // Drift — new app, new high-risk permission, or new credential
+        const incForDrift = incoming.map(a => ({ appObjectId: a.appObjectId, displayName: a.displayName, highRiskPermsStr: (a.highRiskPerms || []).join(','), credCount: a.secretCount + a.certCount }));
+        await recordDrift('Identity', 'App', detectDrift({
+          existingList: driftPrev, incomingList: incForDrift,
+          keyFn: a => a.appObjectId, nameFn: a => a.displayName,
+          watchFields: [{ key: 'highRiskPermsStr', label: 'High-risk perms' }, { key: 'credCount', label: 'Credentials' }],
+          severityFn: (kind, inc, ex, changes) => {
+            if (kind === 'added') return 'medium';
+            if (kind === 'removed') return 'info';
+            if (changes && changes.some(c => c.field === 'High-risk perms')) return 'high';
+            return 'info';
+          }
+        }));
+        idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'apps', total: incoming.length, added, updated, errors: (payload.errors || []).length });
+        await saveIdData();
+        showToast(`App sync complete: ${incoming.length} apps (${added} new)`);
+        renderIdAppsPage(document.getElementById('idPageContent'));
+      } catch (e) {
+        console.error('App sync failed:', e);
+        showToast('App sync failed — ' + e.message);
+      } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Apps'; } }
+    }
+
+    function openIdAppReviewModal(appObjectId) {
+      const a = (idData.apps || []).find(x => x.appObjectId === appObjectId);
+      if (!a) return;
+      const modal = document.getElementById('idReviewModal');
+      modal.dataset.extAccountId = '';
+      modal.dataset.appId = appObjectId;
+      document.getElementById('idReviewGroupId').value = '';
+      document.getElementById('idReviewTitlePrefix').textContent = 'Review App:';
+      document.getElementById('idReviewGroupName').textContent = a.displayName;
+      document.getElementById('idReviewCountLabel').textContent = 'Credentials / high-risk perms:';
+      document.getElementById('idReviewMemberCount').textContent = `${a.secretCount + a.certCount} / ${(a.highRiskPerms || []).length}`;
+      document.getElementById('idReviewOutcome').value = 'All Members Appropriate';
+      document.getElementById('idReviewConclusion').value = '';
+      document.getElementById('idReviewNotes').value = '';
+      openModal('idReviewModal');
+    }
+
+    function flagAppRegistration(appObjectId) {
+      const a = (idData.apps || []).find(x => x.appObjectId === appObjectId);
+      if (!a) return;
+      document.getElementById('idFindingEditId').value = '';
+      document.getElementById('idFindingGroupId').value = '';
+      document.getElementById('idFindingGroupName').value = a.displayName;
+      const modal = document.getElementById('idFindingModal');
+      modal.dataset.assignmentId = '';
+      modal.dataset.extAccountId = '';
+      modal.dataset.appId = appObjectId;
+      document.getElementById('idFindingGroupLabel').textContent = 'App Registration';
+      document.getElementById('idFindingGroupSelect').style.display = 'none';
+      const disp = document.getElementById('idFindingRoleDisplay');
+      disp.style.display = '';
+      disp.textContent = a.displayName + (a.clientId ? ' — ' + a.clientId : '');
+      const flags = idAppRiskFlags(a).map(f => f.label).join(', ');
+      document.getElementById('idFindingRisk').value = (a.expiredCount > 0 || (a.highRiskPerms || []).length) ? 'High' : 'Medium';
+      document.getElementById('idFindingStatus').value = 'Open';
+      document.getElementById('idFindingDescription').value =
+        `App registration requires review: ${a.displayName}${a.clientId ? ' (' + a.clientId + ')' : ''}.${flags ? ' Flags: ' + flags + '.' : ''}${(a.highRiskPerms || []).length ? ' Holds high-risk Graph permissions: ' + a.highRiskPerms.join(', ') + '.' : ''}`;
+      document.getElementById('idFindingRecommendation').value =
+        `Verify business owner and least-privilege scope for ${a.displayName}. Rotate/remove expired credentials and remove unused high-risk permissions.`;
       openModal('idFindingModal');
     }
 
@@ -6269,6 +6488,7 @@
       const g = idData.groups.find(x => x.groupId === groupId);
       if (!g) return;
       document.getElementById('idReviewModal').dataset.extAccountId = '';
+      document.getElementById('idReviewModal').dataset.appId = '';
       document.getElementById('idReviewGroupId').value = groupId;
       document.getElementById('idReviewTitlePrefix').textContent = 'Review Group:';
       document.getElementById('idReviewGroupName').textContent = g.displayName;
@@ -6283,10 +6503,32 @@
     async function saveIdReview() {
       const modal = document.getElementById('idReviewModal');
       const extAccountId = modal.dataset.extAccountId || '';
+      const appId = modal.dataset.appId || '';
       const outcome = document.getElementById('idReviewOutcome').value;
       const conclusion = document.getElementById('idReviewConclusion').value.trim();
       if (!conclusion) { showToast('Please enter a conclusion'); return; }
       const now = new Date().toISOString();
+
+      // ---- App registration review ----
+      if (appId) {
+        const a = (idData.apps || []).find(x => x.appObjectId === appId);
+        if (!a) return;
+        idData.reviews.push({
+          id: idGenId(), appId, subjectType: 'app', groupName: a.displayName,
+          outcome, conclusion, notes: document.getElementById('idReviewNotes').value.trim(),
+          createdAt: now, createdBy: currentUser.email
+        });
+        a.compliance = outcome === 'All Members Appropriate' ? 'Compliant'
+                     : outcome === 'Issues Found — Finding Raised' ? 'Non-Compliant' : 'Needs Review';
+        a.lastReviewedAt = now;
+        a.lastReviewedBy = currentUser.email;
+        modal.dataset.appId = '';
+        await saveIdData();
+        closeModal('idReviewModal');
+        showToast('Review saved');
+        showIdPage('id-apps');
+        return;
+      }
 
       // ---- External (guest) account review ----
       if (extAccountId) {
@@ -6354,6 +6596,7 @@
       document.getElementById('idFindingGroupName').value = '';
       document.getElementById('idFindingModal').dataset.assignmentId = '';
       document.getElementById('idFindingModal').dataset.extAccountId = '';
+      document.getElementById('idFindingModal').dataset.appId = '';
       // Group mode — show dropdown, hide role display
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
@@ -6382,6 +6625,7 @@
       // Check if this finding came from flagging a role assignment or a guest account
       const assignmentId = document.getElementById('idFindingModal').dataset.assignmentId || '';
       const extAccountId = document.getElementById('idFindingModal').dataset.extAccountId || '';
+      const appId = document.getElementById('idFindingModal').dataset.appId || '';
       const groupNameOverride = document.getElementById('idFindingGroupName') ? document.getElementById('idFindingGroupName').value : '';
 
       const fields = {
@@ -6389,7 +6633,8 @@
         groupName: groupNameOverride || (g ? g.displayName : groupId),
         assignmentId: assignmentId || undefined,
         accountId: extAccountId || undefined,
-        subjectType: extAccountId ? 'external' : undefined,
+        appId: appId || undefined,
+        subjectType: extAccountId ? 'external' : appId ? 'app' : undefined,
         risk: document.getElementById('idFindingRisk').value,
         status: document.getElementById('idFindingStatus').value,
         description,
@@ -6433,11 +6678,23 @@
         document.getElementById('idFindingModal').dataset.extAccountId = '';
       }
 
+      // If flagging an app registration, mark it Non-Compliant
+      if (appId) {
+        const a = (idData.apps || []).find(x => x.appObjectId === appId);
+        if (a) {
+          a.compliance = 'Non-Compliant';
+          a.lastReviewedAt = now;
+          a.lastReviewedBy = currentUser.email;
+        }
+        document.getElementById('idFindingModal').dataset.appId = '';
+      }
+
       await saveIdData();
       closeModal('idFindingModal');
       showToast(editId ? 'Finding updated' : 'Finding raised');
       // Return to the page we came from
-      if (extAccountId) { showIdPage('id-external'); }
+      if (appId) { showIdPage('id-apps'); }
+      else if (extAccountId) { showIdPage('id-external'); }
       else if (assignmentId) { showIdPage('id-roles'); }
       else { showIdPage('id-findings'); }
     }
@@ -6481,6 +6738,7 @@
       const fmodal = document.getElementById('idFindingModal');
       fmodal.dataset.assignmentId = '';
       fmodal.dataset.extAccountId = '';
+      fmodal.dataset.appId = '';
       document.getElementById('idFindingGroupName').value = '';
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
