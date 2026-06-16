@@ -371,6 +371,73 @@ async function handleGraphGroupsSync(context) {
   }
 }
 
+// Fetch all external (guest / B2B) user accounts for the External Access audit.
+// Pulls profile fields plus signInActivity (last sign-in) so dormant guests can
+// be flagged. signInActivity requires AuditLog.Read.All consent + Entra ID P1; if
+// that permission is missing Graph 403s the whole query, so we retry without it.
+async function fetchGraphGuests() {
+  const token = await getGraphToken();
+
+  const baseSelect = 'id,displayName,mail,userPrincipalName,accountEnabled,createdDateTime,externalUserState,externalUserStateChangeDateTime,companyName,creationType';
+  const filter = '$filter=' + encodeURIComponent("userType eq 'Guest'");
+  const withSignIn = 'https://graph.microsoft.com/v1.0/users?' + filter
+    + '&$select=' + baseSelect + ',signInActivity'
+    + '&$count=true&$top=100';
+
+  const errors = [];
+  let raw;
+  try {
+    raw = await graphGetAllPages(token, withSignIn);
+  } catch (e) {
+    // Most likely AuditLog.Read.All not consented — fall back to profile-only.
+    errors.push({ field: 'signInActivity', error: e.message });
+    const profileOnly = 'https://graph.microsoft.com/v1.0/users?' + filter
+      + '&$select=' + baseSelect
+      + '&$count=true&$top=100';
+    raw = await graphGetAllPages(token, profileOnly);
+  }
+
+  const now = Date.now();
+  const accounts = raw.map(u => {
+    const lastSignIn = (u.signInActivity && u.signInActivity.lastSignInDateTime) || '';
+    let dormantDays = null;
+    if (lastSignIn) {
+      const t = new Date(lastSignIn).getTime();
+      if (!isNaN(t)) dormantDays = Math.floor((now - t) / 86400000);
+    }
+    return {
+      accountId: u.id,
+      displayName: u.displayName || '(no name)',
+      mail: u.mail || u.userPrincipalName || '',
+      userPrincipalName: u.userPrincipalName || '',
+      accountEnabled: u.accountEnabled !== false,
+      createdDateTime: u.createdDateTime || '',
+      externalUserState: u.externalUserState || '',
+      externalUserStateChangeDateTime: u.externalUserStateChangeDateTime || '',
+      companyName: u.companyName || '',
+      creationType: u.creationType || '',
+      lastSignIn,
+      dormantDays
+    };
+  });
+
+  return { accounts, errors, syncedAt: new Date().toISOString() };
+}
+
+async function handleGraphGuestsSync(context) {
+  try {
+    const result = await fetchGraphGuests();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(result)
+    };
+  } catch (e) {
+    context.log.error('Graph guests sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* ============================================================
    AZURE NSG SYNC — list rules across each subscription in
    AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs)
@@ -2640,6 +2707,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'graph-groups') {
         await handleGraphGroupsSync(context);
+        return;
+      }
+      if (action === 'graph-guests') {
+        await handleGraphGuestsSync(context);
         return;
       }
       if (action === 'graph-group-members') {

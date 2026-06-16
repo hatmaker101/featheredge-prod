@@ -411,6 +411,7 @@
         <button class="hh-sidebar-link active" data-idpage="id-dashboard" onclick="showIdPage('id-dashboard')">📊 Dashboard</button>
         <button class="hh-sidebar-link" data-idpage="id-groups" onclick="showIdPage('id-groups')">👥 Security Groups</button>
         <button class="hh-sidebar-link" data-idpage="id-roles" onclick="showIdPage('id-roles')">🔑 Azure Roles</button>
+        <button class="hh-sidebar-link" data-idpage="id-external" onclick="showIdPage('id-external')">🌐 External Access</button>
         <button class="hh-sidebar-link" data-idpage="id-reviews" onclick="showIdPage('id-reviews')">📚 Review History</button>
         <button class="hh-sidebar-link" data-idpage="id-findings" onclick="showIdPage('id-findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-idpage="id-sync" onclick="showIdPage('id-sync')">📥 Imports & Sync</button>
@@ -3875,6 +3876,7 @@
       roleReviews: [],
       reviews: [],
       findings: [],
+      externalAccounts: [],
       syncHistory: [],
       rolesyncHistory: [],
       config: { nextFindingNumber: 1 }
@@ -3932,6 +3934,7 @@
         idData.roleReviews = idData.roleReviews || [];
         idData.reviews = idData.reviews || [];
         idData.findings = idData.findings || [];
+        idData.externalAccounts = idData.externalAccounts || [];
         idData.syncHistory = idData.syncHistory || [];
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.config = idData.config || { nextFindingNumber: 1 };
@@ -3998,6 +4001,7 @@
       else if (page === 'id-groups') renderIdGroupsPage(c, params);
       else if (page === 'id-group-detail') renderIdGroupDetail(c, params);
       else if (page === 'id-roles') renderIdRolesPage(c, params);
+      else if (page === 'id-external') renderIdExternalPage(c, params);
       else if (page === 'id-reviews') renderIdReviewsPage(c);
       else if (page === 'id-findings') renderIdFindingsPage(c);
       else if (page === 'id-sync') renderIdSyncPage(c);
@@ -4046,6 +4050,7 @@
           <div class="hh-card" style="display:flex;flex-direction:column;justify-content:center;gap:8px;padding:16px;">
             <button class="hh-btn hh-btn-primary" onclick="showIdPage('id-groups')">👥 Review Groups</button>
             <button class="hh-btn" onclick="showIdPage('id-roles')">🔑 Review Azure Roles</button>
+            <button class="hh-btn" onclick="showIdPage('id-external')">🌐 Review External Access</button>
           </div>
         </div>
         <div class="hh-grid hh-grid-2">
@@ -4388,16 +4393,20 @@
         ${sorted.length === 0
           ? '<div class="hh-state"><span>No reviews recorded yet.</span></div>'
           : `<div style="overflow-x:auto;"><table class="hh-table">
-              <thead><tr><th>Date</th><th>Reviewer</th><th>Group</th><th>Outcome</th><th>Members Reviewed</th><th>Conclusion</th></tr></thead>
-              <tbody>${sorted.map(rv=>`
+              <thead><tr><th>Date</th><th>Reviewer</th><th>Subject</th><th>Outcome</th><th>Members Reviewed</th><th>Conclusion</th></tr></thead>
+              <tbody>${sorted.map(rv=>{
+                const subjectCell = rv.subjectType === 'external'
+                  ? `<a href="#" onclick="event.preventDefault();showIdPage('id-external');">🌐 ${escapeHtml(rv.groupName||'—')}</a>`
+                  : `<a href="#" onclick="event.preventDefault();showIdPage('id-group-detail',{groupId:'${rv.groupId}'});">${escapeHtml(rv.groupName||'—')}</a>`;
+                return `
                 <tr>
                   <td style="white-space:nowrap;">${fmtDate(rv.createdAt)}</td>
                   <td>${escapeHtml(rv.createdBy||'—')}</td>
-                  <td><a href="#" onclick="event.preventDefault();showIdPage('id-group-detail',{groupId:'${rv.groupId}'});">${escapeHtml(rv.groupName||'—')}</a></td>
+                  <td>${subjectCell}</td>
                   <td><strong>${escapeHtml(rv.outcome||'—')}</strong></td>
                   <td style="text-align:right;">${rv.memberCount??'—'}</td>
                   <td>${escapeHtml((rv.conclusion||'').slice(0,120))}</td>
-                </tr>`).join('')}
+                </tr>`;}).join('')}
               </tbody>
             </table></div>`}
       `;
@@ -4453,15 +4462,28 @@
           </div>
         </div>
 
+        <div class="hh-card" style="margin-bottom:24px;">
+          <div class="hh-card-header"><span class="hh-card-title">🌐 External Access Sync</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
+            Fetches all Azure AD B2B guest accounts via <code>/api/db?action=graph-guests</code>, including last sign-in
+            for dormancy flagging. Requires <strong>User.Read.All</strong> and <strong>AuditLog.Read.All</strong>
+            (sign-in activity also needs Entra ID P1). Without AuditLog.Read.All, guests still sync but without last sign-in.
+          </p>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="hh-btn hh-btn-primary" id="idExtPageSyncBtn" onclick="syncGraphGuests()">🔄 Sync Guests</button>
+          </div>
+        </div>
+
         <div class="hh-card">
           <div class="hh-card-header"><span class="hh-card-title">Sync History</span></div>
           ${history.length === 0
             ? '<div class="hh-state" style="padding:24px;"><span>No syncs yet.</span></div>'
             : `<table class="hh-table">
-                <thead><tr><th>Date</th><th>Triggered By</th><th>Groups</th><th>Added</th><th>Updated</th></tr></thead>
+                <thead><tr><th>Date</th><th>Source</th><th>Triggered By</th><th>Records</th><th>Added</th><th>Updated</th></tr></thead>
                 <tbody>${history.map(s=>`
                   <tr>
                     <td>${fmtDate(s.runAt)}</td>
+                    <td>${s.kind === 'external' ? 'Guests' : 'Groups'}</td>
                     <td>${escapeHtml(s.triggeredBy||'—')}</td>
                     <td style="text-align:right;">${s.total??'—'}</td>
                     <td style="text-align:right;">${s.added??'—'}</td>
@@ -4513,14 +4535,16 @@
             <tbody>
               <tr><td class="mono">Group.Read.All</td><td>Application</td><td>List all groups</td></tr>
               <tr><td class="mono">GroupMember.Read.All</td><td>Application</td><td>Read group members</td></tr>
-              <tr><td class="mono">User.Read.All</td><td>Application</td><td>Resolve member display names &amp; email</td></tr>
+              <tr><td class="mono">User.Read.All</td><td>Application</td><td>Resolve member names, email &amp; guest accounts</td></tr>
+              <tr><td class="mono">AuditLog.Read.All</td><td>Application</td><td>Guest last sign-in (External Access dormancy) — needs Entra ID P1</td></tr>
             </tbody>
           </table>
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
-            All three require admin consent. Grant via Azure Portal → App Registrations → API Permissions → Grant admin consent.
+            All require admin consent. Grant via Azure Portal → App Registrations → API Permissions → Grant admin consent.
+            AuditLog.Read.All is optional — without it guests still sync, but without last sign-in data.
           </p>
           <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
-            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],reviews:[],findings:[],syncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
           </div>
         </div>
       `;
@@ -4652,6 +4676,275 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Group List'; }
       }
+    }
+
+    /* ================================================================
+       EXTERNAL ACCESS PAGE — Azure B2B guest account audit
+       ================================================================ */
+    const EXT_DORMANT_DAYS = 90;
+    let idExtFilter = { search: '', compliance: '', state: '', risk: '', sortCol: 'displayName', sortDir: 1 };
+
+    function sortIdExt(col) {
+      if (idExtFilter.sortCol === col) { idExtFilter.sortDir *= -1; }
+      else { idExtFilter.sortCol = col; idExtFilter.sortDir = 1; }
+      renderIdExternalPage(document.getElementById('idPageContent'));
+    }
+    function idExtSortIcon(col) {
+      if (idExtFilter.sortCol !== col) return '<span style="opacity:0.3;margin-left:4px;">↕</span>';
+      return idExtFilter.sortDir === 1 ? '<span style="margin-left:4px;">↑</span>' : '<span style="margin-left:4px;">↓</span>';
+    }
+
+    // Auto-flags surfaced for a guest account (disabled / pending invite / dormant).
+    function idExtRiskFlags(a) {
+      const flags = [];
+      if (a.accountEnabled === false) flags.push({ label: 'Disabled', cls: 'hh-badge-neutral' });
+      const state = (a.externalUserState || '').toLowerCase();
+      if (state && state !== 'accepted') flags.push({ label: 'Pending invite', cls: 'hh-badge-warning' });
+      if (a.dormantDays != null && a.dormantDays > EXT_DORMANT_DAYS) {
+        flags.push({ label: `Dormant ${a.dormantDays}d`, cls: 'hh-badge-danger' });
+      } else if (!a.lastSignIn && a.createdDateTime) {
+        const ageDays = Math.floor((Date.now() - new Date(a.createdDateTime).getTime()) / 86400000);
+        if (ageDays > EXT_DORMANT_DAYS) flags.push({ label: 'Never signed in', cls: 'hh-badge-danger' });
+      }
+      return flags;
+    }
+
+    function renderIdExternalPage(c, params) {
+      if (params) idExtFilter = { ...idExtFilter, ...params };
+      const search = idExtFilter.search.toLowerCase();
+      const accounts = idData.externalAccounts || [];
+      const filtered = accounts.filter(a => {
+        if (search) {
+          const blob = [a.displayName, a.mail, a.userPrincipalName, a.companyName].join(' ').toLowerCase();
+          if (!blob.includes(search)) return false;
+        }
+        if (idExtFilter.compliance && (a.compliance || 'Needs Review') !== idExtFilter.compliance) return false;
+        const state = (a.externalUserState || '').toLowerCase();
+        if (idExtFilter.state === 'accepted' && state !== 'accepted') return false;
+        if (idExtFilter.state === 'pending' && state === 'accepted') return false;
+        if (idExtFilter.state === 'disabled' && a.accountEnabled !== false) return false;
+        if (idExtFilter.risk === 'flagged' && idExtRiskFlags(a).length === 0) return false;
+        if (idExtFilter.risk === 'dormant' && !(a.dormantDays != null && a.dormantDays > EXT_DORMANT_DAYS)) return false;
+        return true;
+      });
+
+      const { sortCol, sortDir } = idExtFilter;
+      filtered.sort((a, b) => {
+        let av, bv;
+        if (sortCol === 'dormantDays') { av = a.dormantDays ?? -1; bv = b.dormantDays ?? -1; return (av - bv) * sortDir; }
+        if (sortCol === 'compliance') { av = a.compliance || 'Needs Review'; bv = b.compliance || 'Needs Review'; }
+        else { av = (a[sortCol] || '').toString().toLowerCase(); bv = (b[sortCol] || '').toString().toLowerCase(); }
+        return av < bv ? -sortDir : av > bv ? sortDir : 0;
+      });
+
+      const flaggedCount = accounts.filter(a => idExtRiskFlags(a).length > 0).length;
+
+      c.innerHTML = `
+        <div class="section-title">External Access</div>
+        <div class="section-sub">Azure AD B2B guest accounts — review external access for continued business need (SOC 2 CC6.2).</div>
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span class="hh-badge hh-badge-neutral">${accounts.length} guests</span>
+            ${flaggedCount ? `<span class="hh-badge hh-badge-danger">${flaggedCount} flagged</span>` : ''}
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="idExtSyncBtn" onclick="syncGraphGuestsInline()">🔄 Sync Guests</button>
+            <input type="text" class="hh-input" placeholder="Search guests…" style="width:200px;"
+              value="${escapeHtml(idExtFilter.search)}"
+              oninput="idExtFilter.search=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
+            <select class="hh-select" style="width:150px;" onchange="idExtFilter.compliance=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idExtFilter.compliance?'selected':''}>All compliance</option>
+              <option value="Needs Review" ${idExtFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
+              <option value="Compliant" ${idExtFilter.compliance==='Compliant'?'selected':''}>Compliant</option>
+              <option value="Non-Compliant" ${idExtFilter.compliance==='Non-Compliant'?'selected':''}>Non-Compliant</option>
+            </select>
+            <select class="hh-select" style="width:140px;" onchange="idExtFilter.state=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idExtFilter.state?'selected':''}>All states</option>
+              <option value="accepted" ${idExtFilter.state==='accepted'?'selected':''}>Accepted</option>
+              <option value="pending" ${idExtFilter.state==='pending'?'selected':''}>Pending invite</option>
+              <option value="disabled" ${idExtFilter.state==='disabled'?'selected':''}>Disabled</option>
+            </select>
+            <select class="hh-select" style="width:140px;" onchange="idExtFilter.risk=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
+              <option value="" ${!idExtFilter.risk?'selected':''}>All risk</option>
+              <option value="flagged" ${idExtFilter.risk==='flagged'?'selected':''}>Flagged only</option>
+              <option value="dormant" ${idExtFilter.risk==='dormant'?'selected':''}>Dormant &gt;90d</option>
+            </select>
+          </div>
+        </div>
+        ${filtered.length === 0
+          ? `<div class="hh-state"><span>${accounts.length === 0 ? 'No guest accounts synced yet — use “Sync Guests” or Imports &amp; Sync to pull from Graph.' : 'No guest accounts match the current filters.'}</span></div>`
+          : `<div style="overflow-x:auto;">
+            <table class="hh-table">
+              <thead><tr>
+                <th style="cursor:pointer;" onclick="sortIdExt('displayName')">Name${idExtSortIcon('displayName')}</th>
+                <th style="cursor:pointer;" onclick="sortIdExt('mail')">Email / UPN${idExtSortIcon('mail')}</th>
+                <th style="cursor:pointer;" onclick="sortIdExt('companyName')">Company${idExtSortIcon('companyName')}</th>
+                <th>Invite State</th>
+                <th>Enabled</th>
+                <th style="cursor:pointer;" onclick="sortIdExt('dormantDays')">Last Sign-in${idExtSortIcon('dormantDays')}</th>
+                <th>Risk</th>
+                <th style="cursor:pointer;" onclick="sortIdExt('compliance')">Compliance${idExtSortIcon('compliance')}</th>
+                <th>Last Reviewed</th>
+                <th>Actions</th>
+              </tr></thead>
+              <tbody>
+                ${filtered.map(a => {
+                  const comp = a.compliance || 'Needs Review';
+                  const compClass = comp === 'Compliant' ? 'hh-badge-success' : comp === 'Non-Compliant' ? 'hh-badge-danger' : comp === 'Stale' ? 'hh-badge-neutral' : 'hh-badge-warning';
+                  const lastReview = (idData.reviews||[]).filter(r => r.accountId === a.accountId).sort((x,y)=>new Date(y.createdAt)-new Date(x.createdAt))[0];
+                  const flags = idExtRiskFlags(a);
+                  const state = (a.externalUserState || '');
+                  const stateLabel = !state ? '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'
+                    : (state.toLowerCase() === 'accepted'
+                        ? '<span class="hh-badge hh-badge-success">Accepted</span>'
+                        : '<span class="hh-badge hh-badge-warning">' + escapeHtml(state) + '</span>');
+                  const signInLabel = a.lastSignIn
+                    ? `${fmtDate(a.lastSignIn)}${a.dormantDays != null ? ` <span style="color:var(--hh-text-light);font-size:11px;">(${a.dormantDays}d)</span>` : ''}`
+                    : '<span style="color:var(--hh-text-light);font-size:12px;">Never</span>';
+                  return `<tr>
+                    <td style="font-weight:500;">${escapeHtml(a.displayName)}</td>
+                    <td style="font-size:12px;">${escapeHtml(a.mail || a.userPrincipalName || '—')}</td>
+                    <td style="font-size:12px;">${escapeHtml(a.companyName || '—')}</td>
+                    <td>${stateLabel}</td>
+                    <td>${a.accountEnabled === false ? '<span class="hh-badge hh-badge-neutral">Disabled</span>' : '<span class="hh-badge hh-badge-success">Enabled</span>'}</td>
+                    <td style="font-size:12px;">${signInLabel}</td>
+                    <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
+                    <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                    <td style="font-size:12px;color:var(--hh-text-light);">${lastReview ? fmtDate(lastReview.createdAt) : '—'}</td>
+                    <td style="white-space:nowrap;">
+                      <button class="hh-btn hh-btn-sm" onclick="openIdExtReviewModal('${a.accountId}')">Review</button>
+                      <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagExternalAccount('${a.accountId}')">Flag</button>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>`
+        }
+      `;
+    }
+
+    /* ---- Guest account sync — shared merge + two entry points ---- */
+    async function fetchAndMergeGuests() {
+      const res = await fetch('/api/db?action=graph-guests');
+      if (!res.ok) throw new Error('Proxy returned ' + res.status);
+      const payload = await res.json();
+      if (payload.error) throw new Error(payload.error);
+
+      const incoming = payload.accounts || [];
+      const now = new Date().toISOString();
+      idData.externalAccounts = idData.externalAccounts || [];
+      let added = 0, updated = 0;
+      const incomingIds = new Set(incoming.map(a => a.accountId));
+
+      for (const inc of incoming) {
+        const existing = idData.externalAccounts.find(a => a.accountId === inc.accountId);
+        if (existing) {
+          // Refresh synced fields, preserve compliance + review state
+          Object.assign(existing, {
+            displayName: inc.displayName,
+            mail: inc.mail,
+            userPrincipalName: inc.userPrincipalName,
+            accountEnabled: inc.accountEnabled,
+            createdDateTime: inc.createdDateTime,
+            externalUserState: inc.externalUserState,
+            externalUserStateChangeDateTime: inc.externalUserStateChangeDateTime,
+            companyName: inc.companyName,
+            creationType: inc.creationType,
+            lastSignIn: inc.lastSignIn,
+            dormantDays: inc.dormantDays,
+            lastSyncedAt: now
+          });
+          if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
+          updated++;
+        } else {
+          idData.externalAccounts.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
+          added++;
+        }
+      }
+      // Mark removed guests as Stale (likely deleted from the tenant)
+      for (const a of idData.externalAccounts) {
+        if (!incomingIds.has(a.accountId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
+      }
+
+      idData.syncHistory.push({
+        id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'external',
+        total: incoming.length, added, updated, errors: (payload.errors || []).length
+      });
+      await saveIdData();
+      return { total: incoming.length, added, updated, errors: payload.errors || [] };
+    }
+
+    async function syncGraphGuests() {
+      const btn = document.getElementById('idExtPageSyncBtn');
+      if (btn) btn.disabled = true;
+      showToast('Syncing guest accounts from Microsoft Graph…');
+      try {
+        const r = await fetchAndMergeGuests();
+        const note = (r.errors && r.errors.length) ? ' (sign-in data unavailable — check AuditLog.Read.All)' : '';
+        showToast(`Guest sync complete: ${r.total} accounts (${r.added} new)${note}.`);
+        showIdPage('id-sync');
+      } catch (e) {
+        console.error('Guest sync failed:', e);
+        showToast('Guest sync failed — ' + e.message);
+      } finally { if (btn) btn.disabled = false; }
+    }
+
+    async function syncGraphGuestsInline() {
+      const btn = document.getElementById('idExtSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing guest accounts from Microsoft Graph…');
+      try {
+        const r = await fetchAndMergeGuests();
+        const note = (r.errors && r.errors.length) ? ' (sign-in data unavailable)' : '';
+        showToast(`Guest sync complete: ${r.total} accounts (${r.added} new)${note}.`);
+        renderIdExternalPage(document.getElementById('idPageContent'));
+      } catch (e) {
+        console.error('Guest sync failed:', e);
+        showToast('Guest sync failed — ' + e.message);
+      } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Guests'; } }
+    }
+
+    /* ---- external account review + finding (reuse identity modals) ---- */
+    function openIdExtReviewModal(accountId) {
+      const a = (idData.externalAccounts || []).find(x => x.accountId === accountId);
+      if (!a) return;
+      const modal = document.getElementById('idReviewModal');
+      modal.dataset.extAccountId = accountId;
+      document.getElementById('idReviewGroupId').value = '';
+      document.getElementById('idReviewTitlePrefix').textContent = 'Review Guest:';
+      document.getElementById('idReviewGroupName').textContent = a.displayName + (a.mail ? ' (' + a.mail + ')' : '');
+      document.getElementById('idReviewCountLabel').textContent = 'Last sign-in:';
+      document.getElementById('idReviewMemberCount').textContent = a.lastSignIn ? fmtDate(a.lastSignIn) : 'never';
+      document.getElementById('idReviewOutcome').value = 'All Members Appropriate';
+      document.getElementById('idReviewConclusion').value = '';
+      document.getElementById('idReviewNotes').value = '';
+      openModal('idReviewModal');
+    }
+
+    function flagExternalAccount(accountId) {
+      const a = (idData.externalAccounts || []).find(x => x.accountId === accountId);
+      if (!a) return;
+      document.getElementById('idFindingEditId').value = '';
+      document.getElementById('idFindingGroupId').value = '';
+      document.getElementById('idFindingGroupName').value = a.displayName;
+      const modal = document.getElementById('idFindingModal');
+      modal.dataset.assignmentId = '';
+      modal.dataset.extAccountId = accountId;
+      // Subject display mode — hide the group dropdown, show a read-only subject
+      document.getElementById('idFindingGroupLabel').textContent = 'Guest Account';
+      document.getElementById('idFindingGroupSelect').style.display = 'none';
+      const disp = document.getElementById('idFindingRoleDisplay');
+      disp.style.display = '';
+      disp.textContent = a.displayName + (a.mail ? ' — ' + a.mail : '');
+      const flags = idExtRiskFlags(a).map(f => f.label).join(', ');
+      document.getElementById('idFindingRisk').value = (a.dormantDays != null && a.dormantDays > EXT_DORMANT_DAYS) ? 'High' : 'Medium';
+      document.getElementById('idFindingStatus').value = 'Open';
+      document.getElementById('idFindingDescription').value =
+        `External guest account requires review: ${a.displayName}${a.mail ? ' (' + a.mail + ')' : ''}${a.companyName ? ' from ' + a.companyName : ''}.${flags ? ' Flags: ' + flags + '.' : ''} Verify continued business need for external access.`;
+      document.getElementById('idFindingRecommendation').value =
+        `Confirm a current business sponsor and need for ${a.displayName}. If access is no longer required, remove the guest account from the tenant.`;
+      openModal('idFindingModal');
     }
 
     /* ================================================================
@@ -5131,8 +5424,11 @@
     function openIdReviewModal(groupId) {
       const g = idData.groups.find(x => x.groupId === groupId);
       if (!g) return;
+      document.getElementById('idReviewModal').dataset.extAccountId = '';
       document.getElementById('idReviewGroupId').value = groupId;
+      document.getElementById('idReviewTitlePrefix').textContent = 'Review Group:';
       document.getElementById('idReviewGroupName').textContent = g.displayName;
+      document.getElementById('idReviewCountLabel').textContent = 'Members at time of review:';
       document.getElementById('idReviewMemberCount').textContent = (g.members||[]).length;
       document.getElementById('idReviewOutcome').value = 'All Members Appropriate';
       document.getElementById('idReviewConclusion').value = '';
@@ -5141,14 +5437,46 @@
     }
 
     async function saveIdReview() {
-      const groupId = document.getElementById('idReviewGroupId').value;
-      const g = idData.groups.find(x => x.groupId === groupId);
-      if (!g) return;
+      const modal = document.getElementById('idReviewModal');
+      const extAccountId = modal.dataset.extAccountId || '';
       const outcome = document.getElementById('idReviewOutcome').value;
       const conclusion = document.getElementById('idReviewConclusion').value.trim();
       if (!conclusion) { showToast('Please enter a conclusion'); return; }
-
       const now = new Date().toISOString();
+
+      // ---- External (guest) account review ----
+      if (extAccountId) {
+        const a = (idData.externalAccounts || []).find(x => x.accountId === extAccountId);
+        if (!a) return;
+        idData.reviews.push({
+          id: idGenId(),
+          accountId: extAccountId,
+          subjectType: 'external',
+          groupName: a.displayName,
+          outcome,
+          conclusion,
+          notes: document.getElementById('idReviewNotes').value.trim(),
+          createdAt: now,
+          createdBy: currentUser.email
+        });
+        a.compliance = outcome === 'All Members Appropriate' ? 'Compliant'
+                     : outcome === 'Issues Found — Finding Raised' ? 'Non-Compliant'
+                     : 'Needs Review';
+        a.lastReviewedAt = now;
+        a.lastReviewedBy = currentUser.email;
+        modal.dataset.extAccountId = '';
+        await saveIdData();
+        closeModal('idReviewModal');
+        showToast('Review saved');
+        showIdPage('id-external');
+        return;
+      }
+
+      // ---- Group review ----
+      const groupId = document.getElementById('idReviewGroupId').value;
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+
       idData.reviews.push({
         id: idGenId(),
         groupId,
@@ -5181,6 +5509,7 @@
       document.getElementById('idFindingGroupId').value = groupId || (f ? f.groupId : '');
       document.getElementById('idFindingGroupName').value = '';
       document.getElementById('idFindingModal').dataset.assignmentId = '';
+      document.getElementById('idFindingModal').dataset.extAccountId = '';
       // Group mode — show dropdown, hide role display
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
@@ -5206,14 +5535,17 @@
       if (!description) { showToast('Description required'); return; }
 
       const now = new Date().toISOString();
-      // Check if this finding came from flagging a role assignment
+      // Check if this finding came from flagging a role assignment or a guest account
       const assignmentId = document.getElementById('idFindingModal').dataset.assignmentId || '';
+      const extAccountId = document.getElementById('idFindingModal').dataset.extAccountId || '';
       const groupNameOverride = document.getElementById('idFindingGroupName') ? document.getElementById('idFindingGroupName').value : '';
 
       const fields = {
         groupId,
         groupName: groupNameOverride || (g ? g.displayName : groupId),
         assignmentId: assignmentId || undefined,
+        accountId: extAccountId || undefined,
+        subjectType: extAccountId ? 'external' : undefined,
         risk: document.getElementById('idFindingRisk').value,
         status: document.getElementById('idFindingStatus').value,
         description,
@@ -5246,11 +5578,24 @@
         document.getElementById('idFindingModal').dataset.assignmentId = '';
       }
 
+      // If flagging a guest account, mark it Non-Compliant
+      if (extAccountId) {
+        const a = (idData.externalAccounts || []).find(x => x.accountId === extAccountId);
+        if (a) {
+          a.compliance = 'Non-Compliant';
+          a.lastReviewedAt = now;
+          a.lastReviewedBy = currentUser.email;
+        }
+        document.getElementById('idFindingModal').dataset.extAccountId = '';
+      }
+
       await saveIdData();
       closeModal('idFindingModal');
       showToast(editId ? 'Finding updated' : 'Finding raised');
-      // Return to roles page if we came from there, otherwise findings
-      if (assignmentId) { showIdPage('id-roles'); } else { showIdPage('id-findings'); }
+      // Return to the page we came from
+      if (extAccountId) { showIdPage('id-external'); }
+      else if (assignmentId) { showIdPage('id-roles'); }
+      else { showIdPage('id-findings'); }
     }
 
     async function deleteIdFinding(id) {
@@ -5288,6 +5633,14 @@
       const isDevice = memberMailOrType === 'Device';
       document.getElementById('idFindingEditId').value = '';
       document.getElementById('idFindingGroupId').value = groupId;
+      // Reset modal to group mode (a prior guest/role flag may have hidden the dropdown)
+      const fmodal = document.getElementById('idFindingModal');
+      fmodal.dataset.assignmentId = '';
+      fmodal.dataset.extAccountId = '';
+      document.getElementById('idFindingGroupName').value = '';
+      document.getElementById('idFindingGroupLabel').textContent = 'Group';
+      document.getElementById('idFindingGroupSelect').style.display = '';
+      document.getElementById('idFindingRoleDisplay').style.display = 'none';
       const sel = document.getElementById('idFindingGroupSelect');
       sel.innerHTML = '<option value="">— Select group —</option>' +
         idData.groups.map(grp => `<option value="${grp.groupId}" ${grp.groupId === groupId ? 'selected' : ''}>${escapeHtml(grp.displayName)}</option>`).join('');
@@ -5772,10 +6125,10 @@
   <!-- ========== IDENTITY REVIEW MODAL ========== -->
   <div class="hh-modal-overlay" id="idReviewModal">
     <div class="hh-modal">
-      <div class="hh-modal-title">Review Group: <span id="idReviewGroupName"></span></div>
+      <div class="hh-modal-title"><span id="idReviewTitlePrefix">Review Group:</span> <span id="idReviewGroupName"></span></div>
       <input type="hidden" id="idReviewGroupId">
       <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
-        Members at time of review: <strong id="idReviewMemberCount">—</strong>
+        <span id="idReviewCountLabel">Members at time of review:</span> <strong id="idReviewMemberCount">—</strong>
       </p>
       <div class="hh-field">
         <label class="hh-label">Outcome *</label>
