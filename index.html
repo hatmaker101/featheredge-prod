@@ -340,6 +340,9 @@
     <button class="fe-toptab" data-product="dlp" onclick="showProduct('dlp')">
       🔒 DLP Audit
     </button>
+    <button class="fe-toptab" data-product="activity" onclick="showProduct('activity')">
+      📜 Activity Log
+    </button>
   </nav>
 
   <!-- Loading state -->
@@ -463,6 +466,15 @@
   <div id="reportsLayout" style="display: none;" data-product-area="reports">
     <main class="hh-sidebar-content" id="reportsPageContent" style="max-width: none; padding: 24px 32px;">
       <!-- Reports render here -->
+    </main>
+  </div>
+
+  <!-- ========================================================
+       ACTIVITY LOG — top-level product area (cross-product audit trail)
+       ======================================================== -->
+  <div id="activityLayout" style="display: none;" data-product-area="activity">
+    <main class="hh-sidebar-content" id="activityPageContent" style="max-width: none; padding: 24px 32px;">
+      <!-- Activity log renders here -->
     </main>
   </div>
 
@@ -973,6 +985,9 @@
 
       await statusPromise;
 
+      // Load the cross-product activity log in the background (non-blocking).
+      loadActivity();
+
       document.getElementById('loadingState').style.display = 'none';
       // Restore last-used product + page from localStorage (UI state only — no PHI/data)
       const lastProduct = localStorage.getItem('fe_product') || 'firewall';
@@ -1004,6 +1019,7 @@
       identity: 'identityLayout',
       reports: 'reportsLayout',
       dlp: 'dlpLayout',
+      activity: 'activityLayout',
     };
 
     function showProduct(product) {
@@ -1040,6 +1056,9 @@
       }
       if (product === 'dlp') {
         showDlpPage(currentDlpPage || 'dlp-dashboard');
+      }
+      if (product === 'activity') {
+        openActivityLog();
       }
     }
 
@@ -3835,6 +3854,208 @@
       }
     }
     initDlp();
+
+    /* ================================================================
+       ACTIVITY LOG — cross-product, append-only audit trail
+       ----------------------------------------------------------------
+       Two sources feed the unified feed:
+        (1) Derived events — reviews, findings, change requests and sync
+            runs already recorded in each product's data (read-only).
+        (2) Persisted events — written via logActivity(); the primitive
+            drift detection (Phase 3) and the notification center
+            (Phase 4) append to. Capped + append-only by convention.
+       ================================================================ */
+    const ACTIVITY_DOC_NAME = 'activity-log';
+    const ACTIVITY_CAP = 2000;
+    let activityData = { events: [] };
+    let activityLoaded = false;
+    let activityFilter = { product: '', action: '', search: '', limit: 250 };
+
+    const ActivityStorage = {
+      async load() {
+        try {
+          const res = await fetch(`/api/db?blob=${ACTIVITY_DOC_NAME}.json`);
+          if (res.status === 404) return null;
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return await res.json();
+        } catch (e) { return null; }
+      },
+      async save(d) {
+        const res = await fetch(`/api/db?blob=${ACTIVITY_DOC_NAME}.json`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d)
+        });
+        if (!res.ok) throw new Error('Save failed: ' + res.status);
+      }
+    };
+
+    async function loadActivity() {
+      const stored = await ActivityStorage.load();
+      if (stored && Array.isArray(stored.events)) activityData = stored;
+      activityLoaded = true;
+    }
+
+    // Append a persisted activity event. Never throws into the caller —
+    // a failed audit write must not break the action that triggered it.
+    async function logActivity(evt) {
+      try {
+        const e = {
+          id: genId(),
+          ts: new Date().toISOString(),
+          actor: (currentUser && currentUser.email) || 'system',
+          product: evt.product || '—',
+          action: evt.action || 'event',
+          severity: evt.severity || 'info',
+          entityType: evt.entityType || '',
+          entityId: evt.entityId || '',
+          entityName: evt.entityName || '',
+          detail: evt.detail || ''
+        };
+        if (!activityLoaded) await loadActivity();
+        activityData.events.push(e);
+        if (activityData.events.length > ACTIVITY_CAP) {
+          activityData.events = activityData.events.slice(-ACTIVITY_CAP);
+        }
+        await ActivityStorage.save(activityData);
+        return e;
+      } catch (err) { console.warn('logActivity failed:', err); }
+    }
+
+    function fmtDateTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      if (isNaN(d)) return '—';
+      return d.toLocaleString();
+    }
+
+    function activitySyncDetail(s) {
+      const parts = [];
+      if (s.total != null) parts.push(s.total + ' records');
+      if (s.added) parts.push(s.added + ' added');
+      if (s.updated) parts.push(s.updated + ' updated');
+      if (s.errors) parts.push(s.errors + ' errors');
+      return parts.join(', ');
+    }
+
+    // Merge persisted + derived events into one chronological feed.
+    function buildActivityFeed() {
+      const rows = [];
+      const push = (ts, actor, product, action, severity, entity, detail) => {
+        if (!ts) return;
+        rows.push({ ts, actor: actor || '—', product, action, severity: severity || 'info', entity: entity || '—', detail: detail || '' });
+      };
+
+      for (const e of (activityData.events || [])) {
+        push(e.ts, e.actor, e.product, e.action, e.severity, e.entityName || e.entityId, e.detail);
+      }
+      // Firewall
+      for (const r of (data.reviews || [])) push(r.createdAt, r.createdBy, 'Firewall', 'Review', 'info', r.ruleId || r.platform, r.outcome || r.conclusion);
+      for (const f of (data.findings || [])) push(f.createdAt, f.createdBy, 'Firewall', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
+      for (const ch of (data.changes || [])) push(ch.createdAt, ch.createdBy, 'Firewall', 'Change request', 'info', ch.crNumber || ch.id, ch.description || ch.summary);
+      for (const s of (data.syncHistory || [])) push(s.runAt, s.triggeredBy, 'Firewall', 'Sync', 'info', s.source || s.platform, activitySyncDetail(s));
+      // Identity
+      for (const r of (idData.reviews || [])) push(r.createdAt, r.createdBy, 'Identity', 'Review', 'info', r.groupName, r.outcome);
+      for (const f of (idData.findings || [])) push(f.createdAt, f.createdBy, 'Identity', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
+      for (const s of (idData.syncHistory || [])) push(s.runAt, s.triggeredBy, 'Identity', 'Sync', 'info', s.kind === 'external' ? 'Guests' : 'Groups', activitySyncDetail(s));
+      // DLP
+      for (const r of (dlpData.reviews || [])) push(r.createdAt, r.createdBy, 'DLP', 'Review', 'info', r.policyName, r.outcome);
+      for (const f of (dlpData.findings || [])) push(f.createdAt, f.createdBy, 'DLP', 'Finding raised', f.risk, f.findingId, (f.description || '').slice(0, 140));
+      for (const s of (dlpData.syncHistory || [])) push(s.runAt, s.triggeredBy, 'DLP', 'Sync', 'info', 'Policies', activitySyncDetail(s));
+
+      rows.sort((a, b) => new Date(b.ts) - new Date(a.ts));
+      return rows;
+    }
+
+    // Lazy-load on first open, then render.
+    async function openActivityLog() {
+      const c = document.getElementById('activityPageContent');
+      if (!c) return;
+      if (!activityLoaded) {
+        c.innerHTML = '<div class="hh-state" style="padding:48px;"><div class="hh-spinner"></div><span>Loading activity…</span></div>';
+        await loadActivity();
+      }
+      renderActivityLog(c);
+    }
+
+    function activitySeverityBadge(sev) {
+      const map = { critical: 'hh-badge-danger', high: 'hh-badge-danger', medium: 'hh-badge-warning', warning: 'hh-badge-warning', info: 'hh-badge-neutral' };
+      return `<span class="hh-badge ${map[(sev || '').toLowerCase()] || 'hh-badge-neutral'}">${escapeHtml(sev || 'info')}</span>`;
+    }
+
+    function renderActivityLog(c) {
+      c = c || document.getElementById('activityPageContent');
+      if (!c) return;
+      let rows = buildActivityFeed();
+      const total = rows.length;
+      const actions = [...new Set(rows.map(r => r.action))].sort();
+      if (activityFilter.product) rows = rows.filter(r => r.product === activityFilter.product);
+      if (activityFilter.action) rows = rows.filter(r => r.action === activityFilter.action);
+      if (activityFilter.search) {
+        const s = activityFilter.search.toLowerCase();
+        rows = rows.filter(r => [r.actor, r.product, r.action, r.entity, r.detail].join(' ').toLowerCase().includes(s));
+      }
+      const filteredCount = rows.length;
+      const shown = rows.slice(0, activityFilter.limit);
+
+      c.innerHTML = `
+        <div class="section-title">Activity Log</div>
+        <div class="section-sub">Append-only audit trail of every review, finding, change request and sync across all products — SOC 2 evidence of control operation.</div>
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group">
+            <span class="hh-badge hh-badge-neutral">${total} events</span>
+            ${filteredCount !== total ? `<span class="hh-badge hh-badge-info">${filteredCount} match</span>` : ''}
+          </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn" onclick="exportActivityCsv()">📤 Export CSV</button>
+            <input type="text" class="hh-input" placeholder="Search…" style="width:200px;"
+              value="${escapeHtml(activityFilter.search)}"
+              oninput="activityFilter.search=this.value; renderActivityLog()">
+            <select class="hh-select" style="width:140px;" onchange="activityFilter.product=this.value; renderActivityLog()">
+              <option value="" ${!activityFilter.product ? 'selected' : ''}>All products</option>
+              <option value="Firewall" ${activityFilter.product === 'Firewall' ? 'selected' : ''}>Firewall</option>
+              <option value="Identity" ${activityFilter.product === 'Identity' ? 'selected' : ''}>Identity</option>
+              <option value="DLP" ${activityFilter.product === 'DLP' ? 'selected' : ''}>DLP</option>
+            </select>
+            <select class="hh-select" style="width:160px;" onchange="activityFilter.action=this.value; renderActivityLog()">
+              <option value="" ${!activityFilter.action ? 'selected' : ''}>All actions</option>
+              ${actions.map(a => `<option value="${escapeHtml(a)}" ${activityFilter.action === a ? 'selected' : ''}>${escapeHtml(a)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${shown.length === 0
+          ? '<div class="hh-state"><span>No activity recorded yet.</span></div>'
+          : `<div style="overflow-x:auto;"><table class="hh-table">
+              <thead><tr><th>Time</th><th>Actor</th><th>Product</th><th>Action</th><th>Severity</th><th>Entity</th><th>Detail</th></tr></thead>
+              <tbody>${shown.map(r => `
+                <tr>
+                  <td style="white-space:nowrap;font-size:12px;">${fmtDateTime(r.ts)}</td>
+                  <td style="font-size:12px;">${escapeHtml(r.actor)}</td>
+                  <td><span class="hh-badge hh-badge-neutral">${escapeHtml(r.product)}</span></td>
+                  <td style="font-size:13px;">${escapeHtml(r.action)}</td>
+                  <td>${activitySeverityBadge(r.severity)}</td>
+                  <td style="font-size:12px;">${escapeHtml(String(r.entity))}</td>
+                  <td style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(String(r.detail || '').slice(0, 160))}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>
+            ${filteredCount > shown.length ? `<div style="text-align:center;margin-top:16px;"><button class="hh-btn" onclick="activityFilter.limit+=250; renderActivityLog()">Show more (${filteredCount - shown.length} more)</button></div>` : ''}`
+        }
+      `;
+    }
+
+    function exportActivityCsv() {
+      const rows = buildActivityFeed();
+      const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const header = ['Time', 'Actor', 'Product', 'Action', 'Severity', 'Entity', 'Detail'];
+      const lines = [header.join(',')].concat(rows.map(r => [r.ts, r.actor, r.product, r.action, r.severity, r.entity, r.detail].map(esc).join(',')));
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'feather-activity-' + new Date().toISOString().slice(0, 10) + '.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Activity log exported');
+    }
 
     async function saveDlpData() {
       try { await DlpStorage.save(dlpData); }
