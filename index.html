@@ -7323,11 +7323,12 @@
                     <td>${dlpActionBadge(p.action)}</td>
                     <td>${dlpSeverityBadge(p.severity)}</td>
                     <td><span class="hh-badge ${p.state==='ENABLED'?'hh-badge-success':'hh-badge-neutral'}">${escapeHtml(p.state||'—')}</span></td>
-                    <td>${dlpComplianceBadge(p.compliance)}</td>
-                    <td>
-                      <select class="hh-select" style="font-size:11px;padding:2px 4px;width:130px;"
+                    <td>${dlpComplianceBadge(p.compliance)} ${p.compliance === 'Stale' ? '' : reviewStatusBadge(p.lastReviewedAt || null)}</td>
+                    <td style="white-space:nowrap;">
+                      <button class="hh-btn hh-btn-sm" onclick="openDlpReviewModal('${p.id}')">Review</button>
+                      <select class="hh-select" style="font-size:11px;padding:2px 4px;width:110px;"
                         onchange="quickDlpReview('${p.id}',this.value,this)">
-                        <option value="">— Review —</option>
+                        <option value="">— Quick —</option>
                         <option value="Compliant">Compliant</option>
                         <option value="Exception Approved">Exception</option>
                         <option value="Needs Review">Reset</option>
@@ -7347,14 +7348,52 @@
       p.compliance = outcome;
       p.updatedAt = now;
       p.updatedBy = currentUser.email;
+      p.lastReviewedAt = now;
+      p.lastReviewedBy = currentUser.email;
       dlpData.reviews.push({
-        id: dlpGenId(), policyId: p.id, policyName: p.name,
+        id: dlpGenId(), policyId: p.ruleId || p.id, policyName: p.name,
         outcome, notes: '', createdAt: now, createdBy: currentUser.email
       });
+      if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Review', severity: 'info', entityType: 'Policy', entityId: p.ruleId, entityName: p.name, detail: outcome });
       await saveDlpData();
       showToast('Policy updated: ' + outcome);
       if (sel) sel.value = '';
       renderDlpPoliciesPage(document.getElementById('dlpPageContent'));
+    }
+
+    /* ---- full DLP review modal (conclusion captured for evidence) ---- */
+    function openDlpReviewModal(id) {
+      const p = dlpData.policies.find(x => x.id === id);
+      if (!p) return;
+      document.getElementById('dlpReviewPolicyId').value = id;
+      document.getElementById('dlpReviewPolicyName').textContent = p.name;
+      document.getElementById('dlpReviewOutcome').value = 'Compliant';
+      document.getElementById('dlpReviewConclusion').value = '';
+      document.getElementById('dlpReviewNotes').value = '';
+      openModal('dlpReviewModal');
+    }
+    async function saveDlpReview() {
+      const id = document.getElementById('dlpReviewPolicyId').value;
+      const p = dlpData.policies.find(x => x.id === id);
+      if (!p) return;
+      const outcome = document.getElementById('dlpReviewOutcome').value;
+      const conclusion = document.getElementById('dlpReviewConclusion').value.trim();
+      if (!conclusion) { showToast('Please enter a conclusion'); return; }
+      const now = new Date().toISOString();
+      dlpData.reviews.push({
+        id: dlpGenId(), policyId: p.ruleId || p.id, policyName: p.name,
+        outcome, conclusion, notes: document.getElementById('dlpReviewNotes').value.trim(),
+        createdAt: now, createdBy: currentUser.email
+      });
+      p.compliance = outcome === 'Compliant' ? 'Compliant' : outcome === 'Exception Approved' ? 'Exception Approved' : 'Needs Review';
+      p.lastReviewedAt = now;
+      p.lastReviewedBy = currentUser.email;
+      p.updatedAt = now;
+      if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Review', severity: 'info', entityType: 'Policy', entityId: p.ruleId, entityName: p.name, detail: outcome });
+      await saveDlpData();
+      closeModal('dlpReviewModal');
+      showToast('Review saved');
+      renderDlpReviewsPage(document.getElementById('dlpPageContent'));
     }
 
     /* ---- findings page ---- */
@@ -7725,6 +7764,35 @@
       <div class="hh-modal-actions">
         <button class="hh-btn" onclick="closeModal('idFindingModal')">Cancel</button>
         <button class="hh-btn hh-btn-primary" onclick="saveIdFinding()">Save Finding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== DLP REVIEW MODAL ========== -->
+  <div class="hh-modal-overlay" id="dlpReviewModal">
+    <div class="hh-modal">
+      <div class="hh-modal-title">Review Policy: <span id="dlpReviewPolicyName"></span></div>
+      <input type="hidden" id="dlpReviewPolicyId">
+      <div class="hh-field">
+        <label class="hh-label">Outcome *</label>
+        <select class="hh-select" id="dlpReviewOutcome">
+          <option value="Compliant">Compliant — appropriate as configured</option>
+          <option value="Exception Approved">Exception Approved</option>
+          <option value="Issues Found — Finding Raised">Issues Found — Finding Raised</option>
+          <option value="Needs Review">Needs further review</option>
+        </select>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Conclusion *</label>
+        <textarea class="hh-textarea" id="dlpReviewConclusion" placeholder="Summarise the review — what was verified and any action taken"></textarea>
+      </div>
+      <div class="hh-field">
+        <label class="hh-label">Internal Notes</label>
+        <input type="text" class="hh-input" id="dlpReviewNotes" placeholder="Optional">
+      </div>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('dlpReviewModal')">Cancel</button>
+        <button class="hh-btn hh-btn-primary" onclick="saveDlpReview()">Save Review</button>
       </div>
     </div>
   </div>
