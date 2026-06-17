@@ -4509,10 +4509,54 @@
       return { products, totalEntities, compliant, compliancePct: totalEntities ? Math.round(compliant / totalEntities * 100) : 0, openFindings: openFindings.length, findingsByRisk, due, driftHigh, unreadAlerts };
     }
 
+    // ---- Unified risk scoring (heuristic, 0-100) ----
+    function _openFindingsByRiskFor(findings) {
+      const o = { critical: 0, high: 0, medium: 0 };
+      for (const f of (findings || [])) {
+        if (!(f.status === 'Open' || f.status === 'In Progress')) continue;
+        const r = (f.risk || '').toLowerCase();
+        if (r === 'critical') o.critical++; else if (r === 'high') o.high++; else if (r === 'medium') o.medium++;
+      }
+      return o;
+    }
+    function riskLevel(score) {
+      return score >= 75 ? { label: 'Critical', cls: 'hh-badge-danger', color: 'var(--hh-danger,#dc2626)' }
+        : score >= 50 ? { label: 'High', cls: 'hh-badge-danger', color: '#ea580c' }
+        : score >= 25 ? { label: 'Moderate', cls: 'hh-badge-warning', color: '#b45309' }
+        : { label: 'Low', cls: 'hh-badge-success', color: '#15803d' };
+    }
+    // Per-product score blends compliance posture, open-finding severity and
+    // overdue reviews; org score is entity-count-weighted across products.
+    function computeRiskScores() {
+      const posture = computeExecPosture();
+      const findingsByProduct = {
+        Firewall: _openFindingsByRiskFor(data.findings),
+        Identity: _openFindingsByRiskFor(idData.findings),
+        DLP: _openFindingsByRiskFor(dlpData.findings)
+      };
+      const products = posture.products.map(pr => {
+        const t = pr.buckets.total || 1;
+        const of = findingsByProduct[pr.name] || { critical: 0, high: 0, medium: 0};
+        let s = 0;
+        s += (pr.buckets.nonCompliant / t) * 55;
+        s += (pr.buckets.stale / t) * 15;
+        s += (pr.buckets.needsReview / t) * 10;
+        s += Math.min(30, of.critical * 15 + of.high * 7 + of.medium * 2);
+        const overdueP = posture.due.overdue.filter(i => i.product === pr.name).length;
+        s += Math.min(15, (overdueP / t) * 15);
+        const score = Math.min(100, Math.round(s));
+        return { key: pr.key, name: pr.name, score, total: pr.buckets.total, level: riskLevel(score) };
+      });
+      const totalE = products.reduce((a, p) => a + p.total, 0) || 1;
+      const org = Math.round(products.reduce((a, p) => a + p.score * p.total, 0) / totalE);
+      return { products, org, orgLevel: riskLevel(org) };
+    }
+
     async function recordPostureSnapshot(p) {
       const today = new Date().toISOString().slice(0, 10);
       if (postureHistory.snapshots.some(s => s.date === today)) return;
-      postureHistory.snapshots.push({ date: today, totalEntities: p.totalEntities, compliancePct: p.compliancePct, openFindings: p.openFindings, overdue: p.due.overdue.length });
+      let riskScore = 0; try { riskScore = computeRiskScores().org; } catch (e) {}
+      postureHistory.snapshots.push({ date: today, totalEntities: p.totalEntities, compliancePct: p.compliancePct, openFindings: p.openFindings, overdue: p.due.overdue.length, riskScore });
       if (postureHistory.snapshots.length > 180) postureHistory.snapshots = postureHistory.snapshots.slice(-180);
       await PostureStorage.save(postureHistory);
     }
@@ -4542,6 +4586,7 @@
       const c = document.getElementById('execPageContent');
       if (!c) return;
       const p = computeExecPosture();
+      const risk = computeRiskScores();
       recordPostureSnapshot(p); // once/day, fire-and-forget
 
       const riskColor = { Critical: 'var(--hh-danger,#dc2626)', High: '#ea580c', Medium: '#b45309', Low: 'var(--hh-text-light,#888)' };
@@ -4558,6 +4603,23 @@
           </div>
         </div>
         <div class="section-sub">Cross-product security posture for leadership and auditors — generated ${fmtDateTime(new Date().toISOString())}.</div>
+
+        <div class="hh-card" style="margin-bottom:16px;">
+          <div class="hh-card-header"><span class="hh-card-title">⚠️ Organizational Risk</span><span class="hh-badge ${risk.orgLevel.cls}">${risk.orgLevel.label}</span></div>
+          <div style="display:flex;gap:28px;align-items:center;flex-wrap:wrap;">
+            <div style="text-align:center;min-width:90px;">
+              <div style="font-size:42px;font-weight:700;color:${risk.orgLevel.color};line-height:1;">${risk.org}</div>
+              <div style="font-size:11px;color:var(--hh-text-light);">org risk / 100</div>
+            </div>
+            <div style="flex:1;min-width:280px;display:flex;flex-direction:column;gap:8px;">
+              ${risk.products.map(pr => `
+                <div>
+                  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;"><span>${pr.name}</span><span style="color:${pr.level.color};font-weight:600;">${pr.score} · ${pr.level.label}</span></div>
+                  <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pr.score}%;height:100%;background:${pr.level.color};"></div></div>
+                </div>`).join('')}
+            </div>
+          </div>
+        </div>
 
         <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
           <div class="hh-card stat-card stat-mint">
@@ -4633,7 +4695,9 @@
           </div>
           <div class="hh-card">
             <div class="hh-card-header"><span class="hh-card-title">Trends (last 30 snapshots)</span></div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:4px;">Compliance %</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:4px;">Org risk score</div>
+            ${_trendBars(postureHistory.snapshots, 'riskScore')}
+            <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Compliance %</div>
             ${_trendBars(postureHistory.snapshots, 'compliancePct')}
             <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Open findings</div>
             ${_trendBars(postureHistory.snapshots, 'openFindings')}
