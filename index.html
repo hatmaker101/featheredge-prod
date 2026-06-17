@@ -431,6 +431,7 @@
         <div class="hh-sidebar-label">Navigation</div>
         <button class="hh-sidebar-link active" data-dlppage="dlp-dashboard" onclick="showDlpPage('dlp-dashboard')">📊 Dashboard</button>
         <button class="hh-sidebar-link" data-dlppage="dlp-policies" onclick="showDlpPage('dlp-policies')">🔒 DLP Policies</button>
+        <button class="hh-sidebar-link" data-dlppage="dlp-infoprotection" onclick="showDlpPage('dlp-infoprotection')">🏷️ Information Protection</button>
         <button class="hh-sidebar-link" data-dlppage="dlp-findings" onclick="showDlpPage('dlp-findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-dlppage="dlp-reviews" onclick="showDlpPage('dlp-reviews')">📚 Review History</button>
         <button class="hh-sidebar-link" data-dlppage="dlp-sync" onclick="showDlpPage('dlp-sync')">📥 Imports &amp; Sync</button>
@@ -3912,6 +3913,32 @@
     }
     initDlp();
 
+    /* ---- Purview Information Protection (sensitivity labels) ---- */
+    const IP_DOC_NAME = 'purview-labels';
+    let ipData = { labels: [], imported: null, syncHistory: [] };
+    let ipLoaded = false;
+    const IP_EXPORT_SCRIPT = `# Security & Compliance PowerShell — run after: Connect-IPPSSession
+$out = [ordered]@{
+  exportedAt        = (Get-Date).ToString("o")
+  labels            = Get-Label | Select Name,DisplayName,Priority,Disabled,ParentLabelDisplayName,EncryptionEnabled
+  labelPolicies     = Get-LabelPolicy | Select Name,Enabled,Mode,Labels
+  autoLabelPolicies = Get-AutoSensitivityLabelPolicy | Select Name,Mode,ApplySensitivityLabel,Enabled,Workload
+  autoLabelRules    = Get-AutoSensitivityLabelRule | Select Name,Policy,Disabled
+}
+$out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
+# then upload purview-export.json on this page`;
+    const IpStorage = {
+      async load() { try { const r = await fetch(`/api/db?blob=${IP_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
+      async save(d) { const r = await fetch(`/api/db?blob=${IP_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }); if (!r.ok) throw new Error('Save failed: ' + r.status); }
+    };
+    async function initIp() {
+      const s = await IpStorage.load();
+      if (s && s.labels !== undefined) { ipData = s; ipData.labels = ipData.labels || []; ipData.syncHistory = ipData.syncHistory || []; }
+      ipLoaded = true;
+    }
+    initIp();
+    async function saveIpData() { try { await IpStorage.save(ipData); } catch (e) { showToast('Failed to save IP data'); throw e; } }
+
     /* ================================================================
        ACTIVITY LOG — cross-product, append-only audit trail
        ----------------------------------------------------------------
@@ -7305,12 +7332,111 @@
       if (!c) return;
       if (page === 'dlp-dashboard') renderDlpDashboard(c);
       else if (page === 'dlp-policies') renderDlpPoliciesPage(c);
+      else if (page === 'dlp-infoprotection') renderIpPage(c);
       else if (page === 'dlp-findings') renderDlpFindingsPage(c);
       else if (page === 'dlp-reviews') renderDlpReviewsPage(c);
       else if (page === 'dlp-sync') renderDlpSyncPage(c);
       else if (page === 'dlp-settings') renderDlpSettingsPage(c);
       else if (page === 'dlp-genai-queue') renderDlpGenaiQueue(c);
       else if (page === 'dlp-manual-import') renderDlpManualImport(c);
+    }
+
+    /* ---- Information Protection page ---- */
+    function renderIpPage(c) {
+      if (!ipLoaded) {
+        c.innerHTML = '<div class="hh-state" style="padding:48px;"><div class="hh-spinner"></div><span>Loading…</span></div>';
+        initIp().then(() => renderIpPage(c));
+        return;
+      }
+      const labels = ipData.labels || [];
+      const imp = ipData.imported;
+      const lastSync = (ipData.syncHistory && ipData.syncHistory.length) ? ipData.syncHistory[ipData.syncHistory.length - 1] : null;
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Information Protection</span><span class="hh-badge hh-badge-neutral">${labels.length} labels</span></div>
+          <div class="hh-toolbar-group"><button class="hh-btn hh-btn-primary" id="ipSyncBtn" onclick="syncSensitivityLabels()">🔄 Sync Labels</button></div>
+        </div>
+        <div class="section-sub">Microsoft Purview sensitivity labels (published taxonomy via Graph). Requires <strong>InformationProtectionPolicy.Read.All</strong> admin consent.${lastSync ? ' · Last sync ' + fmtDateTime(lastSync.runAt) : ''}</div>
+        ${labels.length === 0
+          ? '<div class="hh-state"><span>No labels synced yet — click Sync Labels. (Only published labels are returned by the API.)</span></div>'
+          : `<div style="overflow-x:auto;"><table class="hh-table">
+              <thead><tr><th style="text-align:right;">Order</th><th>Name</th><th>Description</th><th>Parent</th><th>Active</th></tr></thead>
+              <tbody>${labels.map(l => `<tr>
+                <td style="text-align:right;">${l.sensitivity != null ? l.sensitivity : '—'}</td>
+                <td style="font-weight:500;">${l.color ? `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${escapeHtml(l.color)};margin-right:6px;vertical-align:middle;"></span>` : ''}${escapeHtml(l.name)}</td>
+                <td style="font-size:12px;color:var(--hh-text-light);">${escapeHtml((l.description || l.tooltip || '').slice(0, 110))}</td>
+                <td style="font-size:12px;">${escapeHtml(l.parent || '—')}</td>
+                <td>${l.isActive ? '<span class="hh-badge hh-badge-success">Active</span>' : '<span class="hh-badge hh-badge-neutral">Inactive</span>'}</td>
+              </tr>`).join('')}</tbody></table></div>`}
+
+        <div class="hh-card" style="margin-top:20px;">
+          <div class="hh-card-header"><span class="hh-card-title">📂 Import label policies & auto-labeling</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);">Auto-labeling policies, label-publishing policies and classification detail aren't available to app-only Graph. Export them from Security &amp; Compliance PowerShell and upload the JSON here.</p>
+          <details style="margin-bottom:12px;"><summary style="cursor:pointer;font-size:12px;font-weight:600;">Show export script</summary>
+            <pre style="font-size:11px;background:var(--hh-surface);padding:10px;border-radius:6px;overflow:auto;white-space:pre-wrap;">${escapeHtml(IP_EXPORT_SCRIPT)}</pre>
+          </details>
+          <input type="file" accept=".json" onchange="importIpData(event)" style="font-size:13px;">
+          ${imp ? `<div style="margin-top:12px;font-size:13px;">
+            <div style="color:var(--hh-text-light);margin-bottom:6px;">Imported ${imp.importedAt ? fmtDateTime(imp.importedAt) : ''} by ${escapeHtml(imp.importedBy || '—')}</div>
+            ${ipImportSummary(imp)}
+          </div>` : ''}
+        </div>
+      `;
+    }
+    function ipImportSummary(imp) {
+      const cnt = v => Array.isArray(v) ? v.length : (v ? 1 : 0);
+      const rows = [['Labels', cnt(imp.labels)], ['Label policies', cnt(imp.labelPolicies)], ['Auto-label policies', cnt(imp.autoLabelPolicies)], ['Auto-label rules', cnt(imp.autoLabelRules)]];
+      let html = '<table class="hh-table"><tbody>' + rows.map(r => `<tr><td>${r[0]}</td><td style="text-align:right;">${r[1]}</td></tr>`).join('') + '</tbody></table>';
+      const alp = imp.autoLabelPolicies;
+      if (Array.isArray(alp) && alp.length) {
+        html += '<div style="margin-top:10px;font-weight:600;font-size:12px;">Auto-labeling policies</div>';
+        html += '<table class="hh-table"><thead><tr><th>Name</th><th>Mode</th><th>Label</th><th>Enabled</th></tr></thead><tbody>' +
+          alp.map(p => `<tr><td>${escapeHtml(p.Name || p.name || '—')}</td><td>${escapeHtml(p.Mode || p.mode || '—')}</td><td>${escapeHtml(p.ApplySensitivityLabel || p.applySensitivityLabel || '—')}</td><td>${(p.Enabled ?? p.enabled) ? 'Yes' : 'No'}</td></tr>`).join('') +
+          '</tbody></table>';
+      }
+      return html;
+    }
+    async function syncSensitivityLabels() {
+      const btn = document.getElementById('ipSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing sensitivity labels from Microsoft Graph…');
+      try {
+        const res = await apiFetch('/api/db?action=graph-labels');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+        ipData.labels = payload.labels || [];
+        const now = new Date().toISOString();
+        ipData.syncHistory = ipData.syncHistory || [];
+        ipData.syncHistory.push({ id: dlpGenId(), runAt: now, triggeredBy: currentUser.email, total: ipData.labels.length });
+        if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Sync', severity: 'info', entityType: 'Sensitivity Labels', detail: ipData.labels.length + ' labels' });
+        await saveIpData();
+        showToast(`Synced ${ipData.labels.length} sensitivity labels`);
+        renderIpPage(document.getElementById('dlpPageContent'));
+      } catch (e) {
+        console.error('Label sync failed:', e);
+        showToast('Label sync failed — ' + e.message);
+      } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Labels'; } }
+    }
+    function importIpData(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          ipData.imported = {
+            labels: parsed.labels, labelPolicies: parsed.labelPolicies,
+            autoLabelPolicies: parsed.autoLabelPolicies, autoLabelRules: parsed.autoLabelRules,
+            importedAt: new Date().toISOString(), importedBy: currentUser.email
+          };
+          if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Import', severity: 'info', entityType: 'Purview export', detail: 'Imported label / auto-label config' });
+          await saveIpData();
+          showToast('Purview export imported');
+          renderIpPage(document.getElementById('dlpPageContent'));
+        } catch (e) { showToast('Import failed — invalid JSON'); }
+      };
+      reader.readAsText(file);
     }
 
     /* ---- dashboard ---- */

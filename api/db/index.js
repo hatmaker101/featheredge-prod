@@ -623,6 +623,43 @@ async function handleMemberAccountsSync(context) {
 }
 
 /* ============================================================
+   PURVIEW INFORMATION PROTECTION — published sensitivity labels.
+   App-only via InformationProtectionPolicy.Read.All on the beta
+   informationProtection/policy/labels endpoint. (Auto-label policy
+   config + classification detail are PowerShell-only — imported
+   separately into the purview-labels blob.)
+   ============================================================ */
+function normalizeLabel(l) {
+  return {
+    labelId: l.id,
+    name: l.name || '(unnamed)',
+    description: l.description || '',
+    tooltip: l.tooltip || '',
+    sensitivity: l.sensitivity != null ? l.sensitivity : null,
+    color: l.color || '',
+    isActive: l.isActive !== false,
+    parent: (l.parent && (l.parent.name || l.parent.id)) || ''
+  };
+}
+async function fetchSensitivityLabels() {
+  const token = await getGraphToken();
+  // beta endpoint; app-only returns published org labels
+  const url = 'https://graph.microsoft.com/beta/informationProtection/policy/labels';
+  const raw = await graphGetAllPages(token, url);
+  const labels = raw.map(normalizeLabel).sort((a, b) => (a.sensitivity ?? 999) - (b.sensitivity ?? 999));
+  return { labels, errors: [], syncedAt: new Date().toISOString() };
+}
+async function handleSensitivityLabelsSync(context) {
+  try {
+    const result = await fetchSensitivityLabels();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+  } catch (e) {
+    context.log.error('Sensitivity labels sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    AZURE NSG SYNC — list rules across each subscription in
    AZURE_NSG_SUBSCRIPTIONS (comma-separated GUIDs)
    ============================================================ */
@@ -2975,6 +3012,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'graph-members') {
         await handleMemberAccountsSync(context);
+        return;
+      }
+      if (action === 'graph-labels') {
+        await handleSensitivityLabelsSync(context);
         return;
       }
       if (action === 'graph-groups') {
