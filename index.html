@@ -1557,7 +1557,7 @@
                       <td class="mono">${escapeHtml(f.ruleId || '—')}</td>
                       <td><span class="truncate" title="${escapeHtml(f.description||'')}">${escapeHtml((f.description||'').slice(0,80))}${(f.description||'').length>80?'…':''}</span></td>
                       <td><span class="hh-badge risk-${(f.risk||'').toLowerCase()}">${escapeHtml(f.risk || '—')}</span></td>
-                      <td>${findingStatusBadge(f.status)}</td>
+                      <td>${findingStatusBadge(f.status)}${findingSlaBadge(f)}</td>
                       <td>${changeStatusCell(linkedChange)}</td>
                       <td>${escapeHtml(f.assigned || '—')}</td>
                       <td style="white-space:nowrap;">
@@ -3629,6 +3629,8 @@
         const fid = nextFindingId();
         data.findings.push({ id: genId(), findingId: fid, ...fields, createdAt: now, createdBy: currentUser.email });
       }
+      const _rf = editId ? data.findings.find(x => x.id === editId) : data.findings[data.findings.length - 1];
+      if (_rf) { if (_rf.status === 'Resolved' && !_rf.resolvedAt) _rf.resolvedAt = now; else if (_rf.status !== 'Resolved') delete _rf.resolvedAt; }
       await saveData();
       closeModal('findingModal');
       showToast(editId ? 'Finding updated' : 'Finding added');
@@ -4348,6 +4350,11 @@
           }
         }
       } catch (e) { /* non-fatal */ }
+      // Findings past remediation SLA (aggregate)
+      try {
+        const ov = overdueFindings().length;
+        if (ov) list.push({ id: 'findings-overdue:' + ov, ts: new Date().toISOString(), severity: 'high', product: 'Platform', title: `${ov} finding(s) past SLA`, detail: 'Open findings exceeding remediation SLA', slug: 'activity' });
+      } catch (e) { /* non-fatal */ }
 
       list.sort((a, b) => new Date(b.ts) - new Date(a.ts));
       return list;
@@ -4597,6 +4604,44 @@
       return combos;
     }
 
+    // ---- Finding SLAs + MTTR (cross-product) ----
+    const FINDING_SLA_DAYS = { Critical: 7, High: 30, Medium: 60, Low: 90 };
+    function findingSlaStatus(f) {
+      const open = f.status === 'Open' || f.status === 'In Progress';
+      if (!open) return { state: 'closed' };
+      const sla = FINDING_SLA_DAYS[f.risk] || 90;
+      const due = new Date(f.createdAt).getTime() + sla * 86400000;
+      const days = Math.floor((due - Date.now()) / 86400000);
+      if (Date.now() > due) return { state: 'overdue', overdueDays: Math.abs(days), dueDate: new Date(due).toISOString() };
+      if (days <= 3) return { state: 'due-soon', days, dueDate: new Date(due).toISOString() };
+      return { state: 'ok', days, dueDate: new Date(due).toISOString() };
+    }
+    function findingSlaBadge(f) {
+      const s = findingSlaStatus(f);
+      if (s.state === 'overdue') return ` <span class="hh-badge hh-badge-danger" title="Past remediation SLA">SLA ${s.overdueDays}d over</span>`;
+      if (s.state === 'due-soon') return ` <span class="hh-badge hh-badge-warning" title="Due in ${s.days}d">SLA ${s.days}d</span>`;
+      return '';
+    }
+    function allFindingsFlat() {
+      return [
+        ...(data.findings || []).map(f => ({ ...f, product: 'Firewall' })),
+        ...(idData.findings || []).map(f => ({ ...f, product: 'Identity' })),
+        ...(dlpData.findings || []).map(f => ({ ...f, product: 'DLP' }))
+      ];
+    }
+    function computeMttr() {
+      const resolved = allFindingsFlat().filter(f => f.status === 'Resolved');
+      let totalDays = 0, n = 0;
+      for (const f of resolved) {
+        const end = f.resolvedAt || f.updatedAt;
+        if (!f.createdAt || !end) continue;
+        const d = (new Date(end) - new Date(f.createdAt)) / 86400000;
+        if (d >= 0) { totalDays += d; n++; }
+      }
+      return { avgDays: n ? Math.round(totalDays / n) : null, count: n };
+    }
+    function overdueFindings() { return allFindingsFlat().filter(f => findingSlaStatus(f).state === 'overdue'); }
+
     async function recordPostureSnapshot(p) {
       const today = new Date().toISOString().slice(0, 10);
       if (postureHistory.snapshots.some(s => s.date === today)) return;
@@ -4633,6 +4678,8 @@
       const p = computeExecPosture();
       const risk = computeRiskScores();
       const combos = computeToxicCombos();
+      const mttr = computeMttr();
+      const overdueF = overdueFindings();
       recordPostureSnapshot(p); // once/day, fire-and-forget
 
       const riskColor = { Critical: 'var(--hh-danger,#dc2626)', High: '#ea580c', Medium: '#b45309', Low: 'var(--hh-text-light,#888)' };
@@ -4732,6 +4779,10 @@
                   <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${riskColor[r]};"></div></div>
                 </div>`;
               }).join('')}
+            </div>
+            <div style="display:flex;gap:24px;border-top:1px solid var(--hh-border-light);margin-top:8px;padding-top:10px;font-size:13px;">
+              <div><strong style="font-size:18px;color:${overdueF.length ? 'var(--hh-danger,#dc2626)' : 'inherit'};">${overdueF.length}</strong> past SLA</div>
+              <div><strong style="font-size:18px;">${mttr.avgDays != null ? mttr.avgDays + 'd' : '—'}</strong> mean time to remediate${mttr.count ? ` <span style="color:var(--hh-text-light);">(${mttr.count})</span>` : ''}</div>
             </div>
           </div>
         </div>
@@ -5531,7 +5582,7 @@
                   <td class="mono">${escapeHtml(f.findingId||'—')}</td>
                   <td>${escapeHtml(f.groupName||'—')}</td>
                   <td><span class="hh-badge ${f.risk==='Critical'?'hh-badge-danger':f.risk==='High'?'hh-badge-warning':'hh-badge-info'}">${escapeHtml(f.risk||'—')}</span></td>
-                  <td><span class="hh-badge hh-badge-neutral">${escapeHtml(f.status||'—')}</span></td>
+                  <td><span class="hh-badge hh-badge-neutral">${escapeHtml(f.status||'—')}</span>${findingSlaBadge(f)}</td>
                   <td>${escapeHtml((f.description||'').slice(0,100))}</td>
                   <td style="font-size:12px;">${fmtDate(f.createdAt)}</td>
                   <td>
@@ -7154,6 +7205,8 @@
         document.getElementById('idFindingModal').dataset.appId = '';
       }
 
+      const _rf = editId ? idData.findings.find(x => x.id === editId) : idData.findings[idData.findings.length - 1];
+      if (_rf) { if (_rf.status === 'Resolved' && !_rf.resolvedAt) _rf.resolvedAt = now; else if (_rf.status !== 'Resolved') delete _rf.resolvedAt; }
       await saveIdData();
       closeModal('idFindingModal');
       showToast(editId ? 'Finding updated' : 'Finding raised');
@@ -7474,7 +7527,7 @@
                     <td class="mono" style="white-space:nowrap;">${escapeHtml(f.findingId||f.id)}</td>
                     <td style="font-size:12px;">${escapeHtml(f.policyName||'—')}</td>
                     <td>${dlpSeverityBadge(f.risk)}</td>
-                    <td><span class="hh-badge hh-badge-${f.status==='Open'?'danger':f.status==='Resolved'?'success':'warning'}">${escapeHtml(f.status||'—')}</span></td>
+                    <td><span class="hh-badge hh-badge-${f.status==='Open'?'danger':f.status==='Resolved'?'success':'warning'}">${escapeHtml(f.status||'—')}</span>${findingSlaBadge(f)}</td>
                     <td style="font-size:12px;">${escapeHtml((f.description||'').slice(0,80))}${(f.description||'').length>80?'…':''}</td>
                     <td style="font-size:12px;white-space:nowrap;">${fmtDate(f.createdAt)}</td>
                     <td style="white-space:nowrap;">
@@ -7531,6 +7584,8 @@
           createdAt: now, createdBy: currentUser.email, updatedAt: now, updatedBy: currentUser.email
         });
       }
+      const _rf = editId ? dlpData.findings.find(x => x.id === editId) : dlpData.findings[dlpData.findings.length - 1];
+      if (_rf) { if (_rf.status === 'Resolved' && !_rf.resolvedAt) _rf.resolvedAt = now; else if (_rf.status !== 'Resolved') delete _rf.resolvedAt; }
       await saveDlpData();
       closeModal('dlpFindingModal');
       showToast(editId ? 'Finding updated' : 'Finding raised');
