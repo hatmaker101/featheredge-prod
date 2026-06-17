@@ -1880,17 +1880,17 @@ async function handleFreshServiceSubmit(context, req) {
   // Build the description payload — combines the user-entered description with
   // rollback plan and notes, so the change manager has everything in one view.
   const descriptionParts = [];
-  descriptionParts.push(`<p><strong>Featheredge CR:</strong> ${cr.crNumber || '(unassigned)'}</p>`);
+  descriptionParts.push(`<p><strong>FeatherEdge CR:</strong> ${cr.crNumber || '(unassigned)'}</p>`);
   descriptionParts.push(`<p><strong>Platform:</strong> ${cr.platform || 'Unknown'}</p>`);
   descriptionParts.push(`<p><strong>Affected Rule(s):</strong> ${cr.ruleIds}</p>`);
   descriptionParts.push(`<p><strong>Change Type:</strong> ${cr.changeType}</p>`);
   if (cr.description) descriptionParts.push(`<p><strong>Description / Scope:</strong><br>${escapeHtml(cr.description).replace(/\n/g, '<br>')}</p>`);
   if (cr.rollback)    descriptionParts.push(`<p><strong>Rollback Plan:</strong><br>${escapeHtml(cr.rollback).replace(/\n/g, '<br>')}</p>`);
   if (cr.notes)       descriptionParts.push(`<p><strong>Notes:</strong><br>${escapeHtml(cr.notes).replace(/\n/g, '<br>')}</p>`);
-  descriptionParts.push(`<p><em>Submitted from Featheredge audit app.</em></p>`);
+  descriptionParts.push(`<p><em>Submitted from FeatherEdge audit app.</em></p>`);
   const description = descriptionParts.join('\n');
 
-  let subject = `[Featheredge ${cr.crNumber || ''}] ${cr.changeType} on ${cr.platform || 'firewall'} — ${cr.ruleIds}`.trim();
+  let subject = `[FeatherEdge ${cr.crNumber || ''}] ${cr.changeType} on ${cr.platform || 'firewall'} — ${cr.ruleIds}`.trim();
   // FreshService subject is capped at 255 chars
   if (subject.length > 255) subject = subject.slice(0, 252) + '...';
 
@@ -2703,7 +2703,7 @@ async function handleZiaIncidentsProbe(context, req) {
 
 /* ============================================================
    VANTA INTEGRATION
-   Pushes review evidence from Featheredge into existing Vanta
+   Pushes review evidence from FeatherEdge into existing Vanta
    documents so audit evidence collection is automated after
    each Firewall or Azure role review cycle.
 
