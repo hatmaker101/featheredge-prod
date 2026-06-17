@@ -4340,6 +4340,14 @@
       if (idData.mfaSummary && idData.mfaSummary.adminsNotMfa > 0) {
         list.push({ id: 'mfa-admins:' + idData.mfaSummary.adminsNotMfa, ts: idData.mfaSummary.syncedAt || new Date().toISOString(), severity: 'high', product: 'Identity', title: `${idData.mfaSummary.adminsNotMfa} admin(s) without MFA registered`, detail: 'Privileged accounts lacking MFA registration', slug: 'identity' });
       }
+      // Toxic combinations (critical/high)
+      try {
+        for (const co of computeToxicCombos()) {
+          if (co.severity === 'critical' || co.severity === 'high') {
+            list.push({ id: 'toxic:' + co.id, ts: new Date().toISOString(), severity: co.severity, product: 'Identity', title: co.title, detail: co.detail, slug: co.slug });
+          }
+        }
+      } catch (e) { /* non-fatal */ }
 
       list.sort((a, b) => new Date(b.ts) - new Date(a.ts));
       return list;
@@ -4552,6 +4560,43 @@
       return { products, org, orgLevel: riskLevel(org) };
     }
 
+    // ---- Toxic combinations: cross-entity correlation over identity data ----
+    function _emailKey(s) { return (s || '').trim().toLowerCase(); }
+    function computeToxicCombos() {
+      const combos = [];
+      const apps = idData.apps || [], roles = idData.roles || [], guests = idData.externalAccounts || [], members = idData.memberAccounts || [];
+      // Index identities by email (members take precedence over guests on collision)
+      const idx = new Map();
+      for (const a of members) { const k = _emailKey(a.mail || a.userPrincipalName); if (k) idx.set(k, { type: 'Member', acct: a }); }
+      for (const a of guests) { const k = _emailKey(a.mail || a.userPrincipalName); if (k && !idx.has(k)) idx.set(k, { type: 'Guest', acct: a }); }
+      // 1. Over-privileged app with expired/expiring credentials
+      for (const app of apps) {
+        if ((app.highRiskPerms || []).length && (app.expiredCount > 0 || app.expiringCount > 0)) {
+          const credTxt = [app.expiredCount ? app.expiredCount + ' expired' : '', app.expiringCount ? app.expiringCount + ' expiring' : ''].filter(Boolean).join(' / ');
+          combos.push({ id: 'app-cred:' + app.appObjectId, severity: 'critical', slug: 'identity', title: 'Over-privileged app with aging credentials', detail: `${app.displayName}: ${app.highRiskPerms.join(', ')} · ${credTxt} cred(s)` });
+        }
+      }
+      // 2 & 3. Role correlations
+      const privRe = /owner|admin|contributor|user access administrator|global/i;
+      for (const r of roles) {
+        if (r.compliance === 'Stale') continue;
+        const priv = privRe.test(r.roleName || '');
+        const k = _emailKey(r.principalEmail);
+        const match = k ? idx.get(k) : null;
+        if (match && match.type === 'Guest') {
+          combos.push({ id: 'guest-role:' + r.assignmentId, severity: priv ? 'high' : 'medium', slug: 'identity', title: priv ? 'Guest holds a privileged Azure role' : 'Guest holds an Azure role', detail: `${r.principalName} (guest) → ${r.roleName}` });
+        }
+        if (priv && match) {
+          const acct = match.acct;
+          if (acct.accountEnabled === false) combos.push({ id: 'disabled-priv:' + r.assignmentId, severity: 'critical', slug: 'identity', title: 'Disabled account still holds a privileged role', detail: `${r.principalName} → ${r.roleName} (account disabled)` });
+          else if (acct.dormantDays != null && acct.dormantDays > EXT_DORMANT_DAYS) combos.push({ id: 'dormant-priv:' + r.assignmentId, severity: 'high', slug: 'identity', title: 'Privileged role held by a dormant account', detail: `${r.principalName} → ${r.roleName} (dormant ${acct.dormantDays}d)` });
+        }
+      }
+      const order = { critical: 0, high: 1, medium: 2, info: 3 };
+      combos.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9));
+      return combos;
+    }
+
     async function recordPostureSnapshot(p) {
       const today = new Date().toISOString().slice(0, 10);
       if (postureHistory.snapshots.some(s => s.date === today)) return;
@@ -4587,6 +4632,7 @@
       if (!c) return;
       const p = computeExecPosture();
       const risk = computeRiskScores();
+      const combos = computeToxicCombos();
       recordPostureSnapshot(p); // once/day, fire-and-forget
 
       const riskColor = { Critical: 'var(--hh-danger,#dc2626)', High: '#ea580c', Medium: '#b45309', Low: 'var(--hh-text-light,#888)' };
@@ -4619,6 +4665,19 @@
                 </div>`).join('')}
             </div>
           </div>
+        </div>
+
+        <div class="hh-card" style="margin-bottom:16px;${combos.length ? 'border-left:4px solid var(--hh-danger,#dc2626);' : ''}">
+          <div class="hh-card-header"><span class="hh-card-title">🔥 Critical Exposures</span>${combos.length ? `<span class="hh-badge hh-badge-danger">${combos.length}</span>` : '<span class="hh-badge hh-badge-success">none</span>'}</div>
+          ${combos.length === 0
+            ? '<div style="font-size:13px;color:#15803d;">No toxic combinations detected across identity data 🎉</div>'
+            : `<div style="display:flex;flex-direction:column;gap:6px;">${combos.slice(0, 8).map(co => {
+                const sc = /critical/i.test(co.severity) ? 'hh-badge-danger' : /high/i.test(co.severity) ? 'hh-badge-danger' : 'hh-badge-warning';
+                return `<div onclick="showProduct('${co.slug}')" style="display:flex;gap:8px;align-items:baseline;cursor:pointer;font-size:13px;padding:4px 0;border-bottom:1px solid var(--hh-border-light);">
+                  <span class="hh-badge ${sc}" style="text-transform:capitalize;flex:0 0 auto;">${escapeHtml(co.severity)}</span>
+                  <span><strong>${escapeHtml(co.title)}</strong> — <span style="color:var(--hh-text-light);">${escapeHtml(co.detail)}</span></span>
+                </div>`;
+              }).join('')}${combos.length > 8 ? `<div style="font-size:12px;color:var(--hh-text-light);">+${combos.length - 8} more</div>` : ''}</div>`}
         </div>
 
         <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
