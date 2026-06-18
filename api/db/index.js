@@ -2309,8 +2309,11 @@ const PRIVILEGED_ROLE_IDS = new Set([
 async function fetchDirectoryRoles() {
   const token = await getGraphToken();
   const errors = [];
-  const sel = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime';
   const exp = '$expand=principal,roleDefinition';
+  // NOTE: assignmentType exists on roleAssignmentScheduleInstance but NOT on
+  // roleEligibilityScheduleInstance — selecting it on eligibility 400s the call.
+  const selAssign = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime';
+  const selElig = '$select=id,principalId,roleDefinitionId,memberType,startDateTime,endDateTime';
 
   async function listInstances(label, url) {
     try { return await graphGetAllPages(token, url); }
@@ -2319,7 +2322,7 @@ async function fetchDirectoryRoles() {
 
   // Active assignments (permanent + PIM-activated)
   let active = await listInstances('active assignments',
-    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + sel + '&' + exp);
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + selAssign + '&' + exp);
   if (active === null) {
     // Fallback for tenants where the schedule API is unavailable: basic assignments
     const ra = await listInstances('roleAssignments fallback',
@@ -2328,19 +2331,22 @@ async function fetchDirectoryRoles() {
   }
   // Eligible assignments (PIM — the users who must activate)
   let eligible = await listInstances('eligible assignments',
-    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?' + sel + '&' + exp);
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?' + selElig + '&' + exp);
   if (eligible === null) eligible = [];
 
   const roleMap = new Map();   // roleDefinitionId -> role record
   const groupCache = new Map(); // groupId -> [users]
 
-  async function expandGroup(groupId) {
+  async function expandGroup(groupId, groupName) {
     if (groupCache.has(groupId)) return groupCache.get(groupId);
     let users = [];
     try {
       users = await graphGetAllPages(token,
         `https://graph.microsoft.com/v1.0/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user?$select=id,displayName,userPrincipalName,mail`);
-    } catch (e) { errors.push({ role: 'group expand ' + groupId, error: e.message }); }
+    } catch (e) {
+      const stale = /404|ResourceNotFound|does not exist/i.test(e.message || '');
+      errors.push({ role: 'group expand', error: `Group "${groupName || groupId}" (${groupId}) ${stale ? 'not found — likely deleted; this role assignment is stale and should be cleaned up' : 'could not be expanded: ' + e.message}` });
+    }
     groupCache.set(groupId, users);
     return users;
   }
@@ -2377,8 +2383,8 @@ async function fetchDirectoryRoles() {
     const isGroup = inst.memberType === 'Group' || principalKind(p) === 'Group';
     if (isGroup && p.id) {
       const groupName = p.displayName || 'group';
-      add({ id: p.id, displayName: groupName }, 'Direct', 'Group');           // the group itself
-      for (const u of await expandGroup(p.id)) add(u, groupName, 'User');     // effective users
+      add({ id: p.id, displayName: groupName }, 'Direct', 'Group');                  // the group itself
+      for (const u of await expandGroup(p.id, groupName)) add(u, groupName, 'User'); // effective users
     } else {
       add(p, 'Direct', principalKind(p));
     }
