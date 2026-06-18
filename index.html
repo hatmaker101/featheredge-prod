@@ -4313,6 +4313,39 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const cut = sinceMs ? Date.now() - sinceMs : 0;
       return (activityData.events || []).filter(e => (e.action || '').startsWith('Drift') && (!cut || new Date(e.ts).getTime() >= cut));
     }
+    // Persist sync error details to the activity trail (batched single save) so
+    // they survive past the toast and can be reviewed on the Sync Health page.
+    async function logSyncErrors(product, source, errors) {
+      const list = (errors || []).filter(Boolean);
+      if (!list.length) return;
+      try {
+        if (!activityLoaded) await loadActivity();
+        const now = new Date().toISOString();
+        for (const e of list) {
+          const msg = (typeof e === 'string') ? e : (e.error || e.message || e.role || JSON.stringify(e));
+          activityData.events.push({
+            id: genId(), ts: now, actor: (currentUser && currentUser.email) || 'system',
+            product, action: 'Sync error', severity: 'warning',
+            entityType: 'Sync', entityId: '', entityName: source, detail: String(msg).slice(0, 500)
+          });
+        }
+        if (activityData.events.length > ACTIVITY_CAP) activityData.events = activityData.events.slice(-ACTIVITY_CAP);
+        await ActivityStorage.save(activityData);
+      } catch (err) { console.warn('logSyncErrors failed:', err); }
+    }
+    function recentSyncErrors(sinceMs) {
+      const cut = sinceMs ? Date.now() - sinceMs : 0;
+      return (activityData.events || []).filter(e => e.action === 'Sync error' && (!cut || new Date(e.ts).getTime() >= cut))
+        .sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    }
+    async function clearSyncErrors() {
+      if (!confirm('Clear the sync error log?')) return;
+      activityData.events = (activityData.events || []).filter(e => e.action !== 'Sync error');
+      try { await ActivityStorage.save(activityData); } catch (e) {}
+      showToast('Sync error log cleared');
+      renderSyncHealth();
+    }
+
     // Group additions/removals (shared by both group-sync entry points).
     function recordGroupDrift(prev, incoming) {
       const events = detectDrift({
@@ -4918,6 +4951,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const c = document.getElementById('healthPageContent');
       if (!c) return;
       await refreshIntegrationStatus();
+      if (!activityLoaded) await loadActivity();
+      const syncErrs = recentSyncErrors();
 
       const s1 = integrationStatus.sentinelone || {};
       const integ = [
@@ -5007,6 +5042,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               </tr>`;
             }).join('')}</tbody>
           </table>
+        </div>
+
+        <div class="hh-card" style="margin-bottom:16px;${syncErrs.length ? 'border-left:4px solid var(--hh-danger,#dc2626);' : ''}">
+          <div class="hh-card-header"><span class="hh-card-title">🛠️ Sync Error Log</span>${syncErrs.length ? `<span class="hh-badge hh-badge-danger">${syncErrs.length}</span> <button class="hh-btn hh-btn-sm" onclick="clearSyncErrors()">Clear</button>` : '<span class="hh-badge hh-badge-success">none</span>'}</div>
+          ${syncErrs.length === 0
+            ? '<div style="font-size:13px;color:#15803d;">No sync errors logged 🎉</div>'
+            : `<div style="overflow-x:auto;"><table class="hh-table">
+                <thead><tr><th>Time</th><th>Product</th><th>Source</th><th>Error</th></tr></thead>
+                <tbody>${syncErrs.slice(0, 100).map(e => `<tr>
+                  <td style="white-space:nowrap;font-size:12px;">${fmtDateTime(e.ts)}</td>
+                  <td><span class="hh-badge hh-badge-neutral">${escapeHtml(e.product)}</span></td>
+                  <td style="font-size:12px;">${escapeHtml(e.entityName || '—')}</td>
+                  <td style="font-size:12px;color:var(--hh-danger,#dc2626);word-break:break-word;">${escapeHtml(e.detail || '')}</td>
+                </tr>`).join('')}</tbody>
+              </table></div>`}
         </div>
 
         <div class="hh-card">
@@ -5825,6 +5875,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           updated,
           errors: (payload.errors || []).length
         });
+        await logSyncErrors('Identity', 'Groups', payload.errors);
 
         await saveIdData();
         showToast(`Sync complete: ${incoming.length} groups (${added} new). Open any group to load its members.`);
@@ -5881,6 +5932,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         }
         await recordGroupDrift(driftPrev, incoming);
         idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, total: incoming.length, added, updated, errors: (payload.errors || []).length });
+        await logSyncErrors('Identity', 'Groups', payload.errors);
         await saveIdData();
         showToast(`Sync complete: ${incoming.length} groups (${added} new). Open a group to load its members.`);
         // Re-render groups page in place
@@ -6122,6 +6174,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'external',
         total: incoming.length, added, updated, errors: (payload.errors || []).length
       });
+      await logSyncErrors('Identity', 'External access', payload.errors);
       await saveIdData();
       return { total: incoming.length, added, updated, errors: payload.errors || [] };
     }
@@ -6357,6 +6410,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           }
         }));
         idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'apps', total: incoming.length, added, updated, errors: (payload.errors || []).length });
+        await logSyncErrors('Identity', 'App registrations', payload.errors);
         await saveIdData();
         showToast(`App sync complete: ${incoming.length} apps (${added} new)`);
         renderIdAppsPage(document.getElementById('idPageContent'));
@@ -6564,6 +6618,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         } catch (e) { errs.push('Members: ' + e.message); }
 
         idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'authposture', total: (idData.caPolicies || []).length + (idData.memberAccounts || []).length, added: 0, updated: 0, errors: errs.length });
+        await logSyncErrors('Identity', 'Auth posture', errs);
         await saveIdData();
         showToast(errs.length ? 'Auth posture synced with issues: ' + errs.join(' | ') : 'Auth posture synced');
         renderIdAuthPosturePage(document.getElementById('idPageContent'));
@@ -6824,6 +6879,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'arm', armTotal: incoming.length, armAdded: added, armUpdated: updated, errors: (payload.errors || []).length });
+        await logSyncErrors('Identity', 'Role assignments', payload.errors);
 
         await saveIdData();
         const errCount = (payload.errors || []).length;
@@ -6868,6 +6924,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'directory', dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
+        await logSyncErrors('Identity', 'Directory roles', payload.errors);
 
         await saveIdData();
         const errCount = (payload.errors || []).length;
@@ -7537,7 +7594,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         ipData.labels = payload.labels || [];
         const now = new Date().toISOString();
         ipData.syncHistory = ipData.syncHistory || [];
-        ipData.syncHistory.push({ id: dlpGenId(), runAt: now, triggeredBy: currentUser.email, total: ipData.labels.length });
+        ipData.syncHistory.push({ id: dlpGenId(), runAt: now, triggeredBy: currentUser.email, total: ipData.labels.length, errors: (payload.errors || []).length });
+        await logSyncErrors('DLP', 'Sensitivity labels', payload.errors);
         if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Sync', severity: 'info', entityType: 'Sensitivity Labels', detail: ipData.labels.length + ' labels' });
         await saveIpData();
         showToast(`Synced ${ipData.labels.length} sensitivity labels`);
@@ -7979,7 +8037,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           }
         }));
 
-        dlpData.syncHistory.push({ id: dlpGenId(), source: 'API: Zscaler ZIA DLP', runAt: now, added, updated, stale, triggeredBy: currentUser.email });
+        dlpData.syncHistory.push({ id: dlpGenId(), source: 'API: Zscaler ZIA DLP', runAt: now, added, updated, stale, triggeredBy: currentUser.email, errors: (payload.errors || []).length });
+        await logSyncErrors('DLP', 'DLP policies', payload.errors);
         await saveDlpData();
         showToast(`DLP sync: ${incoming.length} policies (${added} new, ${updated} updated, ${stale} stale)`);
         showDlpPage('dlp-sync');
