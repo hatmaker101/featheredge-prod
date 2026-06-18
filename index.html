@@ -4226,6 +4226,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       return '';
     }
 
+    // Per-member review-state pill + row tint (shared by directory-role and
+    // security-group member views): approved / finding / remove.
+    function memberStatePill(state) {
+      return state === 'approved' ? '<span class="hh-badge hh-badge-success" style="font-size:10px;">Approved</span>'
+        : state === 'remove' ? '<span class="hh-badge hh-badge-danger" style="font-size:10px;">Remove</span>'
+        : state === 'finding' ? '<span class="hh-badge hh-badge-warning" style="font-size:10px;">⚑ Finding Raised</span>'
+        : '';
+    }
+    function memberRowTint(state) {
+      return state === 'remove' ? 'background:rgba(220,38,38,0.04);'
+        : state === 'finding' ? 'background:rgba(245,158,11,0.06);'
+        : state === 'approved' ? 'background:rgba(22,163,74,0.05);'
+        : '';
+    }
+
     // Resolve an entity's last review date: explicit field, else newest matching review.
     function lastReviewDate(entity, reviews, matchFn) {
       if (entity.lastReviewedAt) return entity.lastReviewedAt;
@@ -5595,13 +5610,14 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                 <div style="overflow-x:auto;"><table class="hh-table">
                   <thead><tr><th>Name</th><th>Email / UPN</th><th>Type</th><th>Actions</th></tr></thead>
                   <tbody>${users.map(m => `
-                    <tr>
-                      <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
+                    <tr style="${memberRowTint((g.memberStates||{})[m.id])}">
+                      <td style="font-weight:500;">${escapeHtml(m.displayName)} ${memberStatePill((g.memberStates||{})[m.id])}</td>
                       <td style="font-size:12px;">${escapeHtml(m.mail || '—')}</td>
                       <td><span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(m.type)}</span></td>
-                      <td style="white-space:nowrap;">
+                      <td style="white-space:nowrap;display:flex;gap:4px;">
                         <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
                         <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','${escapeHtml(m.mail||'').replace(/'/g,"\\'")}')">⚑ Flag</button>
+                        <button class="hh-btn hh-btn-sm" style="background:#fef3c7;color:#92400e;" onclick="removeGroupMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✕ Remove</button>
                       </td>
                     </tr>`).join('')}
                   </tbody>
@@ -5612,11 +5628,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                 <div style="overflow-x:auto;"><table class="hh-table">
                   <thead><tr><th>Device Name</th><th>Actions</th></tr></thead>
                   <tbody>${devices.map(m => `
-                    <tr>
-                      <td style="font-weight:500;">${escapeHtml(m.displayName)}</td>
-                      <td style="white-space:nowrap;">
+                    <tr style="${memberRowTint((g.memberStates||{})[m.id])}">
+                      <td style="font-weight:500;">${escapeHtml(m.displayName)} ${memberStatePill((g.memberStates||{})[m.id])}</td>
+                      <td style="white-space:nowrap;display:flex;gap:4px;">
                         <button class="hh-btn hh-btn-sm hh-btn-success" onclick="approveMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✓ Approve</button>
                         <button class="hh-btn hh-btn-sm hh-btn-danger" onclick="flagMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}','Device')">⚑ Flag</button>
+                        <button class="hh-btn hh-btn-sm" style="background:#fef3c7;color:#92400e;" onclick="removeGroupMember('${g.groupId}','${escapeHtml(m.id)}','${escapeHtml(m.displayName).replace(/'/g,"\\'")}')">✕ Remove</button>
                       </td>
                     </tr>`).join('')}
                   </tbody>
@@ -7360,6 +7377,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       document.getElementById('idFindingModal').dataset.extAccountId = '';
       document.getElementById('idFindingModal').dataset.appId = '';
       document.getElementById('idFindingModal').dataset.dirMemberId = '';
+      document.getElementById('idFindingModal').dataset.groupMemberId = '';
       // Group mode — show dropdown, hide role display
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
@@ -7467,6 +7485,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         document.getElementById('idFindingModal').dataset.dirMemberId = '';
       }
 
+      // If flagging a specific security-group member, flag that member row.
+      // Guard against the role/guest/app modes so a stale value can't misfire.
+      const groupMemberId = document.getElementById('idFindingModal').dataset.groupMemberId || '';
+      if (groupMemberId && groupId && !assignmentId && !extAccountId && !appId) {
+        const gg = idData.groups.find(x => x.groupId === groupId);
+        if (gg) {
+          gg.memberStates = gg.memberStates || {};
+          gg.memberStates[groupMemberId] = 'finding';
+          gg.compliance = 'Non-Compliant';
+        }
+        const _fg = editId ? idData.findings.find(x => x.id === editId) : idData.findings[idData.findings.length - 1];
+        if (_fg) _fg.memberId = groupMemberId;
+        document.getElementById('idFindingModal').dataset.groupMemberId = '';
+      }
+
       const _rf = editId ? idData.findings.find(x => x.id === editId) : idData.findings[idData.findings.length - 1];
       if (_rf) { if (_rf.status === 'Resolved' && !_rf.resolvedAt) _rf.resolvedAt = now; else if (_rf.status !== 'Resolved') delete _rf.resolvedAt; }
       await saveIdData();
@@ -7491,6 +7524,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     async function approveMember(groupId, memberId, memberName) {
       const g = idData.groups.find(x => x.groupId === groupId);
       if (!g) return;
+      g.memberStates = g.memberStates || {};
+      g.memberStates[memberId] = 'approved';
       // Record approval as a lightweight review note on the group
       const now = new Date().toISOString();
       idData.reviews.push({
@@ -7509,6 +7544,27 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       showIdPage('id-group-detail', { groupId });
     }
 
+    // Flag a group member for removal — sets member state + auto-raises a finding.
+    async function removeGroupMember(groupId, memberId, memberName) {
+      const g = idData.groups.find(x => x.groupId === groupId);
+      if (!g) return;
+      g.memberStates = g.memberStates || {};
+      g.memberStates[memberId] = 'remove';
+      const now = new Date().toISOString();
+      idData.findings.push({
+        id: idGenId(), findingId: nextIdFindingNumber(), createdAt: now, createdBy: currentUser.email,
+        groupId, groupName: g.displayName, memberId,
+        risk: 'Medium', status: 'Open',
+        description: `${memberName} (${memberId}) is a member of group "${g.displayName}" and has been flagged for removal.`,
+        recommendation: `Remove ${memberName} from "${g.displayName}" in Entra ID after verifying no business justification exists.`,
+        updatedAt: now, updatedBy: currentUser.email
+      });
+      g.compliance = 'Non-Compliant';
+      await saveIdData();
+      showToast(`✕ Flagged for removal: ${memberName} — finding raised`);
+      showIdPage('id-group-detail', { groupId });
+    }
+
     function flagMember(groupId, memberId, memberName, memberMailOrType) {
       const g = idData.groups.find(x => x.groupId === groupId);
       const isDevice = memberMailOrType === 'Device';
@@ -7520,6 +7576,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       fmodal.dataset.extAccountId = '';
       fmodal.dataset.appId = '';
       fmodal.dataset.dirMemberId = '';
+      fmodal.dataset.groupMemberId = memberId;
       document.getElementById('idFindingGroupName').value = '';
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
