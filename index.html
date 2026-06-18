@@ -6725,10 +6725,15 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               const lastRev = (idData.roleReviews||[]).filter(v => v.assignmentId === role.roleId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt))[0];
               const members = role.members || [];
               const membersLoaded = Array.isArray(role.members);
-              return `<div class="hh-card" style="margin-bottom:12px;${role.isPrivileged ? 'border-left:3px solid var(--hh-danger);' : ''}">
+              // Fully reviewed = explicitly approved, or every member approved
+              const fullyApproved = comp === 'Compliant' || (membersLoaded && members.length > 0 && members.every(m => (role.memberStates || {})[m.id] === 'approved'));
+              const cardStyle = fullyApproved
+                ? 'background:rgba(22,163,74,0.09);border-left:4px solid #16a34a;'
+                : (role.isPrivileged ? 'border-left:3px solid var(--hh-danger);' : '');
+              return `<div class="hh-card" style="margin-bottom:12px;${cardStyle}">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
                   <div>
-                    <div style="font-weight:600;font-size:14px;">${escapeHtml(role.roleName)}${role.isPrivileged ? ' <span class="hh-badge hh-badge-danger" style="font-size:10px;">Privileged</span>' : ''}</div>
+                    <div style="font-weight:600;font-size:14px;">${escapeHtml(role.roleName)}${role.isPrivileged ? ' <span class="hh-badge hh-badge-danger" style="font-size:10px;">Privileged</span>' : ''}${fullyApproved ? ' <span class="hh-badge hh-badge-success" style="font-size:10px;">✓ Reviewed</span>' : ''}</div>
                     ${role.description ? `<div style="font-size:12px;color:var(--hh-text-light);margin-top:2px;">${escapeHtml(role.description.slice(0,120))}</div>` : ''}
                   </div>
                   <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
@@ -6979,8 +6984,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const now = new Date().toISOString();
       idData.roleReviews = idData.roleReviews || [];
       idData.roleReviews.push({ id: idGenId(), assignmentId: roleId, roleName: role.roleName, memberId, memberName: member.displayName, memberUpn: member.upn, action: 'Member Approved', createdAt: now, createdBy: currentUser.email });
+      // If every member is now approved, mark the whole role reviewed/compliant
+      const allApproved = (role.members || []).length > 0 && (role.members || []).every(m => role.memberStates[m.id] === 'approved');
+      if (allApproved) { role.compliance = 'Compliant'; role.lastReviewedAt = now; role.lastReviewedBy = currentUser.email; }
       saveIdData().then(() => {
-        showToast(`✓ Approved: ${member.displayName}`);
+        showToast(allApproved ? `✓ ${member.displayName} — role fully reviewed` : `✓ Approved: ${member.displayName}`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       });
     }
