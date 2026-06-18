@@ -2300,60 +2300,99 @@ const PRIVILEGED_ROLE_IDS = new Set([
   '729827e3-9c14-49f7-bb1b-9608f156bbb8', // Helpdesk Administrator
 ]);
 
+// Directory role assignments via the unified role-management / PIM APIs.
+// /directoryRoles/{id}/members only returns active, directly-assigned principals
+// — it misses PIM-eligible assignments and members granted via a role-assignable
+// group. roleAssignmentScheduleInstances (active: permanent + PIM-activated) and
+// roleEligibilityScheduleInstances (eligible) give the complete picture; group
+// principals are expanded to their effective users. Needs RoleManagement.Read.Directory.
 async function fetchDirectoryRoles() {
   const token = await getGraphToken();
   const errors = [];
+  const sel = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime';
+  const exp = '$expand=principal,roleDefinition';
 
-  // 1. Get all activated directory roles.
-  // NOTE: /directoryRoles only returns roles that have been activated in the tenant.
-  // Global Administrator is always present. Others appear only after first use.
-  // We use /directoryRoles?$select=... — roleTemplateId is the stable cross-tenant ID.
-  let allRoles;
-  try {
-    allRoles = await graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/directoryRoles?$select=id,displayName,description,roleTemplateId');
-  } catch (e) {
-    throw new Error('Failed to fetch directory roles: ' + e.message);
+  async function listInstances(label, url) {
+    try { return await graphGetAllPages(token, url); }
+    catch (e) { errors.push({ role: label, error: e.message }); return null; }
   }
 
-  // 2. Fetch members for each role in batches of 5.
-  // Do NOT include @odata.type in $select — Graph returns it automatically
-  // and including it in $select causes a 400 Bad Request.
-  const results = [];
-  const batchSize = 5;
-  for (let i = 0; i < allRoles.length; i += batchSize) {
-    const batch = allRoles.slice(i, i + batchSize);
-    await Promise.all(batch.map(async role => {
-      try {
-        const members = await graphGetAllPages(
-          token,
-          `https://graph.microsoft.com/v1.0/directoryRoles/${encodeURIComponent(role.id)}/members?$select=id,displayName,userPrincipalName,mail`
-        );
-        const normalisedMembers = members.map(m => {
-          const t = (m['@odata.type'] || '').toLowerCase();
-          const type = t.includes('serviceprincipal') ? 'Service Principal' : t.includes('group') ? 'Group' : 'User';
-          return {
-            id: m.id,
-            displayName: m.displayName || '',
-            upn: m.userPrincipalName || m.mail || '',
-            type
-          };
-        });
-        results.push({
-          roleId: role.id,
-          roleTemplateId: role.roleTemplateId || role.id,
-          roleName: role.displayName || '',
-          description: role.description || '',
-          isPrivileged: PRIVILEGED_ROLE_IDS.has(role.roleTemplateId || role.id),
-          memberCount: normalisedMembers.length,
-          members: normalisedMembers
-        });
-      } catch (e) {
-        errors.push({ role: role.displayName, error: e.message });
+  // Active assignments (permanent + PIM-activated)
+  let active = await listInstances('active assignments',
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + sel + '&' + exp);
+  if (active === null) {
+    // Fallback for tenants where the schedule API is unavailable: basic assignments
+    const ra = await listInstances('roleAssignments fallback',
+      'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId&$expand=principal,roleDefinition');
+    active = (ra || []).map(a => ({ ...a, assignmentType: 'Assigned', memberType: 'Direct' }));
+  }
+  // Eligible assignments (PIM — the users who must activate)
+  let eligible = await listInstances('eligible assignments',
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?' + sel + '&' + exp);
+  if (eligible === null) eligible = [];
+
+  const roleMap = new Map();   // roleDefinitionId -> role record
+  const groupCache = new Map(); // groupId -> [users]
+
+  async function expandGroup(groupId) {
+    if (groupCache.has(groupId)) return groupCache.get(groupId);
+    let users = [];
+    try {
+      users = await graphGetAllPages(token,
+        `https://graph.microsoft.com/v1.0/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user?$select=id,displayName,userPrincipalName,mail`);
+    } catch (e) { errors.push({ role: 'group expand ' + groupId, error: e.message }); }
+    groupCache.set(groupId, users);
+    return users;
+  }
+  function principalKind(p) {
+    const t = ((p && p['@odata.type']) || '').toLowerCase();
+    return t.includes('serviceprincipal') ? 'Service Principal' : t.includes('group') ? 'Group' : 'User';
+  }
+  function ensureRole(defId, def) {
+    if (!roleMap.has(defId)) {
+      const tmpl = (def && def.templateId) || defId;
+      roleMap.set(defId, {
+        roleId: defId, roleTemplateId: tmpl,
+        roleName: (def && def.displayName) || defId,
+        description: (def && def.description) || '',
+        isPrivileged: (def && def.isPrivileged) || PRIVILEGED_ROLE_IDS.has(tmpl),
+        members: new Map()
+      });
+    }
+    return roleMap.get(defId);
+  }
+  async function ingest(inst, eligibleFlag) {
+    const def = inst.roleDefinition || {};
+    const defId = inst.roleDefinitionId || def.id;
+    if (!defId) return;
+    const role = ensureRole(defId, def);
+    const p = inst.principal || {};
+    const baseType = eligibleFlag ? 'Eligible' : (inst.assignmentType === 'Activated' ? 'Activated' : 'Permanent');
+    const add = (u, via, type) => {
+      const key = (u.id || u.userPrincipalName || u.displayName) + '|' + baseType + '|' + via;
+      if (!role.members.has(key)) {
+        role.members.set(key, { id: u.id || '', displayName: u.displayName || '', upn: u.userPrincipalName || u.mail || '', type, assignmentType: baseType, via });
       }
-    }));
+    };
+    const isGroup = inst.memberType === 'Group' || principalKind(p) === 'Group';
+    if (isGroup && p.id) {
+      const groupName = p.displayName || 'group';
+      add({ id: p.id, displayName: groupName }, 'Direct', 'Group');           // the group itself
+      for (const u of await expandGroup(p.id)) add(u, groupName, 'User');     // effective users
+    } else {
+      add(p, 'Direct', principalKind(p));
+    }
   }
 
-  return { roles: results, errors };
+  for (const inst of (active || [])) await ingest(inst, false);
+  for (const inst of (eligible || [])) await ingest(inst, true);
+
+  const roles = [...roleMap.values()].map(r => {
+    const members = [...r.members.values()];
+    return { roleId: r.roleId, roleTemplateId: r.roleTemplateId, roleName: r.roleName, description: r.description, isPrivileged: r.isPrivileged, memberCount: members.length, members };
+  }).sort((a, b) => (b.isPrivileged ? 1 : 0) - (a.isPrivileged ? 1 : 0) || a.roleName.localeCompare(b.roleName));
+
+  return { roles, errors };
 }
 
 // ARM role assignments only. Split from directory roles so each fetch gets

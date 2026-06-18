@@ -5746,6 +5746,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               <tr><td class="mono">AuditLog.Read.All</td><td>Application</td><td>Guest last sign-in (External Access dormancy) — needs Entra ID P1</td></tr>
               <tr><td class="mono">Application.Read.All</td><td>Application</td><td>App registration credential &amp; permission audit</td></tr>
               <tr><td class="mono">Policy.Read.All</td><td>Application</td><td>Conditional Access policy posture</td></tr>
+              <tr><td class="mono">RoleManagement.Read.Directory</td><td>Application</td><td>Directory role assignments incl. PIM-eligible &amp; group-based</td></tr>
             </tbody>
           </table>
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
@@ -6667,7 +6668,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                   ? `<div style="margin-top:8px;font-size:12px;color:var(--hh-text-light);">No members</div>`
                   : `<div style="margin-top:10px;overflow-x:auto;">
                     <table class="hh-table" style="font-size:12px;">
-                      <thead><tr><th>Name</th><th>UPN / Identity</th><th>Type</th><th>Actions</th></tr></thead>
+                      <thead><tr><th>Name</th><th>UPN / Identity</th><th>Type</th><th>Assignment</th><th>Via</th><th>Actions</th></tr></thead>
                       <tbody>
                         ${members.map(m => {
                           const mstate = (role.memberStates||{})[m.id] || 'none';
@@ -6680,6 +6681,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                             <td style="font-weight:500;">${escapeHtml(m.displayName || '—')} ${statePill}</td>
                             <td style="color:var(--hh-text-light);">${escapeHtml(m.upn || '—')}</td>
                             <td>${m.type === 'User' ? '👤' : m.type === 'Group' ? '👥' : '⚙️'} ${escapeHtml(m.type)}</td>
+                            <td>${m.assignmentType === 'Eligible' ? '<span class="hh-badge hh-badge-warning" style="font-size:10px;">Eligible (PIM)</span>' : m.assignmentType === 'Activated' ? '<span class="hh-badge hh-badge-info" style="font-size:10px;">Activated</span>' : '<span class="hh-badge hh-badge-neutral" style="font-size:10px;">Permanent</span>'}</td>
+                            <td style="font-size:11px;color:var(--hh-text-light);">${escapeHtml(m.via || 'Direct')}</td>
                             <td style="white-space:nowrap;display:flex;gap:4px;">
                               <button class="hh-btn hh-btn-sm" style="font-size:11px;padding:2px 8px;" onclick="approveDirRoleMember('${role.roleId}','${m.id}')">✓</button>
                               <button class="hh-btn hh-btn-sm" style="font-size:11px;padding:2px 8px;background:#fef3c7;color:#92400e;" onclick="removeDirRoleMember('${role.roleId}','${m.id}')">✕ Remove</button>
@@ -6847,20 +6850,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
         const now = new Date().toISOString();
         const incomingDirRoles = payload.directoryRoles || [];
-        idData.directoryRoles = idData.directoryRoles || [];
-        for (const inc of incomingDirRoles) {
-          const existing = idData.directoryRoles.find(r => r.roleId === inc.roleId);
-          if (existing) {
-            existing.roleName = inc.roleName;
-            existing.description = inc.description;
-            existing.memberCount = inc.memberCount;
-            existing.members = inc.members;
-            existing.isPrivileged = inc.isPrivileged;
-            existing.lastSyncedAt = now;
-          } else {
-            idData.directoryRoles.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
-          }
-        }
+        // Replace wholesale, preserving review state by the stable roleTemplateId
+        // (roleId now = role-definition id, so match on template to keep history).
+        const prevByTmpl = new Map((idData.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
+        idData.directoryRoles = incomingDirRoles.map(inc => {
+          const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
+          return {
+            ...inc,
+            compliance: prev.compliance || 'Needs Review',
+            lastReviewedAt: prev.lastReviewedAt,
+            lastReviewedBy: prev.lastReviewedBy,
+            memberStates: prev.memberStates || {},
+            createdAt: prev.createdAt || now,
+            lastSyncedAt: now
+          };
+        });
 
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'directory', dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
