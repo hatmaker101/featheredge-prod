@@ -4331,6 +4331,32 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function getNotifSeen() { try { return new Set(JSON.parse(localStorage.getItem('fe_notif_seen') || '[]')); } catch (e) { return new Set(); } }
     function setNotifSeen(set) { try { localStorage.setItem('fe_notif_seen', JSON.stringify([...set].slice(-500))); } catch (e) {} }
     function _notifProductSlug(p) { return ({ Firewall: 'firewall', Identity: 'identity', DLP: 'dlp' })[p] || 'activity'; }
+    // Navigate to a "product/subpage" route (or just "product"/top-tab).
+    function navigateTo(route) {
+      if (!route) return;
+      const [prod, page] = route.split('/');
+      showProduct(prod);
+      if (page) {
+        if (prod === 'identity' && typeof showIdPage === 'function') showIdPage(page);
+        else if (prod === 'dlp' && typeof showDlpPage === 'function') showDlpPage(page);
+        else if (prod === 'firewall' && typeof showPage === 'function') showPage(page);
+      }
+    }
+    // Map a drift event to the sub-page that owns that entity type.
+    function _driftRoute(e) {
+      const t = (e.entityType || '').toLowerCase();
+      if (e.product === 'Identity') {
+        if (t === 'guest') return 'identity/id-external';
+        if (t === 'group') return 'identity/id-groups';
+        if (t === 'role') return 'identity/id-roles';
+        if (t === 'app') return 'identity/id-apps';
+        if (t === 'ca policy' || t === 'member') return 'identity/id-authposture';
+        return 'identity/id-dashboard';
+      }
+      if (e.product === 'Firewall') return 'firewall/rules';
+      if (e.product === 'DLP') return 'dlp/dlp-policies';
+      return 'activity';
+    }
 
     function buildNotifications() {
       const list = [];
@@ -4338,12 +4364,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       for (const e of recentDrift(30 * 86400000)) {
         const sev = (e.severity || '').toLowerCase();
         if (sev === 'high' || sev === 'critical') {
-          list.push({ id: 'drift:' + e.id, ts: e.ts, severity: e.severity, product: e.product, title: e.action, detail: (e.entityName ? e.entityName + ' — ' : '') + e.detail, slug: _notifProductSlug(e.product) });
+          list.push({ id: 'drift:' + e.id, ts: e.ts, severity: e.severity, product: e.product, title: e.action, detail: (e.entityName ? e.entityName + ' — ' : '') + e.detail, route: _driftRoute(e) });
         }
       }
       // Overdue re-attestation (aggregate, so it doesn't flood)
       const dueCount = getReviewsDue().overdue.length;
-      if (dueCount) list.push({ id: 'reviews-overdue:' + dueCount, ts: new Date().toISOString(), severity: 'medium', product: 'Platform', title: `${dueCount} items overdue for review`, detail: 'Re-attestation cadence exceeded', slug: 'activity' });
+      if (dueCount) list.push({ id: 'reviews-overdue:' + dueCount, ts: new Date().toISOString(), severity: 'medium', product: 'Platform', title: `${dueCount} items overdue for review`, detail: 'Re-attestation cadence exceeded', route: 'activity' });
       // New high-risk open findings
       const findingSrc = [
         ...(data.findings || []).map(f => ({ f, product: 'Firewall' })),
@@ -4354,33 +4380,33 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         const risk = (f.risk || '').toLowerCase();
         const open = f.status === 'Open' || f.status === 'In Progress';
         if (open && (risk === 'critical' || risk === 'high')) {
-          list.push({ id: 'finding:' + (f.id || f.findingId), ts: f.createdAt, severity: f.risk, product, title: `${f.risk} finding ${f.findingId || ''}`.trim(), detail: (f.description || '').slice(0, 120), slug: _notifProductSlug(product) });
+          list.push({ id: 'finding:' + (f.id || f.findingId), ts: f.createdAt, severity: f.risk, product, title: `${f.risk} finding ${f.findingId || ''}`.trim(), detail: (f.description || '').slice(0, 120), route: product === 'Identity' ? 'identity/id-findings' : product === 'DLP' ? 'dlp/dlp-findings' : 'firewall/findings' });
         }
       }
       // Last sync per product reported errors
       const lastErr = (hist, label) => {
         const h = [...(hist || [])].sort((a, b) => new Date(b.runAt) - new Date(a.runAt))[0];
-        if (h && h.errors > 0) list.push({ id: 'syncerr:' + label + ':' + h.runAt, ts: h.runAt, severity: 'medium', product: label, title: `${label} sync reported ${h.errors} error(s)`, detail: 'Last sync completed with errors', slug: _notifProductSlug(label) });
+        if (h && h.errors > 0) list.push({ id: 'syncerr:' + label + ':' + h.runAt, ts: h.runAt, severity: 'medium', product: label, title: `${label} sync reported ${h.errors} error(s)`, detail: 'Last sync completed with errors', route: 'health' });
       };
       lastErr(data.syncHistory, 'Firewall');
       lastErr(idData.syncHistory, 'Identity');
       lastErr(dlpData.syncHistory, 'DLP');
       // Privileged accounts without MFA
       if (idData.mfaSummary && idData.mfaSummary.adminsNotMfa > 0) {
-        list.push({ id: 'mfa-admins:' + idData.mfaSummary.adminsNotMfa, ts: idData.mfaSummary.syncedAt || new Date().toISOString(), severity: 'high', product: 'Identity', title: `${idData.mfaSummary.adminsNotMfa} admin(s) without MFA registered`, detail: 'Privileged accounts lacking MFA registration', slug: 'identity' });
+        list.push({ id: 'mfa-admins:' + idData.mfaSummary.adminsNotMfa, ts: idData.mfaSummary.syncedAt || new Date().toISOString(), severity: 'high', product: 'Identity', title: `${idData.mfaSummary.adminsNotMfa} admin(s) without MFA registered`, detail: 'Privileged accounts lacking MFA registration', route: 'identity/id-authposture' });
       }
       // Toxic combinations (critical/high)
       try {
         for (const co of computeToxicCombos()) {
           if (co.severity === 'critical' || co.severity === 'high') {
-            list.push({ id: 'toxic:' + co.id, ts: new Date().toISOString(), severity: co.severity, product: 'Identity', title: co.title, detail: co.detail, slug: co.slug });
+            list.push({ id: 'toxic:' + co.id, ts: new Date().toISOString(), severity: co.severity, product: 'Identity', title: co.title, detail: co.detail, route: co.route || 'identity/id-roles' });
           }
         }
       } catch (e) { /* non-fatal */ }
       // Findings past remediation SLA (aggregate)
       try {
         const ov = overdueFindings().length;
-        if (ov) list.push({ id: 'findings-overdue:' + ov, ts: new Date().toISOString(), severity: 'high', product: 'Platform', title: `${ov} finding(s) past SLA`, detail: 'Open findings exceeding remediation SLA', slug: 'activity' });
+        if (ov) list.push({ id: 'findings-overdue:' + ov, ts: new Date().toISOString(), severity: 'high', product: 'Platform', title: `${ov} finding(s) past SLA`, detail: 'Open findings exceeding remediation SLA', route: 'exec' });
       } catch (e) { /* non-fatal */ }
 
       list.sort((a, b) => new Date(b.ts) - new Date(a.ts));
@@ -4417,7 +4443,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           : list.slice(0, 50).map(n => {
             const unread = !seen.has(n.id);
             const sevColor = /critical|high/i.test(n.severity) ? 'var(--hh-danger,#dc2626)' : /medium|warning/i.test(n.severity) ? '#b45309' : 'var(--hh-text-light,#888)';
-            return `<div onclick="openNotif('${n.id.replace(/'/g, '')}','${n.slug}')" style="padding:10px 12px;border-bottom:1px solid var(--hh-border-light,#f0f0f0);cursor:pointer;${unread ? 'background:rgba(37,99,235,0.06);' : ''}">
+            return `<div onclick="openNotif('${n.id.replace(/'/g, '')}','${n.route || ''}')" style="padding:10px 12px;border-bottom:1px solid var(--hh-border-light,#f0f0f0);cursor:pointer;${unread ? 'background:rgba(37,99,235,0.06);' : ''}">
               <div style="display:flex;gap:6px;align-items:center;">
                 <span style="width:8px;height:8px;border-radius:50%;background:${sevColor};display:inline-block;flex:0 0 auto;"></span>
                 <span style="font-size:12px;font-weight:600;">${escapeHtml(n.title)}</span>
@@ -4428,11 +4454,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           }).join('')}
       `;
     }
-    function openNotif(id, slug) {
+    function openNotif(id, route) {
       const seen = getNotifSeen(); seen.add(id); setNotifSeen(seen);
       const p = document.getElementById('notifPanel'); if (p) p.style.display = 'none';
       updateNotifBell();
-      if (slug) showProduct(slug);
+      navigateTo(route);
     }
     function markAllNotifsRead() {
       const seen = getNotifSeen();
@@ -4607,7 +4633,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       for (const app of apps) {
         if ((app.highRiskPerms || []).length && (app.expiredCount > 0 || app.expiringCount > 0)) {
           const credTxt = [app.expiredCount ? app.expiredCount + ' expired' : '', app.expiringCount ? app.expiringCount + ' expiring' : ''].filter(Boolean).join(' / ');
-          combos.push({ id: 'app-cred:' + app.appObjectId, severity: 'critical', slug: 'identity', title: 'Over-privileged app with aging credentials', detail: `${app.displayName}: ${app.highRiskPerms.join(', ')} · ${credTxt} cred(s)` });
+          combos.push({ id: 'app-cred:' + app.appObjectId, severity: 'critical', slug: 'identity', route: 'identity/id-apps', title: 'Over-privileged app with aging credentials', detail: `${app.displayName}: ${app.highRiskPerms.join(', ')} · ${credTxt} cred(s)` });
         }
       }
       // 2 & 3. Role correlations
@@ -4618,12 +4644,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         const k = _emailKey(r.principalEmail);
         const match = k ? idx.get(k) : null;
         if (match && match.type === 'Guest') {
-          combos.push({ id: 'guest-role:' + r.assignmentId, severity: priv ? 'high' : 'medium', slug: 'identity', title: priv ? 'Guest holds a privileged Azure role' : 'Guest holds an Azure role', detail: `${r.principalName} (guest) → ${r.roleName}` });
+          combos.push({ id: 'guest-role:' + r.assignmentId, severity: priv ? 'high' : 'medium', slug: 'identity', route: 'identity/id-roles', title: priv ? 'Guest holds a privileged Azure role' : 'Guest holds an Azure role', detail: `${r.principalName} (guest) → ${r.roleName}` });
         }
         if (priv && match) {
           const acct = match.acct;
-          if (acct.accountEnabled === false) combos.push({ id: 'disabled-priv:' + r.assignmentId, severity: 'critical', slug: 'identity', title: 'Disabled account still holds a privileged role', detail: `${r.principalName} → ${r.roleName} (account disabled)` });
-          else if (acct.dormantDays != null && acct.dormantDays > EXT_DORMANT_DAYS) combos.push({ id: 'dormant-priv:' + r.assignmentId, severity: 'high', slug: 'identity', title: 'Privileged role held by a dormant account', detail: `${r.principalName} → ${r.roleName} (dormant ${acct.dormantDays}d)` });
+          if (acct.accountEnabled === false) combos.push({ id: 'disabled-priv:' + r.assignmentId, severity: 'critical', slug: 'identity', route: 'identity/id-roles', title: 'Disabled account still holds a privileged role', detail: `${r.principalName} → ${r.roleName} (account disabled)` });
+          else if (acct.dormantDays != null && acct.dormantDays > EXT_DORMANT_DAYS) combos.push({ id: 'dormant-priv:' + r.assignmentId, severity: 'high', slug: 'identity', route: 'identity/id-roles', title: 'Privileged role held by a dormant account', detail: `${r.principalName} → ${r.roleName} (dormant ${acct.dormantDays}d)` });
         }
       }
       const order = { critical: 0, high: 1, medium: 2, info: 3 };
@@ -4747,7 +4773,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             ? '<div style="font-size:13px;color:#15803d;">No toxic combinations detected across identity data 🎉</div>'
             : `<div style="display:flex;flex-direction:column;gap:6px;">${combos.slice(0, 8).map(co => {
                 const sc = /critical/i.test(co.severity) ? 'hh-badge-danger' : /high/i.test(co.severity) ? 'hh-badge-danger' : 'hh-badge-warning';
-                return `<div onclick="showProduct('${co.slug}')" style="display:flex;gap:8px;align-items:baseline;cursor:pointer;font-size:13px;padding:4px 0;border-bottom:1px solid var(--hh-border-light);">
+                return `<div onclick="navigateTo('${co.route || 'identity/id-roles'}')" style="display:flex;gap:8px;align-items:baseline;cursor:pointer;font-size:13px;padding:4px 0;border-bottom:1px solid var(--hh-border-light);">
                   <span class="hh-badge ${sc}" style="text-transform:capitalize;flex:0 0 auto;">${escapeHtml(co.severity)}</span>
                   <span><strong>${escapeHtml(co.title)}</strong> — <span style="color:var(--hh-text-light);">${escapeHtml(co.detail)}</span></span>
                 </div>`;
