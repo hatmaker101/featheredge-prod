@@ -2380,13 +2380,20 @@ async function fetchDirectoryRoles() {
         role.members.set(key, { id: u.id || '', displayName: u.displayName || '', upn: u.userPrincipalName || u.mail || '', type, assignmentType: baseType, via });
       }
     };
-    const isGroup = inst.memberType === 'Group' || principalKind(p) === 'Group';
+    // Expand only when the principal object itself is a group. memberType
+    // ('Direct'/'Group'/'Inherited') describes HOW the role is held, not WHAT
+    // the principal is — keying on it wrongly treats group-inherited *users* as
+    // groups and 404s on /groups/{userId}.
+    const isGroup = principalKind(p) === 'Group';
     if (isGroup && p.id) {
       const groupName = p.displayName || 'group';
       add({ id: p.id, displayName: groupName }, 'Direct', 'Group');                  // the group itself
       for (const u of await expandGroup(p.id, groupName)) add(u, groupName, 'User'); // effective users
     } else {
-      add(p, 'Direct', principalKind(p));
+      // Direct principal (user/SP). memberType 'Group'/'Inherited' tells us it
+      // actually came via a group/inheritance even though the row is per-user.
+      const via = inst.memberType === 'Group' ? 'Group (inherited)' : inst.memberType === 'Inherited' ? 'Inherited' : 'Direct';
+      add(p, via, principalKind(p));
     }
   }
 
