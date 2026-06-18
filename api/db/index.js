@@ -2320,14 +2320,22 @@ async function fetchDirectoryRoles() {
     catch (e) { errors.push({ role: label, error: e.message }); return null; }
   }
 
-  // Active assignments (permanent + PIM-activated)
-  let active = await listInstances('active assignments',
-    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + selAssign + '&' + exp);
-  if (active === null) {
-    // Fallback for tenants where the schedule API is unavailable: basic assignments
-    const ra = await listInstances('roleAssignments fallback',
-      'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId&$expand=principal,roleDefinition');
-    active = (ra || []).map(a => ({ ...a, assignmentType: 'Assigned', memberType: 'Direct' }));
+  // Active assignments — the classic roleAssignments endpoint is the COMPLETE
+  // list of currently-active directory role assignments (permanent + PIM-active).
+  // roleAssignmentScheduleInstances can omit permanent non-PIM assignments (e.g.
+  // a permanently-assigned Global Administrator), so classic is the source of
+  // truth; schedule instances only enrich the Permanent vs Activated label.
+  const classic = await listInstances('active assignments',
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId,directoryScopeId&' + exp) || [];
+  const sched = await listInstances('active schedule instances',
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + selAssign + '&' + exp) || [];
+  const schedType = new Map();
+  for (const s of sched) schedType.set((s.principalId || '') + '|' + (s.roleDefinitionId || ''), s.assignmentType);
+  const classicKeys = new Set(classic.map(a => (a.principalId || '') + '|' + (a.roleDefinitionId || '')));
+  const active = classic.map(a => ({ ...a, assignmentType: schedType.get((a.principalId || '') + '|' + (a.roleDefinitionId || '')) || 'Assigned' }));
+  // Include any schedule instances not represented in classic (rare edge cases)
+  for (const s of sched) {
+    if (!classicKeys.has((s.principalId || '') + '|' + (s.roleDefinitionId || ''))) active.push(s);
   }
   // Eligible assignments (PIM — the users who must activate)
   let eligible = await listInstances('eligible assignments',
