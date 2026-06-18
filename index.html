@@ -5491,6 +5491,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                     : hasDevices ? '<span class="hh-badge hh-badge-info">Devices</span>'
                     : hasUsers ? '<span class="hh-badge hh-badge-neutral">Users</span>'
                     : '<span style="color:var(--hh-text-light);font-size:12px;">Empty</span>';
+                  // Member-review progress (memberStates + memberCount persist across reloads)
+                  const gms = g.memberStates || {};
+                  const gTotal = g.memberCount ?? (g.members || []).length;
+                  const gReviewed = Math.min(Object.keys(gms).length, gTotal);
+                  const gShowProg = gTotal > 0 && (g.membersLoaded || gReviewed > 0);
+                  const gPct = gTotal ? Math.round(gReviewed / gTotal * 100) : 0;
                   return `<tr>
                     <td>
                       <a href="#" onclick="event.preventDefault();showIdPage('id-group-detail',{groupId:'${g.groupId}'});" style="font-weight:500;">${escapeHtml(g.displayName)}</a>
@@ -5502,7 +5508,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                       ${g.isDynamic ? '<span class="platform-pill" style="background:#fdf4ff;color:#6b21a8;">Dynamic</span>' : ''}
                     </td>
                     <td>${containsLabel}</td>
-                    <td style="text-align:right;">${g.memberCount ?? (g.members||[]).length}</td>
+                    <td style="text-align:right;min-width:84px;">
+                      ${g.memberCount ?? (g.members||[]).length}
+                      ${gShowProg ? `<div style="font-size:10px;color:${gReviewed === gTotal ? '#15803d' : 'var(--hh-text-light)'};">${gReviewed}/${gTotal} reviewed</div>
+                      <div style="height:4px;background:var(--hh-border-light,#eee);border-radius:2px;overflow:hidden;margin-top:2px;"><div style="height:100%;width:${gPct}%;background:${gReviewed === gTotal ? '#16a34a' : '#2563eb'};"></div></div>` : ''}
+                    </td>
                     <td style="text-align:right;">${g.ownerCount ?? (g.owners||[]).length}</td>
                     <td><span class="hh-badge ${compClass}">${comp}</span> ${reviewOutcomeBadge('group', g)}</td>
                     <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${g.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
