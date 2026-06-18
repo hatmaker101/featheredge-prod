@@ -1379,7 +1379,7 @@
                       <td>${escapeHtml(r.protocol || 'Any')}</td>
                       <td><span class="truncate mono" title="${escapeHtml((r.source||'') + ' → ' + (r.destination||''))}">${escapeHtml((r.source||'Any').slice(0,40))}${(r.source||'').length>40?'…':''} → ${escapeHtml((r.destination||'Any').slice(0,40))}${(r.destination||'').length>40?'…':''}</span>${r.destPort && r.destPort !== 'Any' ? `<div class="mono" style="font-size:11px;color:var(--hh-text-light);">port: ${escapeHtml(r.destPort)}</div>` : ''}</td>
                       <td><span class="hh-badge ${r.action === 'Allow' ? 'hh-badge-info' : 'hh-badge-danger'}">${escapeHtml(r.action)}</span></td>
-                      <td>${complianceBadge(r.compliance)}</td>
+                      <td>${complianceBadge(r.compliance)} ${reviewOutcomeBadge('rule', r)}</td>
                       <td>${reviewStatusCell(r)}</td>
                       <td>${escapeHtml(r.owner || '—')}</td>
                       <td style="white-space:nowrap;">
@@ -4205,6 +4205,27 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       return `<span class="hh-badge ${s.cls}" title="${s.dueDate ? 'Next review due ' + fmtDate(s.dueDate) : 'No prior review'}">${s.label}</span>`;
     }
 
+    // How many findings were raised from a given entity (any status).
+    function entityFindingCount(kind, e) {
+      switch (kind) {
+        case 'role': return (idData.findings || []).filter(f => f.assignmentId && f.assignmentId === e.assignmentId).length;
+        case 'group': return (idData.findings || []).filter(f => f.groupId === e.groupId && !f.assignmentId && !f.accountId && !f.appId).length;
+        case 'guest': return (idData.findings || []).filter(f => f.accountId === e.accountId).length;
+        case 'app': return (idData.findings || []).filter(f => f.appId === e.appObjectId).length;
+        case 'dlp': return (dlpData.findings || []).filter(f => f.policyId === (e.policyId || e.ruleId)).length;
+        case 'rule': return (data.findings || []).filter(f => f.ruleId === e.ruleId && (!f.platform || f.platform === e.platform)).length;
+        default: return 0;
+      }
+    }
+    // Consistent "outcome of review" flag: Marked for Removal > Finding Raised >
+    // Approved. Returns '' when the entity hasn't reached an outcome yet.
+    function reviewOutcomeBadge(kind, e) {
+      if (e.pendingRemoval) return '<span class="hh-badge hh-badge-danger" title="Marked for removal">⨯ Marked for Removal</span>';
+      if (entityFindingCount(kind, e) > 0) return '<span class="hh-badge hh-badge-warning" title="A finding was raised from this entry">⚑ Finding Raised</span>';
+      if (e.compliance === 'Compliant') return '<span class="hh-badge hh-badge-success" title="Reviewed and approved">✓ Approved</span>';
+      return '';
+    }
+
     // Resolve an entity's last review date: explicit field, else newest matching review.
     function lastReviewDate(entity, reviews, matchFn) {
       if (entity.lastReviewedAt) return entity.lastReviewedAt;
@@ -5468,7 +5489,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                     <td>${containsLabel}</td>
                     <td style="text-align:right;">${g.memberCount ?? (g.members||[]).length}</td>
                     <td style="text-align:right;">${g.ownerCount ?? (g.owners||[]).length}</td>
-                    <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                    <td><span class="hh-badge ${compClass}">${comp}</span> ${reviewOutcomeBadge('group', g)}</td>
                     <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${g.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
                     <td>
                       <button class="hh-btn hh-btn-sm" onclick="loadGroupMembersInline('${g.groupId}', this)">${g.membersLoaded ? '🔄' : '📥 Load Members'}</button>
@@ -6078,7 +6099,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                     <td style="font-size:12px;color:var(--hh-text-light);">${a.createdDateTime ? fmtDate(a.createdDateTime) : '—'}</td>
                     <td style="font-size:12px;">${signInLabel}</td>
                     <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
-                    <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                    <td><span class="hh-badge ${compClass}">${comp}</span> ${reviewOutcomeBadge('guest', a)}</td>
                     <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${a.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
                     <td style="white-space:nowrap;">
                       <button class="hh-btn hh-btn-sm" onclick="openIdExtReviewModal('${a.accountId}')">Review</button>
@@ -6355,7 +6376,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                   <td style="font-size:12px;color:${expClr};">${a.soonestExpiry ? fmtDate(a.soonestExpiry) : '—'}</td>
                   <td style="font-size:11px;">${(a.highRiskPerms || []).length ? a.highRiskPerms.map(pn => `<span class="hh-badge hh-badge-danger" style="margin:1px;">${escapeHtml(pn)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);">—</span>'}</td>
                   <td>${flags.length ? flags.map(f => `<span class="hh-badge ${f.cls}" style="margin:1px;">${escapeHtml(f.label)}</span>`).join(' ') : '<span style="color:var(--hh-text-light);font-size:12px;">—</span>'}</td>
-                  <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                  <td><span class="hh-badge ${compClass}">${comp}</span> ${reviewOutcomeBadge('app', a)}</td>
                   <td style="font-size:12px;color:var(--hh-text-light);white-space:nowrap;">${lastReview ? fmtDate(lastReview.createdAt) + ' ' : ''}${a.compliance === 'Stale' ? '' : reviewStatusBadge(lastReview ? lastReview.createdAt : null)}</td>
                   <td style="white-space:nowrap;">
                     <button class="hh-btn hh-btn-sm" onclick="openIdAppReviewModal('${a.appObjectId}')">Review</button>
@@ -6804,7 +6825,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                     <td><strong>${escapeHtml(r.roleName)}</strong></td>
                     <td>${scopePill}</td>
                     <td style="font-size:12px;">${escapeHtml(r.resourceGroup || '—')}</td>
-                    <td><span class="hh-badge ${compClass}">${comp}</span></td>
+                    <td><span class="hh-badge ${compClass}">${comp}</span> ${reviewOutcomeBadge('role', r)}</td>
                     <td style="font-size:12px;color:var(--hh-text-light);">${lastRev ? fmtDate(lastRev.createdAt) : '—'}</td>
                     <td style="white-space:nowrap;">
                       <button class="hh-btn hh-btn-sm" onclick="approveRoleAssignment('${escapeHtml(r.assignmentId)}')">✓ Approve</button>
@@ -7748,7 +7769,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                     <td>${dlpActionBadge(p.action)}</td>
                     <td>${dlpSeverityBadge(p.severity)}</td>
                     <td><span class="hh-badge ${p.state==='ENABLED'?'hh-badge-success':'hh-badge-neutral'}">${escapeHtml(p.state||'—')}</span></td>
-                    <td>${dlpComplianceBadge(p.compliance)} ${p.compliance === 'Stale' ? '' : reviewStatusBadge(p.lastReviewedAt || null)}</td>
+                    <td>${dlpComplianceBadge(p.compliance)} ${reviewOutcomeBadge('dlp', p)} ${p.compliance === 'Stale' ? '' : reviewStatusBadge(p.lastReviewedAt || null)}</td>
                     <td style="white-space:nowrap;">
                       <button class="hh-btn hh-btn-sm" onclick="openDlpReviewModal('${p.id}')">Review</button>
                       <select class="hh-select" style="font-size:11px;padding:2px 4px;width:110px;"
