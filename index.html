@@ -6757,8 +6757,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                             ? `<span class="hh-badge hh-badge-success" style="font-size:10px;">Approved</span>`
                             : mstate === 'remove'
                             ? `<span class="hh-badge hh-badge-danger" style="font-size:10px;">Remove</span>`
+                            : mstate === 'finding'
+                            ? `<span class="hh-badge hh-badge-warning" style="font-size:10px;">⚑ Finding Raised</span>`
                             : '';
-                          return `<tr style="${mstate==='remove'?'background:rgba(220,38,38,0.04);':''}">
+                          return `<tr style="${mstate==='remove'?'background:rgba(220,38,38,0.04);':mstate==='finding'?'background:rgba(245,158,11,0.06);':''}">
                             <td style="font-weight:500;">${escapeHtml(m.displayName || '—')} ${statePill}</td>
                             <td style="color:var(--hh-text-light);">${escapeHtml(m.upn || '—')}</td>
                             <td>${m.type === 'User' ? '👤' : m.type === 'Group' ? '👥' : '⚙️'} ${escapeHtml(m.type)}</td>
@@ -7036,7 +7038,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         `Obtain documented business justification for ${member.displayName}'s assignment to "${role.roleName}". ` +
         `Verify the assignment is time-bound where possible and follows least-privilege principles.`;
       document.getElementById('idFindingModal').dataset.assignmentId = roleId;
-      switchFindingModalToRoleMode(`Directory Role — ${role.roleName}`);
+      document.getElementById('idFindingModal').dataset.dirMemberId = memberId;
+      switchFindingModalToRoleMode(`Directory Role — ${role.roleName} · ${member.displayName}`);
       openModal('idFindingModal');
     }
 
@@ -7177,6 +7180,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         'Verify that this role assignment is still required and that least-privilege principles have been applied. Remove or downscope if no longer justified.';
       // Store the assignmentId so we can mark it Non-Compliant on save
       document.getElementById('idFindingModal').dataset.assignmentId = assignmentId;
+      document.getElementById('idFindingModal').dataset.dirMemberId = '';
       switchFindingModalToRoleMode(`Azure Role — ${r.roleName} (${r.principalName})`);
       openModal('idFindingModal');
     }
@@ -7355,6 +7359,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       document.getElementById('idFindingModal').dataset.assignmentId = '';
       document.getElementById('idFindingModal').dataset.extAccountId = '';
       document.getElementById('idFindingModal').dataset.appId = '';
+      document.getElementById('idFindingModal').dataset.dirMemberId = '';
       // Group mode — show dropdown, hide role display
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
@@ -7447,6 +7452,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         document.getElementById('idFindingModal').dataset.appId = '';
       }
 
+      // If investigating a specific directory-role member, flag that member row
+      const dirMemberId = document.getElementById('idFindingModal').dataset.dirMemberId || '';
+      if (dirMemberId && assignmentId) {
+        const dr = (idData.directoryRoles || []).find(x => x.roleId === assignmentId);
+        if (dr) {
+          dr.memberStates = dr.memberStates || {};
+          dr.memberStates[dirMemberId] = 'finding';
+          dr.compliance = 'Non-Compliant';
+          dr.lastReviewedAt = now; dr.lastReviewedBy = currentUser.email;
+        }
+        const _fm = editId ? idData.findings.find(x => x.id === editId) : idData.findings[idData.findings.length - 1];
+        if (_fm) _fm.memberId = dirMemberId;
+        document.getElementById('idFindingModal').dataset.dirMemberId = '';
+      }
+
       const _rf = editId ? idData.findings.find(x => x.id === editId) : idData.findings[idData.findings.length - 1];
       if (_rf) { if (_rf.status === 'Resolved' && !_rf.resolvedAt) _rf.resolvedAt = now; else if (_rf.status !== 'Resolved') delete _rf.resolvedAt; }
       await saveIdData();
@@ -7499,6 +7519,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       fmodal.dataset.assignmentId = '';
       fmodal.dataset.extAccountId = '';
       fmodal.dataset.appId = '';
+      fmodal.dataset.dirMemberId = '';
       document.getElementById('idFindingGroupName').value = '';
       document.getElementById('idFindingGroupLabel').textContent = 'Group';
       document.getElementById('idFindingGroupSelect').style.display = '';
