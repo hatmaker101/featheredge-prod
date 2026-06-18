@@ -2356,24 +2356,34 @@ async function fetchDirectoryRoles() {
   return { roles: results, errors };
 }
 
+// ARM role assignments only. Split from directory roles so each fetch gets
+// its own request budget — a slow directory-roles call no longer truncates
+// assignment pagination (which produced phantom "Stale" assignments).
 async function handleAzureRolesSync(context) {
   try {
-    const [{ assignments, errors: armErrors }, { roles: dirRoles, errors: dirErrors }] = await Promise.all([
-      fetchAzureRoles(),
-      fetchDirectoryRoles().catch(e => ({ roles: [], errors: [{ role: 'all', error: e.message }] }))
-    ]);
+    const { assignments, errors } = await fetchAzureRoles();
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        assignments,
-        directoryRoles: dirRoles,
-        errors: [...armErrors, ...dirErrors],
-        syncedAt: new Date().toISOString()
-      })
+      body: JSON.stringify({ assignments, errors: errors || [], syncedAt: new Date().toISOString() })
     };
   } catch (e) {
-    context.log.error('Azure roles sync failed:', e.message);
+    context.log.error('Azure role assignments sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+// Entra directory roles only (Global Admin, Privileged Role Admin, etc.).
+async function handleDirectoryRolesSync(context) {
+  try {
+    const { roles, errors } = await fetchDirectoryRoles();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directoryRoles: roles, errors: errors || [], syncedAt: new Date().toISOString() })
+    };
+  } catch (e) {
+    context.log.error('Directory roles sync failed:', e.message);
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
 }
@@ -2996,6 +3006,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'azure-roles') {
         await handleAzureRolesSync(context);
+        return;
+      }
+      if (action === 'azure-directory-roles') {
+        await handleDirectoryRolesSync(context);
         return;
       }
       if (action === 'graph-apps') {

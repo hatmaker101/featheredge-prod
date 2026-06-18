@@ -6615,7 +6615,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             ${(idData.directoryRoles||[]).length ? `<span class="hh-badge hh-badge-danger">${(idData.directoryRoles||[]).filter(r=>r.isPrivileged).length} privileged dir roles</span>` : ''}
           </div>
           <div class="hh-toolbar-group">
-            <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoles()">🔄 Sync Roles</button>
+            <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoleAssignments()">🔄 Sync Assignments</button>
+            <button class="hh-btn" id="idDirRolesSyncBtn" onclick="syncDirectoryRoles()">🔄 Sync Directory Roles</button>
             <input type="text" class="hh-input" placeholder="Search roles…" style="width:200px;"
               value="${escapeHtml(idRolesFilter.search)}"
               oninput="idRolesFilter.search=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
@@ -6759,20 +6760,25 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       `;
     }
 
-    async function syncAzureRoles() {
+    // ARM role assignments — its own sync (split from directory roles so a slow
+    // directory fetch can't truncate assignment pagination → phantom Stale).
+    async function syncAzureRoleAssignments() {
       const btn = document.getElementById('idRolesSyncBtn');
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
-      showToast('Syncing Azure role assignments and directory roles…');
+      showToast('Syncing Azure role assignments…');
       try {
-        const res = await fetch('/api/db?action=azure-roles');
+        const res = await apiFetch('/api/db?action=azure-roles');
         if (!res.ok) throw new Error('Proxy returned ' + res.status);
         const payload = await res.json();
         if (payload.error) throw new Error(payload.error);
 
         const now = new Date().toISOString();
-
-        // --- Merge ARM role assignments ---
         const incoming = payload.assignments || [];
+        // Safety: if the fetch returned nothing but we hold assignments, treat as a
+        // failed pull rather than marking everything Stale.
+        if (!incoming.length && (idData.roles || []).length) {
+          throw new Error('Sync returned 0 assignments — keeping existing data (check permissions / subscriptions)');
+        }
         let added = 0, updated = 0;
         const incomingIds = new Set(incoming.map(a => a.assignmentId));
         const driftPrev = idData.roles.map(r => ({ assignmentId: r.assignmentId, principalName: r.principalName, roleName: r.roleName, scopeLevel: r.scopeLevel }));
@@ -6783,6 +6789,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             existing.principalName = inc.principalName;
             existing.principalEmail = inc.principalEmail;
             existing.principalType = inc.principalType;
+            existing.principalId = inc.principalId;
             existing.roleName = inc.roleName;
             existing.roleId = inc.roleId;
             existing.scope = inc.scope;
@@ -6802,7 +6809,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           if (!incomingIds.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
         }
 
-        // Drift detection — new/removed role assignments (privileged ⇒ high severity)
         const _privRole = r => /owner|admin|contributor|user access administrator|global/i.test(String((r && r.roleName) || ''));
         await recordDrift('Identity', 'Role', detectDrift({
           existingList: driftPrev, incomingList: incoming,
@@ -6811,13 +6817,38 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           severityFn: (kind, inc) => kind === 'added' ? (_privRole(inc) ? 'high' : (inc.scopeLevel === 'subscription' ? 'medium' : 'info')) : 'info'
         }));
 
-        // --- Merge directory roles (replace wholesale — members are always current) ---
+        idData.rolesyncHistory = idData.rolesyncHistory || [];
+        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'arm', armTotal: incoming.length, armAdded: added, armUpdated: updated, errors: (payload.errors || []).length });
+
+        await saveIdData();
+        const errCount = (payload.errors || []).length;
+        showToast(`Assignments synced: ${incoming.length} (${added} new, ${updated} updated)${errCount ? ` ⚠️ ${errCount} error(s)` : ''}`);
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      } catch (e) {
+        console.error('Role assignment sync failed:', e);
+        showToast('Assignment sync failed — ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Assignments'; }
+      }
+    }
+
+    // Entra directory roles — separate sync.
+    async function syncDirectoryRoles() {
+      const btn = document.getElementById('idDirRolesSyncBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing Entra directory roles…');
+      try {
+        const res = await apiFetch('/api/db?action=azure-directory-roles');
+        if (!res.ok) throw new Error('Proxy returned ' + res.status);
+        const payload = await res.json();
+        if (payload.error) throw new Error(payload.error);
+
+        const now = new Date().toISOString();
         const incomingDirRoles = payload.directoryRoles || [];
         idData.directoryRoles = idData.directoryRoles || [];
         for (const inc of incomingDirRoles) {
           const existing = idData.directoryRoles.find(r => r.roleId === inc.roleId);
           if (existing) {
-            // Preserve compliance/review state; update member list and counts
             existing.roleName = inc.roleName;
             existing.description = inc.description;
             existing.memberCount = inc.memberCount;
@@ -6830,19 +6861,18 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         }
 
         idData.rolesyncHistory = idData.rolesyncHistory || [];
-        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, armTotal: incoming.length, armAdded: added, armUpdated: updated, dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
+        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'directory', dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
 
         await saveIdData();
-        const dirMsg = incomingDirRoles.length ? ` + ${incomingDirRoles.length} directory roles` : ' (0 directory roles — check errors)';
         const errCount = (payload.errors || []).length;
-        const errMsg = errCount ? ` ⚠️ ${errCount} error(s): ${(payload.errors||[]).map(e=>e.error||e.role).slice(0,2).join('; ')}` : '';
-        showToast(`Sync complete: ${incoming.length} ARM assignments (${added} new)${dirMsg}.${errMsg}`);
+        const errMsg = errCount ? ` ⚠️ ${errCount} error(s): ${(payload.errors || []).map(e => e.error || e.role).slice(0, 2).join('; ')}` : '';
+        showToast(`Directory roles synced: ${incomingDirRoles.length}${incomingDirRoles.length ? '' : ' (0 — check permissions)'}.${errMsg}`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       } catch (e) {
-        console.error('Role sync failed:', e);
-        showToast('Role sync failed — ' + e.message);
+        console.error('Directory roles sync failed:', e);
+        showToast('Directory roles sync failed — ' + e.message);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Roles'; }
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Directory Roles'; }
       }
     }
 
