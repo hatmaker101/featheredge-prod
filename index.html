@@ -6617,6 +6617,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoleAssignments()">🔄 Sync Assignments</button>
             <button class="hh-btn" id="idDirRolesSyncBtn" onclick="syncDirectoryRoles()">🔄 Sync Directory Roles</button>
+            ${(idData.roles||[]).some(r=>r.pendingRemoval) ? `<button class="hh-btn" style="background:#b45309;color:#fff;" onclick="generateRoleRemovalScript()">🧾 Removal Script (${(idData.roles||[]).filter(r=>r.pendingRemoval).length})</button>` : ''}
             <input type="text" class="hh-input" placeholder="Search roles…" style="width:200px;"
               value="${escapeHtml(idRolesFilter.search)}"
               oninput="idRolesFilter.search=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
@@ -6750,6 +6751,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                     <td style="white-space:nowrap;">
                       <button class="hh-btn hh-btn-sm" onclick="approveRoleAssignment('${escapeHtml(r.assignmentId)}')">✓ Approve</button>
                       <button class="hh-btn hh-btn-sm" style="background:var(--hh-danger);color:#fff;" onclick="flagRoleAssignment('${escapeHtml(r.assignmentId)}')">⚑ Flag</button>
+                      <button class="hh-btn hh-btn-sm" style="${r.pendingRemoval ? 'background:#b45309;color:#fff;' : ''}" onclick="markRoleForRemoval('${escapeHtml(r.assignmentId)}')">${r.pendingRemoval ? '✓ Marked' : '⨯ Remove'}</button>
                     </td>
                   </tr>`;
                 }).join('')}
@@ -7001,6 +7003,73 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         showToast(`Approved: ${r.principalName} — ${r.roleName}`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       });
+    }
+
+    /* ---- controlled-write removal workflow ---- */
+    function rolesMarkedForRemoval() { return (idData.roles || []).filter(r => r.pendingRemoval); }
+    function markRoleForRemoval(assignmentId) {
+      const r = idData.roles.find(x => x.assignmentId === assignmentId);
+      if (!r) return;
+      const now = new Date().toISOString();
+      r.pendingRemoval = !r.pendingRemoval;
+      if (r.pendingRemoval) {
+        r.removalMarkedAt = now; r.removalMarkedBy = currentUser.email;
+        r.compliance = 'Non-Compliant'; r.lastReviewedAt = now; r.lastReviewedBy = currentUser.email;
+        idData.roleReviews = idData.roleReviews || [];
+        idData.roleReviews.push({ id: idGenId(), assignmentId, principalName: r.principalName, roleName: r.roleName, action: 'Marked for Removal', createdAt: now, createdBy: currentUser.email });
+        if (typeof logActivity === 'function') logActivity({ product: 'Identity', action: 'Marked for removal', severity: 'medium', entityType: 'Role', entityId: assignmentId, entityName: `${r.principalName} → ${r.roleName}`, detail: 'Queued for Azure removal script' });
+      } else {
+        r.removalMarkedAt = undefined; r.removalMarkedBy = undefined;
+      }
+      saveIdData().then(() => {
+        showToast(r.pendingRemoval ? `Marked for removal: ${r.principalName}` : 'Removal mark cleared');
+        renderIdRolesPage(document.getElementById('idPageContent'));
+      });
+    }
+    function generateRoleRemovalScript() {
+      const marked = rolesMarkedForRemoval();
+      if (!marked.length) { showToast('No assignments marked for removal'); return; }
+      const esc = s => String(s == null ? '' : s).replace(/"/g, '`"');
+      const lines = [];
+      lines.push('# FeatherEdge — Azure role assignment removal script');
+      lines.push('# Generated ' + new Date().toISOString() + ' by ' + (currentUser.email || 'unknown'));
+      lines.push('# Review carefully, then run in Azure Cloud Shell (PowerShell, Az module).');
+      lines.push('# Add  -WhatIf  to any Remove line to preview without changing anything.');
+      lines.push('');
+      lines.push('$ErrorActionPreference = "Stop"');
+      lines.push('Write-Host "Removing ' + marked.length + ' role assignment(s)..." -ForegroundColor Cyan');
+      lines.push('');
+      marked.forEach((r, i) => {
+        lines.push(`# ${i + 1}) ${esc(r.principalName)} (${esc(r.principalType)}) — ${esc(r.roleName)}`);
+        lines.push(`#    Scope: ${esc(r.scope)}`);
+        lines.push(`#    Marked by ${esc(r.removalMarkedBy || currentUser.email)}${r.removalMarkedAt ? ' on ' + fmtDate(r.removalMarkedAt) : ''}`);
+        if (r.principalId && r.scope) {
+          lines.push(`Remove-AzRoleAssignment -ObjectId "${esc(r.principalId)}" -RoleDefinitionName "${esc(r.roleName)}" -Scope "${esc(r.scope)}" -Confirm:$false`);
+          lines.push(`Write-Host "Removed: ${esc(r.principalName)} / ${esc(r.roleName)}" -ForegroundColor Green`);
+        } else {
+          lines.push(`# WARNING missing principalId or scope — remove manually. Principal: ${esc(r.principalEmail || r.principalName)}`);
+        }
+        lines.push('');
+      });
+      const script = lines.join('\n');
+      document.getElementById('roleRemovalScript').textContent = script;
+      document.getElementById('roleRemovalCount').textContent = marked.length;
+      openModal('roleRemovalModal');
+    }
+    function copyRoleRemovalScript() {
+      const t = document.getElementById('roleRemovalScript').textContent;
+      navigator.clipboard.writeText(t).then(() => showToast('Script copied')).catch(() => showToast('Copy failed — select and copy manually'));
+    }
+    function downloadRoleRemovalScript() {
+      const t = document.getElementById('roleRemovalScript').textContent;
+      const blob = new Blob([t], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'remove-role-assignments-' + new Date().toISOString().slice(0, 10) + '.ps1';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Script downloaded');
     }
 
     function flagRoleAssignment(assignmentId) {
@@ -8060,6 +8129,20 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       <div class="hh-modal-actions">
         <button class="hh-btn" onclick="closeModal('idFindingModal')">Cancel</button>
         <button class="hh-btn hh-btn-primary" onclick="saveIdFinding()">Save Finding</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== ROLE REMOVAL SCRIPT MODAL ========== -->
+  <div class="hh-modal-overlay" id="roleRemovalModal">
+    <div class="hh-modal" style="max-width:760px;">
+      <div class="hh-modal-title">Removal Script — <span id="roleRemovalCount">0</span> assignment(s)</div>
+      <p style="font-size:12px;color:var(--hh-text-light);margin-bottom:10px;">Controlled write: FeatherEdge never modifies Azure directly. Review this script, then run it in <strong>Azure Cloud Shell (PowerShell)</strong>. Add <code>-WhatIf</code> to any line to preview first.</p>
+      <pre id="roleRemovalScript" style="font-size:11px;background:var(--hh-surface);padding:12px;border-radius:6px;max-height:340px;overflow:auto;white-space:pre-wrap;"></pre>
+      <div class="hh-modal-actions">
+        <button class="hh-btn" onclick="closeModal('roleRemovalModal')">Close</button>
+        <button class="hh-btn" onclick="copyRoleRemovalScript()">📋 Copy</button>
+        <button class="hh-btn hh-btn-primary" onclick="downloadRoleRemovalScript()">⬇ Download .ps1</button>
       </div>
     </div>
   </div>
