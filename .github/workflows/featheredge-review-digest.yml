@@ -1,0 +1,52 @@
+name: FeatherEdge Weekly Review Digest
+
+# Trigger: Mondays at 14:00 UTC (~9 AM US Eastern), 1h after the weekly sync
+# so directory-role data is fresh. Also runnable on demand.
+on:
+  schedule:
+    - cron: '0 14 * * 1'
+  workflow_dispatch:
+
+# Required GitHub repository secrets (already used by the sync workflow):
+#   FEATHEREDGE_BASE_URL      e.g. https://featheredge.hummingbird.healthcare
+#   FEATHEREDGE_CRON_SECRET   must match the SWA app setting of the same name
+#
+# Channel config lives in SWA app settings (NOT here):
+#   TEAMS_WORKFLOW_URL        Power Automate "Workflows" webhook URL
+#   REVIEW_DIGEST_FROM        sender mailbox (needs Mail.Send consented)
+#   REVIEW_DIGEST_TO          comma/semicolon-separated recipients
+#   PRIV_REVIEW_CADENCE_DAYS  optional, default 30 (keep in sync with the UI)
+#   PRIV_REVIEW_DUESOON_DAYS  optional, default 7
+#
+# The endpoint computes privileged directory roles due / coming due from the
+# Cosmos identity-data doc and posts to Teams and/or email. No-ops quietly when
+# nothing is due (unless &test=1).
+
+jobs:
+  digest:
+    name: Send privileged-role review digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call review-digest endpoint
+        run: |
+          echo "::group::Calling review-digest"
+          HTTP_STATUS=$(curl -s -o /tmp/digest.json -w "%{http_code}" \
+            -H "x-featheredge-cron-secret: ${{ secrets.FEATHEREDGE_CRON_SECRET }}" \
+            "${{ secrets.FEATHEREDGE_BASE_URL }}/api/db?action=review-digest")
+          echo "HTTP status: $HTTP_STATUS"
+          cat /tmp/digest.json; echo ""
+          echo "::endgroup::"
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "::error::review-digest returned HTTP $HTTP_STATUS"
+            exit 1
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "## Review digest — $(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
+          if [ -f /tmp/digest.json ]; then
+            jq -r '"- overdue: \(.overdue // 0)\n- coming due: \(.comingDue // 0)\n- teams: \(.teams // .teamsError // "not configured")\n- email: \(.email // .emailError // "not configured")"' \
+              /tmp/digest.json >> $GITHUB_STEP_SUMMARY 2>/dev/null || cat /tmp/digest.json >> $GITHUB_STEP_SUMMARY
+          fi

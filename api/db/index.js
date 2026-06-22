@@ -2540,6 +2540,106 @@ async function loadStore(target, id) {
   }
 }
 
+/* ============================================================
+   REVIEW DIGEST — scheduled external alert (Teams + email) for
+   privileged directory roles due / coming due. Cron-triggered.
+   Cadence is env-driven (server can't read the UI's localStorage).
+   ============================================================ */
+function computePrivRoleDue(idData) {
+  const cadence = parseInt(process.env.PRIV_REVIEW_CADENCE_DAYS, 10) || 30;
+  const soonWin = parseInt(process.env.PRIV_REVIEW_DUESOON_DAYS, 10) || 7;
+  const now = Date.now();
+  const overdue = [], comingDue = [];
+  for (const r of ((idData && idData.directoryRoles) || [])) {
+    if (!r.isPrivileged) continue;
+    if (!r.lastReviewedAt) { overdue.push({ name: r.roleName, label: 'never reviewed' }); continue; }
+    const due = new Date(r.lastReviewedAt).getTime() + cadence * 86400000;
+    const days = Math.floor((due - now) / 86400000);
+    if (now > due) overdue.push({ name: r.roleName, label: `overdue ${Math.abs(days)}d` });
+    else if (days <= soonWin) comingDue.push({ name: r.roleName, label: `due in ${days}d` });
+  }
+  return { overdue, comingDue, cadence };
+}
+function buildDigestCard(overdue, comingDue, baseUrl) {
+  const body = [
+    { type: 'TextBlock', size: 'Large', weight: 'Bolder', text: '🔔 Privileged Access Reviews' },
+    { type: 'TextBlock', isSubtle: true, wrap: true, text: `${overdue.length} overdue · ${comingDue.length} coming due` }
+  ];
+  if (overdue.length) {
+    body.push({ type: 'TextBlock', weight: 'Bolder', color: 'Attention', spacing: 'Medium', text: `⚠ Overdue (${overdue.length})` });
+    body.push({ type: 'TextBlock', wrap: true, text: overdue.map(o => `• ${o.name} — ${o.label}`).join('\n') });
+  }
+  if (comingDue.length) {
+    body.push({ type: 'TextBlock', weight: 'Bolder', color: 'Warning', spacing: 'Medium', text: `🕒 Coming due (${comingDue.length})` });
+    body.push({ type: 'TextBlock', wrap: true, text: comingDue.map(o => `• ${o.name} — ${o.label}`).join('\n') });
+  }
+  const card = { type: 'AdaptiveCard', $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', version: '1.4', body };
+  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Open review', url: baseUrl }];
+  return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] };
+}
+function buildDigestHtml(overdue, comingDue, baseUrl) {
+  const li = arr => arr.map(o => `<li>${escapeHtml(o.name)} — ${escapeHtml(o.label)}</li>`).join('');
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;">
+    <h2>🔔 FeatherEdge — Privileged Access Reviews</h2>
+    <p>${overdue.length} overdue · ${comingDue.length} coming due.</p>
+    ${overdue.length ? `<h3 style="color:#b91c1c;">Overdue (${overdue.length})</h3><ul>${li(overdue)}</ul>` : ''}
+    ${comingDue.length ? `<h3 style="color:#b45309;">Coming due (${comingDue.length})</h3><ul>${li(comingDue)}</ul>` : ''}
+    ${baseUrl ? `<p><a href="${escapeHtml(baseUrl)}">Open FeatherEdge → Azure Roles</a></p>` : ''}
+    <hr><p style="font-size:12px;color:#888;">Automated weekly digest from FeatherEdge.</p>
+  </div>`;
+}
+async function sendTeamsDigest(url, overdue, comingDue, baseUrl) {
+  const res = await curlPostJson(url, JSON.stringify(buildDigestCard(overdue, comingDue, baseUrl)), '', 15);
+  if (res.status < 200 || res.status >= 300) throw new Error(`Teams webhook ${res.status}: ${(res.body || '').slice(0, 200)}`);
+  return { sent: true };
+}
+async function sendGraphDigest(overdue, comingDue, baseUrl) {
+  const from = process.env.REVIEW_DIGEST_FROM;
+  const to = (process.env.REVIEW_DIGEST_TO || '').split(/[;,]/).map(s => s.trim()).filter(Boolean);
+  if (!from || !to.length) return { skipped: 'REVIEW_DIGEST_FROM/TO not set' };
+  const token = await getGraphToken();
+  const subject = `FeatherEdge: ${overdue.length} privileged role review(s) overdue, ${comingDue.length} coming due`;
+  const message = {
+    message: {
+      subject,
+      body: { contentType: 'HTML', content: buildDigestHtml(overdue, comingDue, baseUrl) },
+      toRecipients: to.map(a => ({ emailAddress: { address: a } }))
+    },
+    saveToSentItems: false
+  };
+  const res = await curlPostJson(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(from)}/sendMail`, JSON.stringify(message), 'Bearer ' + token, 20);
+  if (res.status < 200 || res.status >= 300) throw new Error(`Graph sendMail ${res.status}: ${(res.body || '').slice(0, 300)}`);
+  return { sent: true, recipients: to.length };
+}
+async function handleReviewDigest(context, req) {
+  try {
+    const { container, error } = getContainers();
+    if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+    const idData = await loadStore(container, 'identity-data');
+    const { overdue, comingDue, cadence } = computePrivRoleDue(idData || {});
+    const force = req.query.test === '1';
+    if (!overdue.length && !comingDue.length && !force) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: false, reason: 'nothing due', overdue: 0, comingDue: 0, cadence }) };
+      return;
+    }
+    const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+    const out = { overdue: overdue.length, comingDue: comingDue.length, cadence };
+    if (process.env.TEAMS_WORKFLOW_URL) {
+      try { out.teams = await sendTeamsDigest(process.env.TEAMS_WORKFLOW_URL, overdue, comingDue, baseUrl); }
+      catch (e) { out.teamsError = e.message; }
+    }
+    if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) {
+      try { out.email = await sendGraphDigest(overdue, comingDue, baseUrl); }
+      catch (e) { out.emailError = e.message; }
+    }
+    if (!process.env.TEAMS_WORKFLOW_URL && !process.env.REVIEW_DIGEST_FROM) out.warning = 'No channel configured (set TEAMS_WORKFLOW_URL and/or REVIEW_DIGEST_FROM + REVIEW_DIGEST_TO)';
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: true, ...out }) };
+  } catch (e) {
+    context.log.error('review-digest failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 async function handleAutoSync(context, req) {
   const sourceParam = (req.query.source || 'all').toLowerCase();
   const triggeredBy = req.headers['x-ms-client-principal']
@@ -3004,7 +3104,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -3090,6 +3190,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'graph-labels') {
         await handleSensitivityLabelsSync(context);
+        return;
+      }
+      if (action === 'review-digest') {
+        await handleReviewDigest(context, req);
         return;
       }
       if (action === 'graph-groups') {

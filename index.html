@@ -5871,6 +5871,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               <tr><td class="mono">Application.Read.All</td><td>Application</td><td>App registration credential &amp; permission audit</td></tr>
               <tr><td class="mono">Policy.Read.All</td><td>Application</td><td>Conditional Access policy posture</td></tr>
               <tr><td class="mono">RoleManagement.Read.Directory</td><td>Application</td><td>Directory role assignments incl. PIM-eligible &amp; group-based</td></tr>
+              <tr><td class="mono">Mail.Send</td><td>Application</td><td>Email review digests (optional — only if email alerts enabled)</td></tr>
             </tbody>
           </table>
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:12px;">
@@ -5881,7 +5882,50 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],apps:[],caPolicies:[],mfaSummary:null,memberAccounts:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
           </div>
         </div>
+
+        <div class="hh-card" style="max-width:560px;margin-top:20px;">
+          <div class="hh-card-header"><span class="hh-card-title">🔔 Review-Due Alerts (Teams + Email)</span></div>
+          <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:10px;">
+            A weekly digest of privileged directory roles due / coming due is sent server-side via the
+            <code>review-digest</code> action (GitHub Actions cron). Configure in SWA app settings:
+          </p>
+          <table class="hh-table">
+            <thead><tr><th>App setting</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">TEAMS_WORKFLOW_URL</td><td>Power Automate "Workflows" webhook (Post card to channel)</td></tr>
+              <tr><td class="mono">REVIEW_DIGEST_FROM</td><td>Sender mailbox for email (needs Mail.Send)</td></tr>
+              <tr><td class="mono">REVIEW_DIGEST_TO</td><td>Recipient(s), comma-separated</td></tr>
+              <tr><td class="mono">PRIV_REVIEW_CADENCE_DAYS</td><td>Server cadence, default 30 — keep in sync with the UI setting above</td></tr>
+            </tbody>
+          </table>
+          <div style="margin-top:14px;display:flex;gap:8px;align-items:center;">
+            <button class="hh-btn hh-btn-primary" id="idTestDigestBtn" onclick="sendTestDigest()">✉️ Send Test Digest</button>
+            <span id="idTestDigestStatus" style="font-size:12px;color:var(--hh-text-light);"></span>
+          </div>
+        </div>
       `;
+    }
+
+    async function sendTestDigest() {
+      const btn = document.getElementById('idTestDigestBtn');
+      const status = document.getElementById('idTestDigestStatus');
+      if (btn) btn.disabled = true;
+      if (status) status.textContent = 'Sending…';
+      try {
+        const res = await apiFetch('/api/db?action=review-digest&test=1');
+        const payload = await res.json();
+        if (!res.ok || payload.error) throw new Error(payload.error || ('HTTP ' + res.status));
+        const parts = [];
+        parts.push(`${payload.overdue ?? 0} overdue, ${payload.comingDue ?? 0} coming due`);
+        if (payload.teams) parts.push('Teams ✓'); else if (payload.teamsError) parts.push('Teams ✗ ' + payload.teamsError);
+        if (payload.email) parts.push('Email ✓'); else if (payload.emailError) parts.push('Email ✗ ' + payload.emailError);
+        if (payload.warning) parts.push(payload.warning);
+        if (status) status.textContent = parts.join(' · ');
+        showToast('Test digest sent');
+      } catch (e) {
+        if (status) status.textContent = 'Error: ' + e.message;
+        showToast('Test digest failed — ' + e.message);
+      } finally { if (btn) btn.disabled = false; }
     }
 
     /* ---- Graph sync — group list only ---- */
