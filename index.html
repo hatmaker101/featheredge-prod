@@ -5218,14 +5218,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         } catch (e) { return {}; }
       },
       async save(membersMap) {
-        try {
-          const res = await fetch(`/api/db?blob=${ID_MEMBERS_DOC_NAME}.json`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(membersMap)
-          });
-          if (!res.ok) console.warn('Failed to save role members blob:', res.status);
-        } catch (e) { console.warn('Role members save error:', e); }
+        const res = await fetch(`/api/db?blob=${ID_MEMBERS_DOC_NAME}.json`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(membersMap)
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status + (res.status === 413 || res.status === 400 ? ' (members blob may exceed the Cosmos 2MB limit)' : ''));
       }
     };
 
@@ -5287,10 +5285,17 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         for (const r of (idData.directoryRoles||[])) {
           if (r.members && r.members.length > 0) membersMap[r.roleId] = r.members;
         }
-        await Promise.all([
-          IdStorage.save(payload),
-          IdRoleMembersStorage.save(membersMap)
-        ]);
+        await IdStorage.save(payload);
+        // Directory-role members live in a separate blob. If it fails (e.g. >2MB),
+        // surface it — otherwise the baseline silently never persists and
+        // between-sync change detection appears broken.
+        try {
+          await IdRoleMembersStorage.save(membersMap);
+        } catch (e2) {
+          console.warn('Role members blob save failed:', e2);
+          if (typeof logSyncErrors === 'function') logSyncErrors('Identity', 'Directory role members blob', [{ error: 'Members did not persist — change detection needs this. ' + e2.message }]);
+          showToast('⚠ Role members did not save — see Sync Health → Sync Error Log');
+        }
       }
       catch (e) { showToast('Failed to save identity data'); throw e; }
     }
@@ -7045,9 +7050,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         const prevByTmpl = new Map((idData.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
         const driftEvents = [];
         const privAdditions = []; // new members added to PRIVILEGED roles → urgent ping
+        let dxAdded = 0, dxRemoved = 0, baselineRoles = 0;
         idData.directoryRoles = incomingDirRoles.map(inc => {
           const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
           const hadPrior = Object.keys(prev).length > 0 && Array.isArray(prev.members);
+          if (hadPrior) baselineRoles++;
           // Diff membership vs the prior snapshot (by member id)
           const prevIds = new Set((prev.members || []).map(m => m.id));
           const incIds = new Set((inc.members || []).map(m => m.id));
@@ -7055,6 +7062,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           const removedM = (prev.members || []).filter(m => !incIds.has(m.id));
           let changes = prev.changes || null; // keep prior change note until reviewed
           if (hadPrior && (addedM.length || removedM.length)) {
+            dxAdded += addedM.length; dxRemoved += removedM.length;
             changes = { at: now, added: addedM.map(m => m.displayName || m.upn || m.id), removed: removedM.map(m => m.displayName || m.upn || m.id) };
             for (const m of addedM) {
               driftEvents.push({ kind: 'added', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'high' : 'info' });
@@ -7092,9 +7100,13 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           }).catch(e => console.warn('priv-role-alert failed:', e));
           showToast(`⚠ ${privAdditions.length} new privileged role member(s) — alert sent`);
         }
+        // Observability: record whether a baseline existed and what changed,
+        // so "is change-detection working?" is answerable from the Activity Log.
+        if (typeof logActivity === 'function') logActivity({ product: 'Identity', action: 'Directory sync', severity: privAdditions.length ? 'medium' : 'info', entityType: 'Directory Roles', detail: `${incomingDirRoles.length} roles · ${baselineRoles ? `+${dxAdded}/-${dxRemoved} membership changes` : 'baseline established (changes show next sync)'}` });
         const errCount = (payload.errors || []).length;
         const errMsg = errCount ? ` ⚠️ ${errCount} error(s): ${(payload.errors || []).map(e => e.error || e.role).slice(0, 2).join('; ')}` : '';
-        showToast(`Directory roles synced: ${incomingDirRoles.length}${incomingDirRoles.length ? '' : ' (0 — check permissions)'}.${errMsg}`);
+        const changeMsg = baselineRoles === 0 ? ' — baseline set; changes show on next sync' : (dxAdded || dxRemoved) ? ` · +${dxAdded}/-${dxRemoved} since last sync` : ' · no membership changes';
+        showToast(`Directory roles synced: ${incomingDirRoles.length}${incomingDirRoles.length ? '' : ' (0 — check permissions)'}${changeMsg}.${errMsg}`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('Directory roles sync failed:', e);
