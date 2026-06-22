@@ -7044,6 +7044,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         // (roleId now = role-definition id, so match on template to keep history).
         const prevByTmpl = new Map((idData.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
         const driftEvents = [];
+        const privAdditions = []; // new members added to PRIVILEGED roles → urgent ping
         idData.directoryRoles = incomingDirRoles.map(inc => {
           const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
           const hadPrior = Object.keys(prev).length > 0 && Array.isArray(prev.members);
@@ -7055,7 +7056,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           let changes = prev.changes || null; // keep prior change note until reviewed
           if (hadPrior && (addedM.length || removedM.length)) {
             changes = { at: now, added: addedM.map(m => m.displayName || m.upn || m.id), removed: removedM.map(m => m.displayName || m.upn || m.id) };
-            for (const m of addedM) driftEvents.push({ kind: 'added', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'high' : 'info' });
+            for (const m of addedM) {
+              driftEvents.push({ kind: 'added', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'high' : 'info' });
+              if (inc.isPrivileged) privAdditions.push({ role: inc.roleName, member: m.displayName || m.upn || m.id, via: m.via || 'Direct' });
+            }
             for (const m of removedM) driftEvents.push({ kind: 'removed', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'medium' : 'info' });
           }
           // A privileged role whose membership changed since it was approved
@@ -7080,6 +7084,14 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         await logSyncErrors('Identity', 'Directory roles', payload.errors);
 
         await saveIdData();
+        // Urgent ping: new members added to privileged roles since last sync
+        if (privAdditions.length) {
+          apiFetch('/api/db?action=priv-role-alert', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ additions: privAdditions, actor: currentUser.email })
+          }).catch(e => console.warn('priv-role-alert failed:', e));
+          showToast(`⚠ ${privAdditions.length} new privileged role member(s) — alert sent`);
+        }
         const errCount = (payload.errors || []).length;
         const errMsg = errCount ? ` ⚠️ ${errCount} error(s): ${(payload.errors || []).map(e => e.error || e.role).slice(0, 2).join('; ')}` : '';
         showToast(`Directory roles synced: ${incomingDirRoles.length}${incomingDirRoles.length ? '' : ' (0 — check permissions)'}.${errMsg}`);

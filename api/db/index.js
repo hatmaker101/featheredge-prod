@@ -2588,28 +2588,75 @@ function buildDigestHtml(overdue, comingDue, baseUrl) {
     <hr><p style="font-size:12px;color:#888;">Automated weekly digest from FeatherEdge.</p>
   </div>`;
 }
-async function sendTeamsDigest(url, overdue, comingDue, baseUrl) {
-  const res = await curlPostJson(url, JSON.stringify(buildDigestCard(overdue, comingDue, baseUrl)), '', 15);
+// Generic senders, shared by the weekly digest and the urgent priv-role alert.
+async function postTeams(url, payload) {
+  const res = await curlPostJson(url, JSON.stringify(payload), '', 15);
   if (res.status < 200 || res.status >= 300) throw new Error(`Teams webhook ${res.status}: ${(res.body || '').slice(0, 200)}`);
   return { sent: true };
 }
-async function sendGraphDigest(overdue, comingDue, baseUrl) {
+async function graphSendMail(subject, html) {
   const from = process.env.REVIEW_DIGEST_FROM;
   const to = (process.env.REVIEW_DIGEST_TO || '').split(/[;,]/).map(s => s.trim()).filter(Boolean);
   if (!from || !to.length) return { skipped: 'REVIEW_DIGEST_FROM/TO not set' };
   const token = await getGraphToken();
-  const subject = `FeatherEdge: ${overdue.length} privileged role review(s) overdue, ${comingDue.length} coming due`;
   const message = {
-    message: {
-      subject,
-      body: { contentType: 'HTML', content: buildDigestHtml(overdue, comingDue, baseUrl) },
-      toRecipients: to.map(a => ({ emailAddress: { address: a } }))
-    },
+    message: { subject, body: { contentType: 'HTML', content: html }, toRecipients: to.map(a => ({ emailAddress: { address: a } })) },
     saveToSentItems: false
   };
   const res = await curlPostJson(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(from)}/sendMail`, JSON.stringify(message), 'Bearer ' + token, 20);
   if (res.status < 200 || res.status >= 300) throw new Error(`Graph sendMail ${res.status}: ${(res.body || '').slice(0, 300)}`);
   return { sent: true, recipients: to.length };
+}
+async function sendTeamsDigest(url, overdue, comingDue, baseUrl) {
+  return postTeams(url, buildDigestCard(overdue, comingDue, baseUrl));
+}
+async function sendGraphDigest(overdue, comingDue, baseUrl) {
+  return graphSendMail(`FeatherEdge: ${overdue.length} privileged role review(s) overdue, ${comingDue.length} coming due`, buildDigestHtml(overdue, comingDue, baseUrl));
+}
+
+// --- Urgent: a new member was added to a privileged role between syncs ---
+function buildPrivAlertCard(additions, actor, baseUrl) {
+  const lines = additions.map(a => `• ${a.member} → ${a.role}${a.via && a.via !== 'Direct' ? ` (via ${a.via})` : ''}`).join('\n');
+  const card = {
+    type: 'AdaptiveCard', $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', version: '1.4',
+    body: [
+      { type: 'TextBlock', size: 'Large', weight: 'Bolder', color: 'Attention', text: '🚨 New privileged role assignment' },
+      { type: 'TextBlock', wrap: true, text: `${additions.length} member(s) newly added to privileged Entra directory role(s)${actor ? ' (detected by ' + actor + ')' : ''}:` },
+      { type: 'TextBlock', wrap: true, text: lines }
+    ]
+  };
+  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Review now', url: baseUrl }];
+  return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] };
+}
+function buildPrivAlertHtml(additions, actor, baseUrl) {
+  const li = additions.map(a => `<li><strong>${escapeHtml(a.member)}</strong> → ${escapeHtml(a.role)}${a.via && a.via !== 'Direct' ? ` <em>(via ${escapeHtml(a.via)})</em>` : ''}</li>`).join('');
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;">
+    <h2 style="color:#b91c1c;">🚨 New privileged role assignment</h2>
+    <p>${additions.length} member(s) newly added to privileged Entra directory role(s)${actor ? ' (detected by ' + escapeHtml(actor) + ')' : ''}:</p>
+    <ul>${li}</ul>
+    ${baseUrl ? `<p><a href="${escapeHtml(baseUrl)}">Review now in FeatherEdge → Azure Roles</a></p>` : ''}
+    <hr><p style="font-size:12px;color:#888;">Automated alert from FeatherEdge.</p>
+  </div>`;
+}
+async function handlePrivRoleAlert(context, req) {
+  try {
+    const additions = ((req.body && req.body.additions) || []).filter(a => a && a.role && a.member).slice(0, 50);
+    if (!additions.length) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: false, reason: 'no additions' }) }; return; }
+    const actor = (req.body && req.body.actor) || '';
+    const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+    const out = { count: additions.length };
+    if (process.env.TEAMS_WORKFLOW_URL) {
+      try { out.teams = await postTeams(process.env.TEAMS_WORKFLOW_URL, buildPrivAlertCard(additions, actor, baseUrl)); } catch (e) { out.teamsError = e.message; }
+    }
+    if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) {
+      try { out.email = await graphSendMail(`🚨 FeatherEdge: ${additions.length} new privileged role assignment(s)`, buildPrivAlertHtml(additions, actor, baseUrl)); } catch (e) { out.emailError = e.message; }
+    }
+    if (!process.env.TEAMS_WORKFLOW_URL && !process.env.REVIEW_DIGEST_FROM) out.warning = 'No channel configured';
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: true, ...out }) };
+  } catch (e) {
+    context.log.error('priv-role-alert failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
 }
 async function handleReviewDigest(context, req) {
   try {
@@ -3194,6 +3241,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'review-digest') {
         await handleReviewDigest(context, req);
+        return;
+      }
+      if (action === 'priv-role-alert') {
+        await handlePrivRoleAlert(context, req);
         return;
       }
       if (action === 'graph-groups') {
