@@ -4175,6 +4175,19 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
        ================================================================ */
     const REVIEW_CADENCE_DEFAULT = 90;
     const REVIEW_DUE_SOON_DAYS = 14;
+    const PRIV_ROLE_CADENCE_DEFAULT = 30; // privileged directory roles: monthly
+
+    // Privileged directory-role review cadence (separate, tighter than the global one)
+    function getPrivRoleCadence() {
+      const v = parseInt(localStorage.getItem('fe_privrole_cadence'), 10);
+      return (v && v > 0) ? v : PRIV_ROLE_CADENCE_DEFAULT;
+    }
+    function setPrivRoleCadence(n) {
+      const v = parseInt(n, 10);
+      if (!v || v < 1) return;
+      localStorage.setItem('fe_privrole_cadence', String(v));
+      logActivity({ product: 'Identity', action: 'Cadence changed', severity: 'info', detail: `Privileged directory-role review cadence set to ${v} days` });
+    }
 
     function getReviewCadence() {
       const v = parseInt(localStorage.getItem('fe_review_cadence'), 10);
@@ -4187,9 +4200,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       logActivity({ product: 'Platform', action: 'Cadence changed', severity: 'info', detail: `Review cadence set to ${v} days` });
     }
 
-    // Review status from the last review date (ISO string) or null.
-    function reviewStatus(lastReviewedAt) {
-      const cadence = getReviewCadence();
+    // Review status from the last review date (ISO string) or null. Optional
+    // cadenceDays overrides the global cadence (e.g. privileged roles = monthly).
+    function reviewStatus(lastReviewedAt, cadenceDays) {
+      const cadence = cadenceDays || getReviewCadence();
+      const dueSoonWin = Math.min(REVIEW_DUE_SOON_DAYS, Math.max(3, Math.round(cadence * 0.25)));
       if (!lastReviewedAt) return { state: 'never', label: 'Never reviewed', cls: 'hh-badge-danger', overdueDays: null, dueDate: null };
       const last = new Date(lastReviewedAt).getTime();
       if (isNaN(last)) return { state: 'never', label: 'Never reviewed', cls: 'hh-badge-danger', overdueDays: null, dueDate: null };
@@ -4197,11 +4212,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const now = Date.now();
       const daysToDue = Math.floor((due - now) / 86400000);
       if (now > due) return { state: 'overdue', label: `Overdue ${Math.abs(daysToDue)}d`, cls: 'hh-badge-danger', overdueDays: Math.abs(daysToDue), dueDate: new Date(due).toISOString() };
-      if (daysToDue <= REVIEW_DUE_SOON_DAYS) return { state: 'due-soon', label: `Due ${daysToDue}d`, cls: 'hh-badge-warning', overdueDays: 0, dueDate: new Date(due).toISOString() };
+      if (daysToDue <= dueSoonWin) return { state: 'due-soon', label: `Due ${daysToDue}d`, cls: 'hh-badge-warning', overdueDays: 0, dueDate: new Date(due).toISOString() };
       return { state: 'current', label: 'Current', cls: 'hh-badge-success', overdueDays: 0, dueDate: new Date(due).toISOString() };
     }
-    function reviewStatusBadge(lastReviewedAt) {
-      const s = reviewStatus(lastReviewedAt);
+    function reviewStatusBadge(lastReviewedAt, cadenceDays) {
+      const s = reviewStatus(lastReviewedAt, cadenceDays);
       return `<span class="hh-badge ${s.cls}" title="${s.dueDate ? 'Next review due ' + fmtDate(s.dueDate) : 'No prior review'}">${s.label}</span>`;
     }
 
@@ -4251,9 +4266,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     // Cross-product review posture. Consumed by the Activity worklist + Exec dashboard.
     function getReviewsDue() {
       const items = [];
-      const add = (product, type, name, lastReviewedAt) => {
-        const s = reviewStatus(lastReviewedAt);
-        items.push({ product, type, name: name || '—', lastReviewedAt, state: s.state, overdueDays: s.overdueDays });
+      const add = (product, type, name, lastReviewedAt, cadenceDays, extra) => {
+        const s = reviewStatus(lastReviewedAt, cadenceDays);
+        items.push({ product, type, name: name || '—', lastReviewedAt, state: s.state, overdueDays: s.overdueDays, ...(extra || {}) });
       };
       for (const r of (data.rules || [])) {
         if (r.compliance === 'Stale') continue;
@@ -4278,6 +4293,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       for (const p of (dlpData.policies || [])) {
         if (p.compliance === 'Stale') continue;
         add('DLP', 'Policy', p.name, lastReviewDate(p, dlpData.reviews, rv => rv.policyId === (p.policyId || p.ruleId)));
+      }
+      // Directory roles — privileged ones on the monthly (priv) cadence
+      const privCad = getPrivRoleCadence();
+      for (const dr of (idData.directoryRoles || [])) {
+        const cad = dr.isPrivileged ? privCad : getReviewCadence();
+        add('Identity', dr.isPrivileged ? 'Privileged Role' : 'Directory Role', dr.roleName, dr.lastReviewedAt || null, cad, { privileged: !!dr.isPrivileged });
       }
       const overdue = items.filter(i => i.state === 'overdue' || i.state === 'never');
       const dueSoon = items.filter(i => i.state === 'due-soon');
@@ -4437,8 +4458,13 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         }
       }
       // Overdue re-attestation (aggregate, so it doesn't flood)
-      const dueCount = getReviewsDue().overdue.length;
-      if (dueCount) list.push({ id: 'reviews-overdue:' + dueCount, ts: new Date().toISOString(), severity: 'medium', product: 'Platform', title: `${dueCount} items overdue for review`, detail: 'Re-attestation cadence exceeded', route: 'activity' });
+      const reviewsDue = getReviewsDue();
+      if (reviewsDue.overdue.length) list.push({ id: 'reviews-overdue:' + reviewsDue.overdue.length, ts: new Date().toISOString(), severity: 'medium', product: 'Platform', title: `${reviewsDue.overdue.length} items overdue for review`, detail: 'Re-attestation cadence exceeded', route: 'activity' });
+      // Privileged directory roles on the monthly cadence — due + coming due
+      const privOverdue = reviewsDue.items.filter(i => i.privileged && (i.state === 'overdue' || i.state === 'never'));
+      const privSoon = reviewsDue.items.filter(i => i.privileged && i.state === 'due-soon');
+      if (privOverdue.length) list.push({ id: 'privrole-overdue:' + privOverdue.length, ts: new Date().toISOString(), severity: 'high', product: 'Identity', title: `${privOverdue.length} privileged role(s) due for monthly review`, detail: privOverdue.slice(0, 3).map(i => i.name).join(', '), route: 'identity/id-roles' });
+      if (privSoon.length) list.push({ id: 'privrole-soon:' + privSoon.length, ts: new Date().toISOString(), severity: 'medium', product: 'Identity', title: `${privSoon.length} privileged role review(s) coming due`, detail: privSoon.slice(0, 3).map(i => i.name).join(', '), route: 'identity/id-roles' });
       // New high-risk open findings
       const findingSrc = [
         ...(data.findings || []).map(f => ({ f, product: 'Firewall' })),
@@ -6765,11 +6791,17 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                   </div>
                   <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
                     <span class="hh-badge ${compClass}">${comp}</span>
+                    ${reviewStatusBadge(role.lastReviewedAt || null, role.isPrivileged ? getPrivRoleCadence() : undefined)}
                     ${lastRev ? `<span style="font-size:11px;color:var(--hh-text-light);">Reviewed ${fmtDate(lastRev.createdAt)}</span>` : ''}
                     <button class="hh-btn hh-btn-sm" onclick="approveDirRole('${role.roleId}')">✓ Approve All</button>
                     <button class="hh-btn hh-btn-sm" style="background:var(--hh-danger);color:#fff;" onclick="flagDirRole('${role.roleId}')">⚑ Flag Role</button>
                   </div>
                 </div>
+                ${role.changes && (role.changes.added.length || role.changes.removed.length) ? `<div style="margin-top:8px;padding:8px 10px;background:rgba(245,158,11,0.10);border:1px solid #f59e0b;border-radius:6px;font-size:12px;">
+                  <strong>⚠ Membership changed since last sync</strong> (${fmtDate(role.changes.at)})
+                  ${role.changes.added.length ? `<div style="color:#b45309;">+ Added: ${role.changes.added.map(escapeHtml).join(', ')}</div>` : ''}
+                  ${role.changes.removed.length ? `<div style="color:var(--hh-text-light);">− Removed: ${role.changes.removed.map(escapeHtml).join(', ')}</div>` : ''}
+                </div>` : ''}
                 ${!membersLoaded
                   ? `<div style="margin-top:8px;font-size:12px;color:var(--hh-text-light);">Member list not loaded — run Sync Roles to populate.</div>`
                   : members.length === 0
@@ -6808,9 +6840,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             };
             return `
               <div style="margin-bottom:24px;">
-                <div style="font-size:13px;font-weight:600;color:var(--hh-danger);margin-bottom:10px;display:flex;align-items:center;gap:8px;">
+                <div style="font-size:13px;font-weight:600;color:var(--hh-danger);margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   ⚠️ Privileged Directory Roles (${privileged.length})
-                  <span style="font-size:11px;font-weight:400;color:var(--hh-text-light);">Global Admin, Security Admin, and other high-privilege Entra ID roles — require quarterly review</span>
+                  <span style="font-size:11px;font-weight:400;color:var(--hh-text-light);">Global Admin, Security Admin, and other high-privilege Entra ID roles</span>
+                  <span style="font-size:11px;font-weight:400;color:var(--hh-text-light);margin-left:auto;">Review every
+                    <input type="number" min="1" value="${getPrivRoleCadence()}" class="hh-input" style="width:56px;display:inline-block;padding:2px 4px;margin:0 2px;"
+                      onchange="setPrivRoleCadence(this.value); renderIdRolesPage(document.getElementById('idPageContent'));"> days</span>
                 </div>
                 ${privileged.map(renderDirRoleCard).join('')}
                 ${other.length > 0 ? `
@@ -6964,18 +6999,37 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         // Replace wholesale, preserving review state by the stable roleTemplateId
         // (roleId now = role-definition id, so match on template to keep history).
         const prevByTmpl = new Map((idData.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
+        const driftEvents = [];
         idData.directoryRoles = incomingDirRoles.map(inc => {
           const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
+          const hadPrior = Object.keys(prev).length > 0 && Array.isArray(prev.members);
+          // Diff membership vs the prior snapshot (by member id)
+          const prevIds = new Set((prev.members || []).map(m => m.id));
+          const incIds = new Set((inc.members || []).map(m => m.id));
+          const addedM = (inc.members || []).filter(m => !prevIds.has(m.id));
+          const removedM = (prev.members || []).filter(m => !incIds.has(m.id));
+          let changes = prev.changes || null; // keep prior change note until reviewed
+          if (hadPrior && (addedM.length || removedM.length)) {
+            changes = { at: now, added: addedM.map(m => m.displayName || m.upn || m.id), removed: removedM.map(m => m.displayName || m.upn || m.id) };
+            for (const m of addedM) driftEvents.push({ kind: 'added', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'high' : 'info' });
+            for (const m of removedM) driftEvents.push({ kind: 'removed', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'medium' : 'info' });
+          }
+          // A privileged role whose membership changed since it was approved
+          // is forced back into review.
+          let compliance = prev.compliance || 'Needs Review';
+          if (hadPrior && (addedM.length || removedM.length) && inc.isPrivileged && compliance === 'Compliant') compliance = 'Needs Review';
           return {
             ...inc,
-            compliance: prev.compliance || 'Needs Review',
+            compliance,
             lastReviewedAt: prev.lastReviewedAt,
             lastReviewedBy: prev.lastReviewedBy,
             memberStates: prev.memberStates || {},
+            changes,
             createdAt: prev.createdAt || now,
             lastSyncedAt: now
           };
         });
+        await recordDrift('Identity', 'Directory Role', driftEvents);
 
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'directory', dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
@@ -7015,7 +7069,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       idData.roleReviews.push({ id: idGenId(), assignmentId: roleId, roleName: role.roleName, memberId, memberName: member.displayName, memberUpn: member.upn, action: 'Member Approved', createdAt: now, createdBy: currentUser.email });
       // If every member is now approved, mark the whole role reviewed/compliant
       const allApproved = (role.members || []).length > 0 && (role.members || []).every(m => role.memberStates[m.id] === 'approved');
-      if (allApproved) { role.compliance = 'Compliant'; role.lastReviewedAt = now; role.lastReviewedBy = currentUser.email; }
+      if (allApproved) { role.compliance = 'Compliant'; role.lastReviewedAt = now; role.lastReviewedBy = currentUser.email; role.changes = null; }
       saveIdData().then(() => {
         showToast(allApproved ? `✓ ${member.displayName} — role fully reviewed` : `✓ Approved: ${member.displayName}`);
         renderIdRolesPage(document.getElementById('idPageContent'));
@@ -7077,6 +7131,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       r.compliance = 'Compliant';
       r.lastReviewedAt = now;
       r.lastReviewedBy = currentUser.email;
+      r.changes = null; // reviewed — clear the between-sync change note
       idData.roleReviews = idData.roleReviews || [];
       idData.roleReviews.push({ id: idGenId(), assignmentId: roleId, roleName: r.roleName, action: 'Approved — Directory Role', createdAt: now, createdBy: currentUser.email });
       saveIdData().then(() => {
