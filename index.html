@@ -4612,6 +4612,96 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     /* ================================================================
+       FINDING AREAS — group findings by their parent entity so one
+       ticket can cover all findings for an area (e.g. all Global Admin
+       changes, all findings for one app / group / DLP policy).
+       ================================================================ */
+    function findingAreaKey(f) {
+      if (f.appId) return 'app:' + f.appId;
+      if (f.accountId) return 'guest:' + f.accountId;
+      if (f.assignmentId) return 'role:' + f.assignmentId;   // ARM + directory roles
+      if (f.policyId) return 'policy:' + f.policyId;
+      if (f.groupId) return 'group:' + f.groupId;
+      return 'area:' + (f.groupName || f.policyName || 'ungrouped');
+    }
+    function findingAreaLabel(f) {
+      return f.groupName || f.policyName || f.ruleId || 'Ungrouped';
+    }
+    // Map areaKey -> { label, findings[], openCount, topRisk, ticketId, ticketUrl }
+    function groupFindingsByArea(findings) {
+      const order = { Critical: 0, High: 1, Medium: 2, Low: 3 };
+      const m = new Map();
+      for (const f of (findings || [])) {
+        const k = findingAreaKey(f);
+        if (!m.has(k)) m.set(k, { key: k, label: findingAreaLabel(f), findings: [], openCount: 0, topRisk: 'Low', ticketId: null, ticketUrl: null });
+        const g = m.get(k);
+        g.findings.push(f);
+        if (f.status === 'Open' || f.status === 'In Progress') g.openCount++;
+        if ((order[f.risk] ?? 9) < (order[g.topRisk] ?? 9)) g.topRisk = f.risk;
+        if (f.ticketId && !g.ticketId) { g.ticketId = f.ticketId; g.ticketUrl = f.ticketUrl; }
+      }
+      return m;
+    }
+    // One Freshservice ticket covering all (untickted) findings in an area.
+    async function createAreaTicket(opts) {
+      const { findings, product, label, saveFn, rerender } = opts;
+      const target = findings.filter(f => !f.ticketId);
+      if (!target.length) { showToast('All findings in this area already have a ticket'); return; }
+      if (!confirm(`Create ONE Freshservice ticket for ${target.length} finding(s) in "${label}"?`)) return;
+      const order = ['Critical', 'High', 'Medium', 'Low'];
+      const risk = order.find(r => target.some(f => (f.risk || '') === r)) || 'Medium';
+      const description = target.map(f => `• [${f.findingId || '—'}] (${f.risk || '—'}) ${(f.description || '').trim()}`).join('\n');
+      const recommendation = [...new Set(target.map(f => (f.recommendation || '').trim()).filter(Boolean))].join(' ');
+      showToast('Creating area ticket…');
+      try {
+        const res = await apiFetch('/api/db?action=freshservice-ticket', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ findingId: 'AREA', subject: `[${product}] ${label} — ${target.length} findings`, description, recommendation, risk, product, entity: label, requesterEmail: currentUser.email })
+        });
+        const payload = await res.json();
+        if (!res.ok || payload.error) throw new Error(payload.error || ('HTTP ' + res.status));
+        for (const f of target) { f.ticketId = payload.id; f.ticketUrl = payload.url; f.ticketStatus = payload.status; f.ticketCreatedAt = payload.createdAt; f.ticketArea = label; }
+        await saveFn();
+        if (typeof logActivity === 'function') logActivity({ product, action: 'Area ticket created', severity: 'info', entityType: 'Findings', entityName: label, detail: `${target.length} findings → Freshservice #${payload.id}` });
+        showToast(`Area ticket #${payload.id} created — ${target.length} findings linked`);
+        if (rerender) rerender();
+      } catch (e) { console.error('Area ticket failed:', e); showToast('Area ticket failed — ' + e.message); }
+    }
+    function createIdAreaTicket(key) {
+      const g = groupFindingsByArea(idData.findings).get(key); if (!g) return;
+      createAreaTicket({ findings: g.findings, product: 'Identity', label: g.label, saveFn: saveIdData, rerender: () => showIdPage('id-findings') });
+    }
+    function createDlpAreaTicket(key) {
+      const g = groupFindingsByArea(dlpData.findings).get(key); if (!g) return;
+      createAreaTicket({ findings: g.findings, product: 'DLP', label: g.label, saveFn: saveDlpData, rerender: () => showDlpPage('dlp-findings') });
+    }
+    // Shared grouped-by-area renderer for a findings page.
+    function renderFindingsByArea(findings, product, areaTicketFn) {
+      const groups = [...groupFindingsByArea(findings).values()].sort((a, b) => b.openCount - a.openCount || b.findings.length - a.findings.length);
+      if (!groups.length) return '<div class="hh-state"><span>No findings yet.</span></div>';
+      return groups.map(g => {
+        const riskCls = g.topRisk === 'Critical' || g.topRisk === 'High' ? 'hh-badge-danger' : g.topRisk === 'Medium' ? 'hh-badge-warning' : 'hh-badge-info';
+        const ticketBtn = g.ticketId
+          ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(g.ticketUrl || '#')}" target="_blank" rel="noopener" style="text-decoration:none;">🎫 #${escapeHtml(String(g.ticketId))}</a>`
+          : `<button class="hh-btn hh-btn-sm hh-btn-primary" onclick="${areaTicketFn}('${g.key.replace(/'/g, '')}')">🎫 Create area ticket (${g.findings.filter(f => !f.ticketId).length})</button>`;
+        return `<div class="hh-card" style="margin-bottom:12px;">
+          <div class="hh-card-header">
+            <span class="hh-card-title">${escapeHtml(g.label)} <span class="hh-badge ${riskCls}">${g.topRisk}</span> <span class="hh-badge hh-badge-neutral">${g.findings.length} finding${g.findings.length !== 1 ? 's' : ''}${g.openCount ? ` · ${g.openCount} open` : ''}</span></span>
+            ${ticketBtn}
+          </div>
+          <table class="hh-table"><tbody>${g.findings.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(f => `
+            <tr>
+              <td class="mono" style="white-space:nowrap;">${escapeHtml(f.findingId || '—')}</td>
+              <td><span class="hh-badge ${f.risk === 'Critical' ? 'hh-badge-danger' : f.risk === 'High' ? 'hh-badge-warning' : 'hh-badge-info'}">${escapeHtml(f.risk || '—')}</span></td>
+              <td><span class="hh-badge hh-badge-neutral">${escapeHtml(f.status || '—')}</span>${findingSlaBadge(f)}</td>
+              <td style="font-size:12px;">${escapeHtml((f.description || '').slice(0, 90))}</td>
+              <td style="font-size:11px;color:var(--hh-text-light);">${f.ticketId ? '🎫 #' + escapeHtml(String(f.ticketId)) : ''}</td>
+            </tr>`).join('')}</tbody></table>
+        </div>`;
+      }).join('');
+    }
+
+    /* ================================================================
        EXECUTIVE DASHBOARD — cross-product posture rollup + SOC 2 map
        + daily posture-history trend. Aggregates Phases 1–5.
        ================================================================ */
@@ -5748,13 +5838,24 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     /* ---- findings page ---- */
+    let idFindingsView = 'area';
+    function setIdFindingsView(v) { idFindingsView = v; showIdPage('id-findings'); }
     function renderIdFindingsPage(c) {
       const sorted = [...idData.findings].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
-      c.innerHTML = `
+      const toolbar = `
         <div class="hh-toolbar">
           <span class="section-title" style="margin-bottom:0;">Findings</span>
-          <button class="hh-btn hh-btn-primary" onclick="openIdFindingModal(null)">+ New Finding</button>
-        </div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-sm ${idFindingsView==='area'?'hh-btn-primary':''}" onclick="setIdFindingsView('area')">By area</button>
+            <button class="hh-btn hh-btn-sm ${idFindingsView==='flat'?'hh-btn-primary':''}" onclick="setIdFindingsView('flat')">All</button>
+            <button class="hh-btn hh-btn-primary" onclick="openIdFindingModal(null)">+ New Finding</button>
+          </div>
+        </div>`;
+      if (idFindingsView === 'area') {
+        c.innerHTML = toolbar + '<div class="section-sub">Findings grouped by area — create one ticket per area (role, group, app, guest). Switch to “All” to edit/delete individual findings.</div>' + renderFindingsByArea(idData.findings, 'Identity', 'createIdAreaTicket');
+        return;
+      }
+      c.innerHTML = toolbar + `
         ${sorted.length === 0
           ? '<div class="hh-state"><span>No findings yet.</span></div>'
           : `<div style="overflow-x:auto;"><table class="hh-table">
@@ -8062,14 +8163,22 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     /* ---- findings page ---- */
+    let dlpFindingsView = 'area';
+    function setDlpFindingsView(v) { dlpFindingsView = v; showDlpPage('dlp-findings'); }
     function renderDlpFindingsPage(c) {
       const findings = [...dlpData.findings].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
-      c.innerHTML = `
+      const toolbar = `
         <div class="section-title">DLP Findings</div>
-        <div class="section-sub">${findings.length} finding(s) recorded.</div>
-        <div style="margin-bottom:16px;">
+        <div style="margin-bottom:16px;display:flex;gap:6px;align-items:center;">
+          <button class="hh-btn hh-btn-sm ${dlpFindingsView==='area'?'hh-btn-primary':''}" onclick="setDlpFindingsView('area')">By area</button>
+          <button class="hh-btn hh-btn-sm ${dlpFindingsView==='flat'?'hh-btn-primary':''}" onclick="setDlpFindingsView('flat')">All</button>
           <button class="hh-btn hh-btn-primary" onclick="openDlpFindingModal()">+ New Finding</button>
-        </div>
+        </div>`;
+      if (dlpFindingsView === 'area') {
+        c.innerHTML = toolbar + '<div class="section-sub">Findings grouped by DLP policy — one ticket per policy. Switch to “All” to edit/delete.</div>' + renderFindingsByArea(dlpData.findings, 'DLP', 'createDlpAreaTicket');
+        return;
+      }
+      c.innerHTML = toolbar + `
         ${findings.length === 0
           ? '<div class="hh-state"><span>No findings yet.</span></div>'
           : `<table class="hh-table">
