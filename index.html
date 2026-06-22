@@ -1527,18 +1527,27 @@
     /* ============================================================
        FINDINGS PAGE
        ============================================================ */
+    let fwFindingsView = 'area';
+    function setFwFindingsView(v) { fwFindingsView = v; showPage('findings'); }
     function renderFindingsPage(c) {
-      c.innerHTML = `
+      const toolbar = `
         <div class="section-title">Audit Findings</div>
         <div class="section-sub">Issues identified during firewall reviews and audits.</div>
 
         <div class="hh-toolbar">
-          <div class="hh-toolbar-group"></div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-sm ${fwFindingsView==='area'?'hh-btn-primary':''}" onclick="setFwFindingsView('area')">By rule</button>
+            <button class="hh-btn hh-btn-sm ${fwFindingsView==='flat'?'hh-btn-primary':''}" onclick="setFwFindingsView('flat')">All</button>
+          </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" onclick="openFindingModal()">+ Add Finding</button>
           </div>
-        </div>
-
+        </div>`;
+      if (fwFindingsView === 'area') {
+        c.innerHTML = toolbar + '<div class="section-sub">Findings grouped by rule — create one Change Request per rule. Switch to “All” to edit/delete.</div>' + renderFirewallFindingsByArea(data.findings);
+        return;
+      }
+      c.innerHTML = toolbar + `
         <div class="hh-card" style="padding: 0;">
           ${data.findings.length === 0 ? `
             <div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">📋</div><p>No findings yet.</p></div>
@@ -1632,6 +1641,51 @@
       // Stash on a custom attribute we can read in saveChange
       document.getElementById('changeModal').setAttribute('data-source-finding', f.id);
       document.getElementById('changeModalTitle').textContent = `Create Change Request — from Finding ${f.findingId || ''}`;
+    }
+
+    // One Change Request covering all findings for a firewall rule (area).
+    function createAreaChangeFromFindings(key) {
+      const g = groupFindingsByArea(data.findings).get(key);
+      if (!g) return;
+      const open = g.findings;
+      openChangeModal();
+      const first = open[0] || {};
+      document.getElementById('changePlatform').value = first.platform || 'Azure NSG';
+      document.getElementById('changeRuleIds').value = [...new Set(open.map(f => f.ruleId).filter(Boolean))].join(', ');
+      const order = ['Critical', 'High', 'Medium', 'Low'];
+      document.getElementById('changeType').value = 'Modification';
+      document.getElementById('changeRisk').value = order.find(r => open.some(f => f.risk === r)) || 'Low';
+      document.getElementById('changeDescription').value = `Area: ${g.label} — ${open.length} finding(s)\n\n` +
+        open.map(f => `• [${f.findingId || ''}] ${(f.description || '').trim()}${f.recommendation ? `\n  → ${f.recommendation.trim()}` : ''}`).join('\n');
+      document.getElementById('changeEditId').value = '';
+      document.getElementById('changeModal').setAttribute('data-source-finding', open.map(f => f.id).join(','));
+      document.getElementById('changeModalTitle').textContent = `Create Change Request — ${g.label} (${open.length} findings)`;
+    }
+
+    // Grouped-by-area (rule) view for firewall findings; remediation = one CR per area.
+    function renderFirewallFindingsByArea(findings) {
+      const groups = [...groupFindingsByArea(findings).values()].sort((a, b) => b.openCount - a.openCount || b.findings.length - a.findings.length);
+      if (!groups.length) return '<div class="hh-state"><span>No findings yet.</span></div>';
+      return groups.map(g => {
+        const riskCls = g.topRisk === 'Critical' || g.topRisk === 'High' ? 'hh-badge-danger' : g.topRisk === 'Medium' ? 'hh-badge-warning' : 'hh-badge-info';
+        const linked = g.findings.map(f => findChangeForFinding(f)).find(Boolean);
+        const action = linked
+          ? `<a class="hh-badge hh-badge-info" href="#" onclick="event.preventDefault();showPage('changes');" style="text-decoration:none;">📝 ${escapeHtml(linked.crNumber || linked.id)}</a>`
+          : `<button class="hh-btn hh-btn-sm hh-btn-primary" onclick="createAreaChangeFromFindings('${g.key.replace(/'/g, '')}')">📝 Create CR for area</button>`;
+        return `<div class="hh-card" style="margin-bottom:12px;">
+          <div class="hh-card-header">
+            <span class="hh-card-title">${escapeHtml(g.label)} <span class="hh-badge ${riskCls}">${g.topRisk}</span> <span class="hh-badge hh-badge-neutral">${g.findings.length} finding${g.findings.length !== 1 ? 's' : ''}${g.openCount ? ` · ${g.openCount} open` : ''}</span></span>
+            ${action}
+          </div>
+          <table class="hh-table"><tbody>${g.findings.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(f => `
+            <tr>
+              <td class="mono" style="white-space:nowrap;">${escapeHtml(f.findingId || '—')}</td>
+              <td><span class="hh-badge risk-${(f.risk || '').toLowerCase()}">${escapeHtml(f.risk || '—')}</span></td>
+              <td>${findingStatusBadge(f.status)}${findingSlaBadge(f)}</td>
+              <td style="font-size:12px;">${escapeHtml((f.description || '').slice(0, 90))}</td>
+            </tr>`).join('')}</tbody></table>
+        </div>`;
+      }).join('');
     }
 
     /* ============================================================
@@ -3704,8 +3758,10 @@
       if (!ruleIds) { showToast('Rule ID(s) are required'); return; }
       const editId = document.getElementById('changeEditId').value;
       const now = new Date().toISOString();
-      // If this change was opened from a Finding, capture the link
-      const sourceFindingId = document.getElementById('changeModal').getAttribute('data-source-finding');
+      // If this change was opened from a Finding (or an area of findings), capture the link
+      const sourceAttr = document.getElementById('changeModal').getAttribute('data-source-finding') || '';
+      const sourceIds = sourceAttr.split(',').map(s => s.trim()).filter(Boolean);
+      const sourceFindingId = sourceIds[0] || '';
       const fields = {
         platform: document.getElementById('changePlatform').value,
         ruleIds,
@@ -3730,17 +3786,16 @@
         }
       } else {
         savedChange = { id: genId(), crNumber: nextCrNumber(), submittedDate: now, ...fields, createdAt: now, createdBy: currentUser.email };
-        if (sourceFindingId) savedChange.linkedFindingId = sourceFindingId;
+        if (sourceIds.length) savedChange.linkedFindingId = sourceIds.length === 1 ? sourceIds[0] : sourceIds.join(',');
         data.changes.push(savedChange);
       }
-      // If created from a Finding, advance the Finding's status so users see
-      // the remediation lifecycle moving forward.
-      if (sourceFindingId && !editId) {
-        const finding = data.findings.find(x => x.id === sourceFindingId);
-        if (finding && finding.status === 'Open') {
-          finding.status = 'In Progress';
-          finding.updatedAt = now;
-          finding.updatedBy = currentUser.email;
+      // Advance every source finding (one, or all in an area CR) so the
+      // remediation lifecycle moves forward. (Bidirectional link also resolves
+      // via findChangeForFinding's platform+ruleId fallback.)
+      if (sourceIds.length && !editId) {
+        for (const sid of sourceIds) {
+          const finding = data.findings.find(x => x.id === sid);
+          if (finding && finding.status === 'Open') { finding.status = 'In Progress'; finding.updatedAt = now; finding.updatedBy = currentUser.email; }
         }
       }
       document.getElementById('changeModal').removeAttribute('data-source-finding');
@@ -4622,10 +4677,14 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (f.assignmentId) return 'role:' + f.assignmentId;   // ARM + directory roles
       if (f.policyId) return 'policy:' + f.policyId;
       if (f.groupId) return 'group:' + f.groupId;
+      if (f.ruleId) return 'rule:' + (f.platform ? f.platform + ':' : '') + f.ruleId;  // firewall
       return 'area:' + (f.groupName || f.policyName || 'ungrouped');
     }
     function findingAreaLabel(f) {
-      return f.groupName || f.policyName || f.ruleId || 'Ungrouped';
+      if (f.groupName) return f.groupName;
+      if (f.policyName) return f.policyName;
+      if (f.ruleId) return (f.platform ? f.platform + ' — ' : '') + f.ruleId;
+      return 'Ungrouped';
     }
     // Map areaKey -> { label, findings[], openCount, topRisk, ticketId, ticketUrl }
     function groupFindingsByArea(findings) {
