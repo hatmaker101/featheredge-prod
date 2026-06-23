@@ -1344,6 +1344,7 @@
             </select>
           </div>
           <div class="hh-toolbar-group">
+            <button class="hh-btn" onclick="exportFirewallRulesCsv()" title="Export firewall rules as CSV for manual review">📤 Export</button>
             <button class="hh-btn hh-btn-primary" onclick="openRuleModal()">+ Add Rule</button>
           </div>
         </div>
@@ -5621,6 +5622,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idGroupsSyncBtn" onclick="syncGraphGroupsInline()">🔄 Sync Group List</button>
+            <button class="hh-btn" onclick="exportGroupsCsv()" title="Export groups as CSV for manual review">📤 Export</button>
             <input type="text" class="hh-input" placeholder="Search groups…" style="width:220px;"
               value="${escapeHtml(idGroupsFilter.search)}"
               oninput="idGroupsFilter.search=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
@@ -6018,6 +6020,24 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     /* ---- settings page ---- */
+    // Delete one section's synced inventory (keeps findings + reviews).
+    function clearIdSection(section) {
+      const map = {
+        groups: { label: 'Security Groups', fn: () => { idData.groups = []; } },
+        roles: { label: 'Azure Role Assignments', fn: () => { idData.roles = []; } },
+        directoryRoles: { label: 'Directory Roles', fn: () => { idData.directoryRoles = []; } },
+        externalAccounts: { label: 'External Access (guests)', fn: () => { idData.externalAccounts = []; } },
+        apps: { label: 'App Registrations', fn: () => { idData.apps = []; } },
+        authposture: { label: 'Auth Posture', fn: () => { idData.caPolicies = []; idData.mfaSummary = null; idData.memberAccounts = []; } }
+      };
+      const s = map[section];
+      if (!s) { showToast('Pick a section to delete'); return; }
+      if (!confirm(`Delete all ${s.label} data? Findings and review history are kept.`)) return;
+      s.fn();
+      if (typeof logActivity === 'function') logActivity({ product: 'Identity', action: 'Section cleared', severity: 'info', entityType: s.label, detail: `${s.label} inventory deleted` });
+      saveIdData().then(() => { showToast(`${s.label} data cleared`); showIdPage(currentIdPage); });
+    }
+
     function renderIdSettingsPage(c) {
       c.innerHTML = `
         <div class="section-title">Identity Audit Settings</div>
@@ -6044,7 +6064,23 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             AuditLog.Read.All is optional — without it guests still sync, but without last sign-in data.
           </p>
           <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
-            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all Identity Audit data?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],apps:[],caPolicies:[],mfaSummary:null,memberAccounts:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear All Identity Data</button>
+            <div style="font-size:13px;font-weight:600;margin-bottom:6px;">Clear a specific section</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="idClearSection" class="hh-select" style="width:240px;">
+                <option value="">— Select section —</option>
+                <option value="groups">Security Groups</option>
+                <option value="roles">Azure Role Assignments</option>
+                <option value="directoryRoles">Directory Roles</option>
+                <option value="externalAccounts">External Access (guests)</option>
+                <option value="apps">App Registrations</option>
+                <option value="authposture">Auth Posture (CA / MFA / members)</option>
+              </select>
+              <button class="hh-btn hh-btn-danger" onclick="clearIdSection(document.getElementById('idClearSection').value)">🗑️ Delete section</button>
+            </div>
+            <p style="font-size:12px;color:var(--hh-text-light);margin-top:6px;">Removes that section's synced inventory only. Findings and review history are kept.</p>
+          </div>
+          <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear ALL Identity Audit data (every section)?')){idData={groups:[],roles:[],directoryRoles:[],roleReviews:[],reviews:[],findings:[],externalAccounts:[],apps:[],caPolicies:[],mfaSummary:null,memberAccounts:[],syncHistory:[],rolesyncHistory:[],config:{nextFindingNumber:1}};saveIdData();showIdPage('id-dashboard');showToast('Identity data cleared');}">🗑️ Clear ALL Identity Data</button>
           </div>
         </div>
 
@@ -6287,6 +6323,61 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       el.click();
       URL.revokeObjectURL(url);
       showToast(`Exported ${rows.length} guest account(s)`);
+    }
+
+    // Generic CSV download used by all "Export for review" buttons.
+    function downloadCsv(filename, header, rows) {
+      if (!rows.length) { showToast('Nothing to export'); return; }
+      const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const lines = [header.map(esc).join(',')].concat(rows.map(r => r.map(esc).join(',')));
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const el = document.createElement('a');
+      el.href = url; el.download = filename; el.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${rows.length} row(s)`);
+    }
+    const _csvDate = () => new Date().toISOString().slice(0, 10);
+
+    function exportGroupsCsv() {
+      const rows = (idData.groups || []).map(g => {
+        const lr = lastReviewDate(g, idData.reviews, rv => rv.groupId === g.groupId);
+        return [g.displayName, g.securityEnabled ? 'Security' : '', g.isM365 ? 'M365' : '', g.memberCount ?? (g.members || []).length, g.ownerCount ?? (g.owners || []).length, Object.keys(g.memberStates || {}).length, g.compliance || 'Needs Review', lr ? fmtDate(lr) : ''];
+      });
+      downloadCsv('security-groups-review-' + _csvDate() + '.csv', ['Group', 'Security', 'M365', 'Members', 'Owners', 'Members Reviewed', 'Compliance', 'Last Reviewed'], rows);
+    }
+    function exportRolesCsv() {
+      const rows = (idData.roles || []).map(r => [r.principalName, r.principalType, r.principalEmail, r.roleName, r.scopeLevel, r.resourceGroup, r.compliance || 'Needs Review', r.pendingRemoval ? 'Marked for Removal' : '', r.lastReviewedAt ? fmtDate(r.lastReviewedAt) : '']);
+      downloadCsv('azure-role-assignments-review-' + _csvDate() + '.csv', ['Principal', 'Type', 'Email', 'Role', 'Scope', 'Resource Group', 'Compliance', 'Removal', 'Last Reviewed'], rows);
+    }
+    function exportDirectoryRolesCsv() {
+      const rows = [];
+      for (const dr of (idData.directoryRoles || [])) {
+        const ms = dr.memberStates || {};
+        const lr = dr.lastReviewedAt ? fmtDate(dr.lastReviewedAt) : '';
+        const mem = dr.members || [];
+        if (!mem.length) { rows.push([dr.roleName, dr.isPrivileged ? 'Yes' : 'No', '(members not loaded)', '', '', '', '', '', dr.compliance || 'Needs Review', lr]); continue; }
+        for (const m of mem) rows.push([dr.roleName, dr.isPrivileged ? 'Yes' : 'No', m.displayName, m.upn, m.type, m.assignmentType || '', m.via || '', ms[m.id] || '', dr.compliance || 'Needs Review', lr]);
+      }
+      downloadCsv('directory-roles-review-' + _csvDate() + '.csv', ['Role', 'Privileged', 'Member', 'UPN', 'Type', 'Assignment', 'Via', 'Member State', 'Compliance', 'Last Reviewed'], rows);
+    }
+    function exportAppsCsv() {
+      const rows = (idData.apps || []).map(a => {
+        const lr = a.lastReviewedAt ? fmtDate(a.lastReviewedAt) : (() => { const d = lastReviewDate(a, idData.reviews, rv => rv.appId === a.appObjectId); return d ? fmtDate(d) : ''; })();
+        return [a.displayName, a.clientId, a.multiTenant ? 'Multi-tenant' : 'Single', a.secretCount, a.certCount, a.soonestExpiry ? fmtDate(a.soonestExpiry) : '', (a.highRiskPerms || []).join('; '), a.compliance || 'Needs Review', lr];
+      });
+      downloadCsv('app-registrations-review-' + _csvDate() + '.csv', ['App', 'Client ID', 'Audience', 'Secrets', 'Certs', 'Soonest Expiry', 'High-risk Perms', 'Compliance', 'Last Reviewed'], rows);
+    }
+    function exportDlpPoliciesCsv() {
+      const rows = (dlpData.policies || []).map(p => [p.name, p.dlpEngines, p.cloudApps, p.action, p.severity, p.state, p.compliance || 'Needs Review', p.lastReviewedAt ? fmtDate(p.lastReviewedAt) : '']);
+      downloadCsv('dlp-policies-review-' + _csvDate() + '.csv', ['Policy', 'Engines', 'Cloud Apps', 'Action', 'Severity', 'State', 'Compliance', 'Last Reviewed'], rows);
+    }
+    function exportFirewallRulesCsv() {
+      const rows = (data.rules || []).map(r => {
+        const lr = lastReviewDate(r, data.reviews, rv => rv.ruleInternalId === r.id || (rv.ruleId && rv.ruleId === r.ruleId));
+        return [r.platform, r.ruleId, r.name, r.direction, r.action, r.source, r.destination, r.compliance || 'Needs Review', lr ? fmtDate(lr) : ''];
+      });
+      downloadCsv('firewall-rules-review-' + _csvDate() + '.csv', ['Platform', 'Rule ID', 'Name', 'Direction', 'Action', 'Source', 'Destination', 'Compliance', 'Last Reviewed'], rows);
     }
 
     function renderIdExternalPage(c, params) {
@@ -6640,6 +6731,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idAppsSyncBtn" onclick="syncAppRegistrations()">🔄 Sync Apps</button>
+            <button class="hh-btn" onclick="exportAppsCsv()" title="Export app registrations as CSV for manual review">📤 Export</button>
             <input type="text" class="hh-input" placeholder="Search apps…" style="width:200px;" value="${escapeHtml(idAppsFilter.search)}"
               oninput="idAppsFilter.search=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
             <select class="hh-select" style="width:150px;" onchange="idAppsFilter.compliance=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
@@ -7003,6 +7095,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoleAssignments()">🔄 Sync Assignments</button>
             <button class="hh-btn" id="idDirRolesSyncBtn" onclick="syncDirectoryRoles()">🔄 Sync Directory Roles</button>
+            <button class="hh-btn" onclick="exportRolesCsv()" title="Export ARM role assignments as CSV">📤 Assignments</button>
+            <button class="hh-btn" onclick="exportDirectoryRolesCsv()" title="Export directory role members as CSV">📤 Dir roles</button>
             ${(idData.roles||[]).some(r=>r.pendingRemoval) ? `<button class="hh-btn" style="background:#b45309;color:#fff;" onclick="generateRoleRemovalScript()">🧾 Removal Script (${(idData.roles||[]).filter(r=>r.pendingRemoval).length})</button>` : ''}
             <input type="text" class="hh-input" placeholder="Search roles…" style="width:200px;"
               value="${escapeHtml(idRolesFilter.search)}"
@@ -8173,6 +8267,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             <option value="Coach" ${dlpPoliciesFilter.action==='Coach'?'selected':''}>Coach</option>
           </select>
           <span style="font-size:12px;color:var(--hh-text-light);">${filtered.length} of ${dlpData.policies.length}</span>
+          <button class="hh-btn" onclick="exportDlpPoliciesCsv()" title="Export DLP policies as CSV for manual review">📤 Export</button>
         </div>
         ${filtered.length === 0
           ? '<div class="hh-state"><span>No policies match the current filter.</span></div>'
