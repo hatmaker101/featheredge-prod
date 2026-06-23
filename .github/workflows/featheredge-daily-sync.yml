@@ -1,0 +1,49 @@
+name: FeatherEdge Daily Sync
+
+# Daily at 06:00 UTC (~1-2 AM US Eastern). Staggered, sequential calls so we
+# never hit several upstream APIs (Azure ARM, Graph, Zscaler) at once. Each
+# call is its own server-side action that fetches + merges + persists to Cosmos
+# and fires new-addition alerts (new guests, new privileged role members) with
+# no user present.
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+# Repo secrets (already used by the other workflows):
+#   FEATHEREDGE_BASE_URL, FEATHEREDGE_CRON_SECRET
+# Alert channels live in SWA app settings: TEAMS_WORKFLOW_URL,
+# REVIEW_DIGEST_FROM, REVIEW_DIGEST_TO.
+
+jobs:
+  sync:
+    name: Staggered daily sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Run all syncs (staggered)
+        run: |
+          BASE="${{ secrets.FEATHEREDGE_BASE_URL }}"
+          SEC="${{ secrets.FEATHEREDGE_CRON_SECRET }}"
+          STAGGER=20   # seconds between calls
+          call() {
+            echo "::group::$1"
+            CODE=$(curl -s -o /tmp/r.json -w "%{http_code}" \
+              -H "x-featheredge-cron-secret: $SEC" \
+              "$BASE/api/db?action=$1")
+            echo "HTTP $CODE"
+            cat /tmp/r.json 2>/dev/null; echo ""
+            echo "- $1 → HTTP $CODE $(cat /tmp/r.json 2>/dev/null)" >> $GITHUB_STEP_SUMMARY
+            echo "::endgroup::"
+            if [ "$CODE" != "200" ]; then echo "::warning::$1 returned HTTP $CODE"; fi
+          }
+          echo "## FeatherEdge daily sync — $(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
+          call "auto-sync&source=all";              sleep $STAGGER
+          call "dlp-auto-sync";                     sleep $STAGGER
+          call "identity-auto-sync&which=groups";   sleep $STAGGER
+          call "identity-auto-sync&which=roles";    sleep $STAGGER
+          call "identity-auto-sync&which=dirroles"; sleep $STAGGER
+          call "identity-auto-sync&which=guests";   sleep $STAGGER
+          call "identity-auto-sync&which=apps";     sleep $STAGGER
+          call "identity-auto-sync&which=authposture"; sleep $STAGGER
+          call "labels-auto-sync"
