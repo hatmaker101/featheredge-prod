@@ -2735,9 +2735,37 @@ async function _sendEntityAlert(title, lead, lines) {
   try { if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl)); } catch (e) { /* non-fatal */ }
 }
 
-async function autoSyncGuests(store, now) {
+// Append cron-detected drift to the activity-log blob so the in-app Activity
+// Log + notification bell reflect overnight changes too.
+async function recordDriftServer(container, product, entityType, events) {
+  if (!events || !events.length) return;
+  try {
+    const log = (await loadStore(container, 'activity-log')) || { id: 'activity-log', events: [] };
+    log.id = 'activity-log'; log.events = log.events || [];
+    const now = new Date().toISOString();
+    let i = 0;
+    for (const e of events) {
+      const verb = e.kind === 'added' ? 'added' : e.kind === 'removed' ? 'removed' : 'changed';
+      log.events.push({ id: now + '-' + (i++) + Math.random().toString(36).slice(2, 6), ts: now, actor: 'cron', product, action: `Drift — ${entityType} ${verb}`, severity: e.severity || 'info', entityType, entityId: '', entityName: e.name || '—', detail: e.detail || '' });
+    }
+    if (log.events.length > 2000) log.events = log.events.slice(-2000);
+    await container.items.upsert(log);
+  } catch (e) { /* non-fatal */ }
+}
+// Added/removed diff by key (server twin of the client detectDrift).
+function diffServer(prevList, incList, keyFn, nameFn, sevFn) {
+  const events = [];
+  const pm = new Map((prevList || []).map(e => [keyFn(e), e]));
+  const im = new Map((incList || []).map(e => [keyFn(e), e]));
+  for (const [k, inc] of im) if (!pm.has(k)) events.push({ kind: 'added', name: nameFn(inc), severity: sevFn ? sevFn('added', inc) : 'info' });
+  for (const [k, ex] of pm) if (!im.has(k)) events.push({ kind: 'removed', name: nameFn(ex), severity: sevFn ? sevFn('removed', ex) : 'warning' });
+  return events;
+}
+
+async function autoSyncGuests(store, now, container) {
   const { accounts: incoming } = await fetchGraphGuests();
   const had = store.externalAccounts.length;
+  const prevSnap = store.externalAccounts.map(a => ({ accountId: a.accountId, accountEnabled: a.accountEnabled }));
   const newGuests = []; let added = 0, updated = 0;
   const ids = new Set(incoming.map(a => a.accountId));
   for (const inc of incoming) {
@@ -2756,6 +2784,11 @@ async function autoSyncGuests(store, now) {
   }
   for (const a of store.externalAccounts) if (!ids.has(a.accountId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
   store.syncHistory.push({ id: now + '-g', runAt: now, triggeredBy: 'cron', kind: 'external', total: incoming.length, added, updated, errors: 0 });
+  // Drift → activity log (added/removed + enable/disable changes)
+  const gDrift = diffServer(prevSnap, incoming, a => a.accountId, a => a.displayName || a.mail || a.accountId, k => k === 'removed' ? 'warning' : 'info');
+  const prevEnabledMap = new Map(prevSnap.map(p => [p.accountId, p.accountEnabled]));
+  for (const inc of incoming) { if (prevEnabledMap.has(inc.accountId) && prevEnabledMap.get(inc.accountId) !== inc.accountEnabled) gDrift.push({ kind: 'modified', name: inc.displayName || inc.accountId, severity: 'medium', detail: 'Enabled: ' + (prevEnabledMap.get(inc.accountId) === false ? 'false' : 'true') + ' → ' + (inc.accountEnabled === false ? 'false' : 'true') }); }
+  await recordDriftServer(container, 'Identity', 'Guest', gDrift);
   let alerted = false;
   if (newGuests.length && had) {
     await _sendEntityAlert(`${newGuests.length} new external guest account(s)`, 'New B2B guest account(s) appeared on the daily sync — review external access.', newGuests.slice(0, 50).map(g => `${g.displayName} (${g.mail || g.userPrincipalName || '—'})${g.companyName ? ' · ' + g.companyName : ''}`));
@@ -2764,8 +2797,9 @@ async function autoSyncGuests(store, now) {
   return { total: incoming.length, added, updated, newGuests: newGuests.length, alerted };
 }
 
-async function autoSyncGroups(store, now) {
+async function autoSyncGroups(store, now, container) {
   const { groups: incoming } = await fetchGraphGroups();
+  const prevSnap = store.groups.map(g => ({ groupId: g.groupId, displayName: g.displayName }));
   let added = 0, updated = 0; const ids = new Set(incoming.map(g => g.groupId));
   for (const inc of incoming) {
     const ex = store.groups.find(g => g.groupId === inc.groupId);
@@ -2774,12 +2808,14 @@ async function autoSyncGroups(store, now) {
   }
   for (const g of store.groups) if (!ids.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
   store.syncHistory.push({ id: now + '-grp', runAt: now, triggeredBy: 'cron', total: incoming.length, added, updated, errors: 0 });
+  await recordDriftServer(container, 'Identity', 'Group', diffServer(prevSnap, incoming, g => g.groupId, g => g.displayName || g.groupId));
   return { total: incoming.length, added, updated };
 }
 
-async function autoSyncArmRoles(store, now) {
+async function autoSyncArmRoles(store, now, container) {
   const { assignments: incoming } = await fetchAzureRoles();
   if (!incoming.length && store.roles.length) return { skipped: '0 returned — kept existing', total: 0 };
+  const prevSnap = store.roles.map(r => ({ assignmentId: r.assignmentId, principalName: r.principalName, roleName: r.roleName }));
   let added = 0, updated = 0; const ids = new Set(incoming.map(a => a.assignmentId));
   for (const inc of incoming) {
     const ex = store.roles.find(r => r.assignmentId === inc.assignmentId);
@@ -2788,6 +2824,8 @@ async function autoSyncArmRoles(store, now) {
   }
   for (const r of store.roles) if (!ids.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
   store.rolesyncHistory.push({ id: now + '-arm', runAt: now, triggeredBy: 'cron', kind: 'arm', armTotal: incoming.length, armAdded: added, armUpdated: updated, errors: 0 });
+  const _priv = r => /owner|admin|contributor|user access administrator|global/i.test(String((r && r.roleName) || ''));
+  await recordDriftServer(container, 'Identity', 'Role', diffServer(prevSnap, incoming, a => a.assignmentId, a => `${a.principalName} → ${a.roleName}`, (k, e) => k === 'added' ? (_priv(e) ? 'high' : 'info') : 'info'));
   return { total: incoming.length, added, updated };
 }
 
@@ -2795,7 +2833,7 @@ async function autoSyncDirRoles(store, now, container) {
   const { roles: incoming } = await fetchDirectoryRoles();
   const membersMap = (await loadStore(container, 'identity-roles-members')) || {};
   const prevByTmpl = new Map((store.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
-  const privAdditions = []; let dxAdded = 0, dxRemoved = 0;
+  const privAdditions = []; let dxAdded = 0, dxRemoved = 0; const drift = [];
   store.directoryRoles = incoming.map(inc => {
     const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
     const prevMembers = (prev.roleId && Array.isArray(membersMap[prev.roleId])) ? membersMap[prev.roleId] : (prev.members || []);
@@ -2808,6 +2846,8 @@ async function autoSyncDirRoles(store, now, container) {
     if (hadPrior && (addedM.length || removedM.length)) {
       changes = { at: now, added: addedM.map(m => m.displayName || m.upn || m.id), removed: removedM.map(m => m.displayName || m.upn || m.id) };
       dxAdded += addedM.length; dxRemoved += removedM.length;
+      for (const m of addedM) drift.push({ kind: 'added', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, severity: inc.isPrivileged ? 'high' : 'info' });
+      for (const m of removedM) drift.push({ kind: 'removed', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, severity: inc.isPrivileged ? 'medium' : 'info' });
       if (inc.isPrivileged) for (const m of addedM) privAdditions.push({ role: inc.roleName, member: m.displayName || m.upn || m.id, via: m.via || 'Direct' });
     }
     let compliance = prev.compliance || 'Needs Review';
@@ -2820,6 +2860,7 @@ async function autoSyncDirRoles(store, now, container) {
   for (const r of store.directoryRoles) { r.memberCount = r.memberCount ?? (r.members || []).length; delete r.members; }
   await container.items.upsert(newMembersMap);
   store.rolesyncHistory.push({ id: now + '-dir', runAt: now, triggeredBy: 'cron', kind: 'directory', dirRolesTotal: incoming.length, errors: 0 });
+  await recordDriftServer(container, 'Identity', 'Directory Role', drift);
   if (privAdditions.length) {
     const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
     try { if (process.env.TEAMS_WORKFLOW_URL) await postTeams(process.env.TEAMS_WORKFLOW_URL, buildPrivAlertCard(privAdditions, 'daily sync', baseUrl)); } catch (e) {}
@@ -2828,9 +2869,11 @@ async function autoSyncDirRoles(store, now, container) {
   return { dirRolesTotal: incoming.length, added: dxAdded, removed: dxRemoved, privAdditions: privAdditions.length };
 }
 
-async function autoSyncApps(store, now) {
+async function autoSyncApps(store, now, container) {
   const { apps: incoming } = await fetchAppRegistrations();
-  store.apps = store.apps || []; let added = 0, updated = 0; const ids = new Set(incoming.map(a => a.appObjectId));
+  store.apps = store.apps || [];
+  const prevSnap = store.apps.map(a => ({ appObjectId: a.appObjectId, displayName: a.displayName }));
+  let added = 0, updated = 0; const ids = new Set(incoming.map(a => a.appObjectId));
   for (const inc of incoming) {
     const ex = store.apps.find(a => a.appObjectId === inc.appObjectId);
     if (ex) { Object.assign(ex, inc, { compliance: ex.compliance === 'Stale' ? 'Needs Review' : ex.compliance, lastSyncedAt: now }); updated++; }
@@ -2838,6 +2881,7 @@ async function autoSyncApps(store, now) {
   }
   for (const a of store.apps) if (!ids.has(a.appObjectId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
   store.syncHistory.push({ id: now + '-apps', runAt: now, triggeredBy: 'cron', kind: 'apps', total: incoming.length, added, updated, errors: 0 });
+  await recordDriftServer(container, 'Identity', 'App', diffServer(prevSnap, incoming, a => a.appObjectId, a => a.displayName, (k, e) => k === 'added' ? ((e.highRiskPerms && e.highRiskPerms.length) ? 'high' : 'medium') : 'info'));
   return { total: incoming.length, added, updated };
 }
 
@@ -2860,11 +2904,11 @@ async function handleIdentityAutoSync(context, req) {
     for (const k of ['groups', 'roles', 'directoryRoles', 'externalAccounts', 'apps', 'caPolicies', 'memberAccounts', 'syncHistory', 'rolesyncHistory', 'reviews', 'roleReviews', 'findings']) store[k] = store[k] || [];
     const now = new Date().toISOString();
     let result;
-    if (which === 'guests') result = await autoSyncGuests(store, now);
-    else if (which === 'groups') result = await autoSyncGroups(store, now);
-    else if (which === 'roles') result = await autoSyncArmRoles(store, now);
+    if (which === 'guests') result = await autoSyncGuests(store, now, container);
+    else if (which === 'groups') result = await autoSyncGroups(store, now, container);
+    else if (which === 'roles') result = await autoSyncArmRoles(store, now, container);
     else if (which === 'dirroles') result = await autoSyncDirRoles(store, now, container);
-    else if (which === 'apps') result = await autoSyncApps(store, now);
+    else if (which === 'apps') result = await autoSyncApps(store, now, container);
     else if (which === 'authposture') result = await autoSyncAuthPosture(store, now);
     else { context.res = { status: 400, body: JSON.stringify({ error: 'unknown which (guests|groups|roles|dirroles|apps|authposture)' }) }; return; }
     // Cap syncHistory so the doc stays small
