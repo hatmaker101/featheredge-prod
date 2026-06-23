@@ -2658,6 +2658,40 @@ async function handlePrivRoleAlert(context, req) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
 }
+
+// Generic alert — title + lead + bullet lines → Teams card + email. Used for
+// new external guests and reusable for other event-driven alerts.
+function buildEntityAlertCard(title, lead, lines, baseUrl) {
+  const body = [
+    { type: 'TextBlock', size: 'Large', weight: 'Bolder', color: 'Attention', text: title },
+    { type: 'TextBlock', wrap: true, text: lead }
+  ];
+  if (lines && lines.length) body.push({ type: 'TextBlock', wrap: true, text: lines.map(l => '• ' + l).join('\n') });
+  const card = { type: 'AdaptiveCard', $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', version: '1.4', body };
+  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Review now', url: baseUrl }];
+  return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] };
+}
+function buildEntityAlertHtml(title, lead, lines, baseUrl) {
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;"><h2 style="color:#b91c1c;">${escapeHtml(title)}</h2><p>${escapeHtml(lead)}</p>${lines && lines.length ? `<ul>${lines.map(l => '<li>' + escapeHtml(l) + '</li>').join('')}</ul>` : ''}${baseUrl ? `<p><a href="${escapeHtml(baseUrl)}">Open FeatherEdge</a></p>` : ''}<hr><p style="font-size:12px;color:#888;">Automated alert from FeatherEdge.</p></div>`;
+}
+async function handleEntityAlert(context, req) {
+  try {
+    const b = req.body || {};
+    const title = (b.title || 'FeatherEdge alert').slice(0, 120);
+    const lead = (b.lead || '').slice(0, 300);
+    const lines = Array.isArray(b.lines) ? b.lines.map(String).slice(0, 50) : [];
+    if (!lines.length && !lead) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: false, reason: 'empty' }) }; return; }
+    const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+    const out = {};
+    if (process.env.TEAMS_WORKFLOW_URL) { try { out.teams = await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, lines, baseUrl)); } catch (e) { out.teamsError = e.message; } }
+    if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) { try { out.email = await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl)); } catch (e) { out.emailError = e.message; } }
+    if (!process.env.TEAMS_WORKFLOW_URL && !process.env.REVIEW_DIGEST_FROM) out.warning = 'No channel configured';
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: true, ...out }) };
+  } catch (e) {
+    context.log.error('entity-alert failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
 async function handleReviewDigest(context, req) {
   try {
     const { container, error } = getContainers();
@@ -3245,6 +3279,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'priv-role-alert') {
         await handlePrivRoleAlert(context, req);
+        return;
+      }
+      if (action === 'entity-alert') {
+        await handleEntityAlert(context, req);
         return;
       }
       if (action === 'graph-groups') {

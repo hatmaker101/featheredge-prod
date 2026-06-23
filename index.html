@@ -6259,6 +6259,36 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       return flags;
     }
 
+    // CSV export of the guest list for manual / offline access review.
+    function exportExternalAccountsCsv() {
+      const rows = idData.externalAccounts || [];
+      if (!rows.length) { showToast('No guest accounts to export'); return; }
+      const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      const header = ['Name', 'Email/UPN', 'Company', 'Invite State', 'Enabled', 'Created', 'Last Sign-in', 'Dormant Days', 'Risk Flags', 'Compliance', 'Last Reviewed', 'Reviewed By'];
+      const lines = [header.join(',')];
+      for (const a of rows) {
+        const lastReview = (idData.reviews || []).filter(r => r.accountId === a.accountId).sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt))[0];
+        const flags = idExtRiskFlags(a).map(f => f.label).join('; ');
+        lines.push([
+          a.displayName, a.mail || a.userPrincipalName, a.companyName, a.externalUserState,
+          a.accountEnabled === false ? 'Disabled' : 'Enabled',
+          a.createdDateTime ? fmtDate(a.createdDateTime) : '',
+          a.lastSignIn ? fmtDate(a.lastSignIn) : 'Never',
+          a.dormantDays ?? '', flags, a.compliance || 'Needs Review',
+          a.lastReviewedAt ? fmtDate(a.lastReviewedAt) : (lastReview ? fmtDate(lastReview.createdAt) : ''),
+          a.lastReviewedBy || (lastReview ? lastReview.createdBy : '')
+        ].map(esc).join(','));
+      }
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const el = document.createElement('a');
+      el.href = url;
+      el.download = 'external-access-review-' + new Date().toISOString().slice(0, 10) + '.csv';
+      el.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${rows.length} guest account(s)`);
+    }
+
     function renderIdExternalPage(c, params) {
       if (params) idExtFilter = { ...idExtFilter, ...params };
       const search = idExtFilter.search.toLowerCase();
@@ -6299,6 +6329,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idExtSyncBtn" onclick="syncGraphGuestsInline()">🔄 Sync Guests</button>
+            <button class="hh-btn" onclick="exportExternalAccountsCsv()" title="Export the guest list as CSV for manual / offline review">📤 Export for review</button>
             <input type="text" class="hh-input" placeholder="Search guests…" style="width:200px;"
               value="${escapeHtml(idExtFilter.search)}"
               oninput="idExtFilter.search=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
@@ -6389,6 +6420,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       // Snapshot prior state for drift detection (before the merge mutates it)
       const driftPrev = idData.externalAccounts.map(a => ({ accountId: a.accountId, displayName: a.displayName, accountEnabled: a.accountEnabled, externalUserState: a.externalUserState }));
       let added = 0, updated = 0;
+      const newGuests = [];
       const incomingIds = new Set(incoming.map(a => a.accountId));
 
       for (const inc of incoming) {
@@ -6431,6 +6463,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         } else {
           idData.externalAccounts.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
           added++;
+          newGuests.push(inc);
         }
       }
       // Mark removed guests as Stale (likely deleted from the tenant)
@@ -6459,7 +6492,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       });
       await logSyncErrors('Identity', 'External access', payload.errors);
       await saveIdData();
-      return { total: incoming.length, added, updated, errors: payload.errors || [] };
+      // New-account alert: fire only when there was a prior baseline (don't alert
+      // on the first-ever sync when every guest looks "new"). Snapshot dedupes.
+      if (newGuests.length && driftPrev.length) {
+        apiFetch('/api/db?action=entity-alert', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: `${newGuests.length} new external guest account(s)`,
+            lead: 'New B2B guest account(s) appeared since the last sync — review external access.',
+            lines: newGuests.slice(0, 50).map(g => `${g.displayName} (${g.mail || g.userPrincipalName || '—'})${g.companyName ? ' · ' + g.companyName : ''}`),
+            actor: currentUser.email
+          })
+        }).catch(e => console.warn('entity-alert failed:', e));
+        showToast(`⚠ ${newGuests.length} new guest account(s) — alert sent`);
+      }
+      return { total: incoming.length, added, updated, errors: payload.errors || [], newGuests: newGuests.length };
     }
 
     async function syncGraphGuests() {
