@@ -5419,7 +5419,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       }
     };
 
-    async function initIdentity() {
+    // Load (or reload) identity data from Cosmos into idData. The merges now
+    // run server-side (identity-auto-sync); the client just reloads the result.
+    async function reloadIdentity() {
       const [stored, membersMap] = await Promise.all([IdStorage.load(), IdRoleMembersStorage.load()]);
       if (stored && stored.groups !== undefined) {
         idData = stored;
@@ -5440,12 +5442,13 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         // Restore members from the members blob into directoryRoles
         if (membersMap && Object.keys(membersMap).length) {
           for (const role of idData.directoryRoles) {
-            if (membersMap[role.roleId]) {
-              role.members = membersMap[role.roleId];
-            }
+            if (membersMap[role.roleId]) role.members = membersMap[role.roleId];
           }
         }
       }
+    }
+    async function initIdentity() {
+      await reloadIdentity();
       // This load is async and not awaited by init(). If the user is already
       // viewing an identity page (e.g. they refreshed straight onto it), the
       // page rendered before idData was populated — re-render it now.
@@ -5456,6 +5459,16 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
     // Load identity data in the background on startup
     initIdentity();
+
+    // Shared helper: run a server-side identity-auto-sync, reload, re-render.
+    async function runIdentityAutoSync(which) {
+      const res = await apiFetch('/api/db?action=identity-auto-sync&which=' + encodeURIComponent(which));
+      if (!res.ok) throw new Error('Proxy returned ' + res.status);
+      const payload = await res.json();
+      if (payload.error) throw new Error(payload.error);
+      await reloadIdentity();
+      return payload;
+    }
 
     async function saveIdData() {
       try {
@@ -6179,67 +6192,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (status) status.textContent = 'Syncing…';
       showToast('Syncing groups from Microsoft Graph…');
       try {
-        const res = await fetch('/api/db?action=graph-groups');
-        if (!res.ok) throw new Error('Proxy returned ' + res.status);
-        const payload = await res.json();
-        if (payload.error) throw new Error(payload.error);
-
-        const incoming = payload.groups || [];
-        if (!incoming.length) { showToast('Sync returned no groups'); return; }
-
-        const now = new Date().toISOString();
-        let added = 0, updated = 0;
-        const incomingIds = new Set(incoming.map(g => g.groupId));
-        const driftPrev = idData.groups.map(g => ({ groupId: g.groupId, displayName: g.displayName }));
-
-        for (const inc of incoming) {
-          const existing = idData.groups.find(g => g.groupId === inc.groupId);
-          if (existing) {
-            // Update metadata, preserve compliance/review state and cached members
-            existing.displayName = inc.displayName;
-            existing.description = inc.description;
-            existing.mailNickname = inc.mailNickname;
-            existing.securityEnabled = inc.securityEnabled;
-            existing.isM365 = inc.isM365;
-            existing.isDynamic = inc.isDynamic;
-            existing.membershipRule = inc.membershipRule;
-            existing.lastSyncedAt = now;
-            if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
-            updated++;
-          } else {
-            idData.groups.push({
-              ...inc,
-              compliance: 'Needs Review',
-              lastSyncedAt: now,
-              createdAt: now
-            });
-            added++;
-          }
-        }
-
-        // Mark removed groups as Stale
-        for (const g of idData.groups) {
-          if (!incomingIds.has(g.groupId) && g.compliance !== 'Stale') {
-            g.compliance = 'Stale';
-            g.staleSince = now;
-          }
-        }
-
-        await recordGroupDrift(driftPrev, incoming);
-
-        idData.syncHistory.push({
-          id: idGenId(),
-          runAt: now,
-          triggeredBy: currentUser.email,
-          total: incoming.length,
-          added,
-          updated,
-          errors: (payload.errors || []).length
-        });
-        await logSyncErrors('Identity', 'Groups', payload.errors);
-
-        await saveIdData();
-        showToast(`Sync complete: ${incoming.length} groups (${added} new). Open any group to load its members.`);
+        const p = await runIdentityAutoSync('groups');
+        showToast(`Sync complete: ${p.total} groups (${p.added} new). Open any group to load its members.`);
         showIdPage('id-sync');
       } catch (e) {
         console.error('Graph sync failed:', e);
@@ -6257,46 +6211,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing groups from Microsoft Graph…');
       try {
-        const res = await fetch('/api/db?action=graph-groups');
-        if (!res.ok) throw new Error('Proxy returned ' + res.status);
-        const payload = await res.json();
-        if (payload.error) throw new Error(payload.error);
-
-        const incoming = payload.groups || [];
-        if (!incoming.length) { showToast('Sync returned no groups'); return; }
-
-        const now = new Date().toISOString();
-        let added = 0, updated = 0;
-        const incomingIds = new Set(incoming.map(g => g.groupId));
-        const driftPrev = idData.groups.map(g => ({ groupId: g.groupId, displayName: g.displayName }));
-
-        for (const inc of incoming) {
-          const existing = idData.groups.find(g => g.groupId === inc.groupId);
-          if (existing) {
-            existing.displayName = inc.displayName;
-            existing.description = inc.description;
-            existing.mailNickname = inc.mailNickname;
-            existing.securityEnabled = inc.securityEnabled;
-            existing.isM365 = inc.isM365;
-            existing.isDynamic = inc.isDynamic;
-            existing.membershipRule = inc.membershipRule;
-            existing.lastSyncedAt = now;
-            if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
-            updated++;
-          } else {
-            idData.groups.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
-            added++;
-          }
-        }
-        for (const g of idData.groups) {
-          if (!incomingIds.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
-        }
-        await recordGroupDrift(driftPrev, incoming);
-        idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, total: incoming.length, added, updated, errors: (payload.errors || []).length });
-        await logSyncErrors('Identity', 'Groups', payload.errors);
-        await saveIdData();
-        showToast(`Sync complete: ${incoming.length} groups (${added} new). Open a group to load its members.`);
-        // Re-render groups page in place
+        const p = await runIdentityAutoSync('groups');
+        showToast(`Sync complete: ${p.total} groups (${p.added} new). Open a group to load its members.`);
         renderIdGroupsPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('Graph sync failed:', e);
@@ -6541,105 +6457,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     /* ---- Guest account sync — shared merge + two entry points ---- */
+    // Server-side merge (identity-auto-sync?which=guests) handles the merge,
+    // stale-marking, drift, re-attestation auto-revert and new-guest alert.
     async function fetchAndMergeGuests() {
-      const res = await apiFetch('/api/db?action=graph-guests');
-      if (!res.ok) throw new Error('Proxy returned ' + res.status);
-      const payload = await res.json();
-      if (payload.error) throw new Error(payload.error);
-
-      const incoming = payload.accounts || [];
-      const now = new Date().toISOString();
-      idData.externalAccounts = idData.externalAccounts || [];
-      // Snapshot prior state for drift detection (before the merge mutates it)
-      const driftPrev = idData.externalAccounts.map(a => ({ accountId: a.accountId, displayName: a.displayName, accountEnabled: a.accountEnabled, externalUserState: a.externalUserState }));
-      let added = 0, updated = 0;
-      const newGuests = [];
-      const incomingIds = new Set(incoming.map(a => a.accountId));
-
-      for (const inc of incoming) {
-        const existing = idData.externalAccounts.find(a => a.accountId === inc.accountId);
-        if (existing) {
-          // Capture prior state to detect material changes since last review
-          const prevEnabled = existing.accountEnabled;
-          const prevDormant = existing.dormantDays;
-          const wasReviewed = existing.compliance === 'Compliant';
-          // Refresh synced fields, preserve compliance + review state
-          Object.assign(existing, {
-            displayName: inc.displayName,
-            mail: inc.mail,
-            userPrincipalName: inc.userPrincipalName,
-            accountEnabled: inc.accountEnabled,
-            createdDateTime: inc.createdDateTime,
-            externalUserState: inc.externalUserState,
-            externalUserStateChangeDateTime: inc.externalUserStateChangeDateTime,
-            companyName: inc.companyName,
-            creationType: inc.creationType,
-            lastSignIn: inc.lastSignIn,
-            dormantDays: inc.dormantDays,
-            lastSyncedAt: now
-          });
-          if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
-          // Re-attestation: a previously-approved guest that materially
-          // changed (newly disabled, or newly crossed the dormancy line)
-          // is forced back into review rather than silently staying Compliant.
-          if (wasReviewed) {
-            const newlyDisabled = prevEnabled !== false && inc.accountEnabled === false;
-            const newlyDormant = (prevDormant == null || prevDormant <= EXT_DORMANT_DAYS) && inc.dormantDays != null && inc.dormantDays > EXT_DORMANT_DAYS;
-            if (newlyDisabled || newlyDormant) {
-              existing.compliance = 'Needs Review';
-              existing.autoRevertedAt = now;
-              const reason = newlyDisabled ? 'account disabled' : 'became dormant';
-              logActivity({ product: 'Identity', action: 'Review reopened', severity: 'medium', entityType: 'Guest', entityId: existing.accountId, entityName: existing.displayName, detail: `Re-attestation: ${reason} since last review` });
-            }
-          }
-          updated++;
-        } else {
-          idData.externalAccounts.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
-          added++;
-          newGuests.push(inc);
-        }
-      }
-      // Mark removed guests as Stale (likely deleted from the tenant)
-      for (const a of idData.externalAccounts) {
-        if (!incomingIds.has(a.accountId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
-      }
-
-      // Drift detection — new guests, departures, enable/disable + invite-state changes
-      const driftEvents = detectDrift({
-        existingList: driftPrev,
-        incomingList: incoming,
-        keyFn: a => a.accountId,
-        nameFn: a => a.displayName || a.mail || a.accountId,
-        watchFields: [{ key: 'accountEnabled', label: 'Enabled' }, { key: 'externalUserState', label: 'Invite state' }],
-        severityFn: (kind, inc, ex, changes) => {
-          if (kind === 'removed') return 'warning';
-          if (kind === 'modified' && changes.some(c => c.field === 'Enabled')) return 'medium';
-          return 'info';
-        }
-      });
-      await recordDrift('Identity', 'Guest', driftEvents);
-
-      idData.syncHistory.push({
-        id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'external',
-        total: incoming.length, added, updated, errors: (payload.errors || []).length
-      });
-      await logSyncErrors('Identity', 'External access', payload.errors);
-      await saveIdData();
-      // New-account alert: fire only when there was a prior baseline (don't alert
-      // on the first-ever sync when every guest looks "new"). Snapshot dedupes.
-      if (newGuests.length && driftPrev.length) {
-        apiFetch('/api/db?action=entity-alert', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: `${newGuests.length} new external guest account(s)`,
-            lead: 'New B2B guest account(s) appeared since the last sync — review external access.',
-            lines: newGuests.slice(0, 50).map(g => `${g.displayName} (${g.mail || g.userPrincipalName || '—'})${g.companyName ? ' · ' + g.companyName : ''}`),
-            actor: currentUser.email
-          })
-        }).catch(e => console.warn('entity-alert failed:', e));
-        showToast(`⚠ ${newGuests.length} new guest account(s) — alert sent`);
-      }
-      return { total: incoming.length, added, updated, errors: payload.errors || [], newGuests: newGuests.length };
+      const p = await runIdentityAutoSync('guests');
+      if (p.newGuests) showToast(`⚠ ${p.newGuests} new guest account(s) — alert sent`);
+      return { total: p.total, added: p.added, updated: p.updated, newGuests: p.newGuests || 0, errors: [] };
     }
 
     async function syncGraphGuests() {
@@ -6837,46 +6660,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing app registrations from Microsoft Graph…');
       try {
-        const res = await apiFetch('/api/db?action=graph-apps');
-        if (!res.ok) throw new Error('Proxy returned ' + res.status);
-        const payload = await res.json();
-        if (payload.error) throw new Error(payload.error);
-        const incoming = payload.apps || [];
-        const now = new Date().toISOString();
-        idData.apps = idData.apps || [];
-        const driftPrev = idData.apps.map(a => ({ appObjectId: a.appObjectId, displayName: a.displayName, highRiskPermsStr: (a.highRiskPerms || []).join(','), credCount: a.secretCount + a.certCount }));
-        let added = 0, updated = 0;
-        const incomingIds = new Set(incoming.map(a => a.appObjectId));
-        for (const inc of incoming) {
-          const existing = idData.apps.find(a => a.appObjectId === inc.appObjectId);
-          if (existing) {
-            Object.assign(existing, inc, { compliance: existing.compliance === 'Stale' ? 'Needs Review' : existing.compliance, lastSyncedAt: now });
-            updated++;
-          } else {
-            idData.apps.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
-            added++;
-          }
-        }
-        for (const a of idData.apps) {
-          if (!incomingIds.has(a.appObjectId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
-        }
-        // Drift — new app, new high-risk permission, or new credential
-        const incForDrift = incoming.map(a => ({ appObjectId: a.appObjectId, displayName: a.displayName, highRiskPermsStr: (a.highRiskPerms || []).join(','), credCount: a.secretCount + a.certCount }));
-        await recordDrift('Identity', 'App', detectDrift({
-          existingList: driftPrev, incomingList: incForDrift,
-          keyFn: a => a.appObjectId, nameFn: a => a.displayName,
-          watchFields: [{ key: 'highRiskPermsStr', label: 'High-risk perms' }, { key: 'credCount', label: 'Credentials' }],
-          severityFn: (kind, inc, ex, changes) => {
-            if (kind === 'added') return 'medium';
-            if (kind === 'removed') return 'info';
-            if (changes && changes.some(c => c.field === 'High-risk perms')) return 'high';
-            return 'info';
-          }
-        }));
-        idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'apps', total: incoming.length, added, updated, errors: (payload.errors || []).length });
-        await logSyncErrors('Identity', 'App registrations', payload.errors);
-        await saveIdData();
-        showToast(`App sync complete: ${incoming.length} apps (${added} new)`);
+        const p = await runIdentityAutoSync('apps');
+        showToast(`App sync complete: ${p.total} apps (${p.added} new)`);
         renderIdAppsPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('App sync failed:', e);
@@ -7038,54 +6823,14 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const btn = document.getElementById('idAuthSyncBtn');
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing Conditional Access, MFA registration and member accounts…');
-      const now = new Date().toISOString();
-      const errs = [];
       try {
-        // Conditional Access
-        try {
-          const r = await apiFetch('/api/db?action=graph-ca-policies'); const p = await r.json();
-          if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
-          const prev = (idData.caPolicies || []).map(x => ({ policyId: x.policyId, displayName: x.displayName, state: x.state, requiresMfa: x.requiresMfa }));
-          idData.caPolicies = p.policies || [];
-          await recordDrift('Identity', 'CA Policy', detectDrift({
-            existingList: prev, incomingList: idData.caPolicies,
-            keyFn: x => x.policyId, nameFn: x => x.displayName,
-            watchFields: [{ key: 'state', label: 'State' }, { key: 'requiresMfa', label: 'Requires MFA' }],
-            severityFn: (kind, inc, ex, changes) => {
-              if (kind === 'removed') return 'medium';
-              if (kind === 'added') return 'info';
-              const st = changes.find(c => c.field === 'State'); if (st && /disabled/i.test(String(st.to))) return 'high';
-              const mfaC = changes.find(c => c.field === 'Requires MFA'); if (mfaC && String(mfaC.to) === 'false') return 'high';
-              return 'info';
-            }
-          }));
-        } catch (e) { errs.push('CA: ' + e.message); }
-        // MFA registration
-        try {
-          const r = await apiFetch('/api/db?action=graph-mfa'); const p = await r.json();
-          if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
-          idData.mfaSummary = { ...p.summary, syncedAt: now };
-        } catch (e) { errs.push('MFA: ' + e.message); }
-        // Internal member accounts
-        try {
-          const r = await apiFetch('/api/db?action=graph-members'); const p = await r.json();
-          if (!r.ok || p.error) throw new Error(p.error || ('HTTP ' + r.status));
-          const incoming = p.accounts || [];
-          const prev = (idData.memberAccounts || []).map(a => ({ accountId: a.accountId, displayName: a.displayName, accountEnabled: a.accountEnabled }));
-          idData.memberAccounts = incoming;
-          await recordDrift('Identity', 'Member', detectDrift({
-            existingList: prev, incomingList: incoming,
-            keyFn: a => a.accountId, nameFn: a => a.displayName,
-            watchFields: [{ key: 'accountEnabled', label: 'Enabled' }],
-            severityFn: (kind, inc, ex, changes) => kind === 'removed' ? 'info' : (changes && changes.some(c => c.field === 'Enabled') ? 'medium' : 'info')
-          }));
-        } catch (e) { errs.push('Members: ' + e.message); }
-
-        idData.syncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'authposture', total: (idData.caPolicies || []).length + (idData.memberAccounts || []).length, added: 0, updated: 0, errors: errs.length });
-        await logSyncErrors('Identity', 'Auth posture', errs);
-        await saveIdData();
+        const p = await runIdentityAutoSync('authposture');
+        const errs = p.errors || [];
         showToast(errs.length ? 'Auth posture synced with issues: ' + errs.join(' | ') : 'Auth posture synced');
         renderIdAuthPosturePage(document.getElementById('idPageContent'));
+      } catch (e) {
+        console.error('Auth posture sync failed:', e);
+        showToast('Auth posture sync failed — ' + e.message);
       } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Auth Posture'; } }
     }
 
@@ -7309,63 +7054,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing Azure role assignments…');
       try {
-        const res = await apiFetch('/api/db?action=azure-roles');
-        if (!res.ok) throw new Error('Proxy returned ' + res.status);
-        const payload = await res.json();
-        if (payload.error) throw new Error(payload.error);
-
-        const now = new Date().toISOString();
-        const incoming = payload.assignments || [];
-        // Safety: if the fetch returned nothing but we hold assignments, treat as a
-        // failed pull rather than marking everything Stale.
-        if (!incoming.length && (idData.roles || []).length) {
-          throw new Error('Sync returned 0 assignments — keeping existing data (check permissions / subscriptions)');
-        }
-        let added = 0, updated = 0;
-        const incomingIds = new Set(incoming.map(a => a.assignmentId));
-        const driftPrev = idData.roles.map(r => ({ assignmentId: r.assignmentId, principalName: r.principalName, roleName: r.roleName, scopeLevel: r.scopeLevel }));
-
-        for (const inc of incoming) {
-          const existing = idData.roles.find(r => r.assignmentId === inc.assignmentId);
-          if (existing) {
-            existing.principalName = inc.principalName;
-            existing.principalEmail = inc.principalEmail;
-            existing.principalType = inc.principalType;
-            existing.principalId = inc.principalId;
-            existing.roleName = inc.roleName;
-            existing.roleId = inc.roleId;
-            existing.scope = inc.scope;
-            existing.scopeLevel = inc.scopeLevel;
-            existing.resourceGroup = inc.resourceGroup;
-            existing.resource = inc.resource;
-            existing.subscriptionId = inc.subscriptionId;
-            existing.lastSyncedAt = now;
-            if (existing.compliance === 'Stale') existing.compliance = 'Needs Review';
-            updated++;
-          } else {
-            idData.roles.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now });
-            added++;
-          }
-        }
-        for (const r of idData.roles) {
-          if (!incomingIds.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
-        }
-
-        const _privRole = r => /owner|admin|contributor|user access administrator|global/i.test(String((r && r.roleName) || ''));
-        await recordDrift('Identity', 'Role', detectDrift({
-          existingList: driftPrev, incomingList: incoming,
-          keyFn: a => a.assignmentId, nameFn: a => `${a.principalName} → ${a.roleName}`,
-          watchFields: [{ key: 'roleName', label: 'Role' }, { key: 'scopeLevel', label: 'Scope' }],
-          severityFn: (kind, inc) => kind === 'added' ? (_privRole(inc) ? 'high' : (inc.scopeLevel === 'subscription' ? 'medium' : 'info')) : 'info'
-        }));
-
-        idData.rolesyncHistory = idData.rolesyncHistory || [];
-        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'arm', armTotal: incoming.length, armAdded: added, armUpdated: updated, errors: (payload.errors || []).length });
-        await logSyncErrors('Identity', 'Role assignments', payload.errors);
-
-        await saveIdData();
-        const errCount = (payload.errors || []).length;
-        showToast(`Assignments synced: ${incoming.length} (${added} new, ${updated} updated)${errCount ? ` ⚠️ ${errCount} error(s)` : ''}`);
+        const p = await runIdentityAutoSync('roles');
+        if (p.skipped) { showToast('Assignment sync: ' + p.skipped); }
+        else showToast(`Assignments synced: ${p.total} (${p.added} new, ${p.updated} updated)`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('Role assignment sync failed:', e);
@@ -7381,75 +7072,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing Entra directory roles…');
       try {
-        const res = await apiFetch('/api/db?action=azure-directory-roles');
-        if (!res.ok) throw new Error('Proxy returned ' + res.status);
-        const payload = await res.json();
-        if (payload.error) throw new Error(payload.error);
-
-        const now = new Date().toISOString();
-        const incomingDirRoles = payload.directoryRoles || [];
-        // Replace wholesale, preserving review state by the stable roleTemplateId
-        // (roleId now = role-definition id, so match on template to keep history).
-        const prevByTmpl = new Map((idData.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
-        const driftEvents = [];
-        const privAdditions = []; // new members added to PRIVILEGED roles → urgent ping
-        let dxAdded = 0, dxRemoved = 0, baselineRoles = 0;
-        idData.directoryRoles = incomingDirRoles.map(inc => {
-          const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
-          const hadPrior = Object.keys(prev).length > 0 && Array.isArray(prev.members);
-          if (hadPrior) baselineRoles++;
-          // Diff membership vs the prior snapshot (by member id)
-          const prevIds = new Set((prev.members || []).map(m => m.id));
-          const incIds = new Set((inc.members || []).map(m => m.id));
-          const addedM = (inc.members || []).filter(m => !prevIds.has(m.id));
-          const removedM = (prev.members || []).filter(m => !incIds.has(m.id));
-          let changes = prev.changes || null; // keep prior change note until reviewed
-          if (hadPrior && (addedM.length || removedM.length)) {
-            dxAdded += addedM.length; dxRemoved += removedM.length;
-            changes = { at: now, added: addedM.map(m => m.displayName || m.upn || m.id), removed: removedM.map(m => m.displayName || m.upn || m.id) };
-            for (const m of addedM) {
-              driftEvents.push({ kind: 'added', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'high' : 'info' });
-              if (inc.isPrivileged) privAdditions.push({ role: inc.roleName, member: m.displayName || m.upn || m.id, via: m.via || 'Direct' });
-            }
-            for (const m of removedM) driftEvents.push({ kind: 'removed', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, changes: [], severity: inc.isPrivileged ? 'medium' : 'info' });
-          }
-          // A privileged role whose membership changed since it was approved
-          // is forced back into review.
-          let compliance = prev.compliance || 'Needs Review';
-          if (hadPrior && (addedM.length || removedM.length) && inc.isPrivileged && compliance === 'Compliant') compliance = 'Needs Review';
-          return {
-            ...inc,
-            compliance,
-            lastReviewedAt: prev.lastReviewedAt,
-            lastReviewedBy: prev.lastReviewedBy,
-            memberStates: prev.memberStates || {},
-            changes,
-            createdAt: prev.createdAt || now,
-            lastSyncedAt: now
-          };
-        });
-        await recordDrift('Identity', 'Directory Role', driftEvents);
-
-        idData.rolesyncHistory = idData.rolesyncHistory || [];
-        idData.rolesyncHistory.push({ id: idGenId(), runAt: now, triggeredBy: currentUser.email, kind: 'directory', dirRolesTotal: incomingDirRoles.length, errors: (payload.errors || []).length });
-        await logSyncErrors('Identity', 'Directory roles', payload.errors);
-
-        await saveIdData();
-        // Urgent ping: new members added to privileged roles since last sync
-        if (privAdditions.length) {
-          apiFetch('/api/db?action=priv-role-alert', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ additions: privAdditions, actor: currentUser.email })
-          }).catch(e => console.warn('priv-role-alert failed:', e));
-          showToast(`⚠ ${privAdditions.length} new privileged role member(s) — alert sent`);
-        }
-        // Observability: record whether a baseline existed and what changed,
-        // so "is change-detection working?" is answerable from the Activity Log.
-        if (typeof logActivity === 'function') logActivity({ product: 'Identity', action: 'Directory sync', severity: privAdditions.length ? 'medium' : 'info', entityType: 'Directory Roles', detail: `${incomingDirRoles.length} roles · ${baselineRoles ? `+${dxAdded}/-${dxRemoved} membership changes` : 'baseline established (changes show next sync)'}` });
-        const errCount = (payload.errors || []).length;
-        const errMsg = errCount ? ` ⚠️ ${errCount} error(s): ${(payload.errors || []).map(e => e.error || e.role).slice(0, 2).join('; ')}` : '';
-        const changeMsg = baselineRoles === 0 ? ' — baseline set; changes show on next sync' : (dxAdded || dxRemoved) ? ` · +${dxAdded}/-${dxRemoved} since last sync` : ' · no membership changes';
-        showToast(`Directory roles synced: ${incomingDirRoles.length}${incomingDirRoles.length ? '' : ' (0 — check permissions)'}${changeMsg}.${errMsg}`);
+        const p = await runIdentityAutoSync('dirroles');
+        if (p.privAdditions) showToast(`⚠ ${p.privAdditions} new privileged role member(s) — alert sent`);
+        const chg = (p.added || p.removed) ? ` · +${p.added || 0}/-${p.removed || 0} since last sync` : '';
+        showToast(`Directory roles synced: ${p.dirRolesTotal}${chg}.`);
         renderIdRolesPage(document.getElementById('idPageContent'));
       } catch (e) {
         console.error('Directory roles sync failed:', e);
@@ -8170,18 +7796,13 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing sensitivity labels from Microsoft Graph…');
       try {
-        const res = await apiFetch('/api/db?action=graph-labels');
+        const res = await apiFetch('/api/db?action=labels-auto-sync');
         if (!res.ok) throw new Error('Proxy returned ' + res.status);
         const payload = await res.json();
         if (payload.error) throw new Error(payload.error);
-        ipData.labels = payload.labels || [];
-        const now = new Date().toISOString();
-        ipData.syncHistory = ipData.syncHistory || [];
-        ipData.syncHistory.push({ id: dlpGenId(), runAt: now, triggeredBy: currentUser.email, total: ipData.labels.length, errors: (payload.errors || []).length });
-        await logSyncErrors('DLP', 'Sensitivity labels', payload.errors);
-        if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Sync', severity: 'info', entityType: 'Sensitivity Labels', detail: ipData.labels.length + ' labels' });
-        await saveIpData();
-        showToast(`Synced ${ipData.labels.length} sensitivity labels`);
+        const stored = await IpStorage.load();
+        if (stored && stored.labels !== undefined) { ipData = stored; ipData.labels = ipData.labels || []; }
+        showToast(`Synced ${payload.total ?? ipData.labels.length} sensitivity labels`);
         renderIpPage(document.getElementById('dlpPageContent'));
       } catch (e) {
         console.error('Label sync failed:', e);
