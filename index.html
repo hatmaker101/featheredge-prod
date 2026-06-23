@@ -308,6 +308,17 @@
     .grid-form .hh-field { margin-bottom: 0; }
     .grid-form .full { grid-column: 1 / -1; }
   </style>
+  <script src="https://js.monitor.azure.com/scripts/b/ai.2.min.js"></script>
+  <script>
+    window.appInsights = new Microsoft.ApplicationInsights.ApplicationInsights({
+      config: {
+        connectionString: "InstrumentationKey=9b18c4f1-b53e-49ba-a591-19a91f3549ea;IngestionEndpoint=https://eastus-8.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus.livediagnostics.monitor.azure.com/;ApplicationId=cc5ef54e-51b1-4ea0-8876-820f0a19f7a0"
+      }
+    });
+    window.appInsights.loadAppInsights();
+    window.appInsights.trackPageView();
+    window.appInsights.addTelemetryInitializer(function(env) { env.tags['ai.cloud.role'] = 'featheredge-prod'; });
+  </script>
 </head>
 <body>
 
