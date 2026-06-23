@@ -2660,6 +2660,24 @@
     /* ============================================================
        SETTINGS PAGE
        ============================================================ */
+    function clearFirewallSection(section) {
+      if (!section) { showToast('Pick a section to delete'); return; }
+      let label, removed;
+      if (section === 'rules') {
+        label = 'all firewall rules'; removed = (data.rules || []).length;
+        if (!confirm(`Delete ${label}? Findings, change requests and reviews are kept.`)) return;
+        data.rules = [];
+      } else {
+        label = section + ' rules';
+        const before = (data.rules || []).length;
+        if (!confirm(`Delete ${label}? Findings, change requests and reviews are kept.`)) return;
+        data.rules = (data.rules || []).filter(r => r.platform !== section);
+        removed = before - data.rules.length;
+      }
+      if (typeof logActivity === 'function') logActivity({ product: 'Firewall', action: 'Section cleared', severity: 'info', entityType: 'Rules', detail: `${removed} ${label} deleted` });
+      saveData().then(() => { showToast(`Cleared ${removed} ${label}`); showPage('settings'); });
+    }
+
     function renderSettingsPage(c) {
       c.innerHTML = `
         <div class="section-title">Settings</div>
@@ -2721,7 +2739,20 @@
 
         <div class="hh-card">
           <div class="hh-card-header"><span class="hh-card-title">⚠️ Danger Zone</span></div>
-          <div style="margin-bottom: 16px;">
+          <div style="margin-bottom:16px;">
+            <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:6px;"><strong>Clear a specific section</strong> — removes only those rules; findings, change requests and reviews are kept.</p>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="fwClearSection" class="hh-select" style="width:220px;">
+                <option value="">— Select section —</option>
+                <option value="rules">All Firewall Rules</option>
+                <option value="Azure NSG">Azure NSG rules</option>
+                <option value="SentinelOne">SentinelOne rules</option>
+                <option value="Zscaler">Zscaler rules</option>
+              </select>
+              <button class="hh-btn hh-btn-danger" onclick="clearFirewallSection(document.getElementById('fwClearSection').value)">🗑️ Delete section</button>
+            </div>
+          </div>
+          <div style="margin-bottom: 16px;padding-top:12px;border-top:1px solid var(--hh-border-light);">
             <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:8px;"><strong>Wipe All Data</strong> — removes every rule, finding, change request, review, and sync history entry. Leaves you with an empty inventory ready for a fresh Azure sync.</p>
             <button class="hh-btn hh-btn-danger" onclick="wipeData()">🗑️ Wipe All Data</button>
           </div>
@@ -8630,6 +8661,20 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     /* ---- settings page ---- */
+    function clearDlpSection(section) {
+      if (section === 'policies') {
+        if (!confirm('Delete all DLP Policies? Findings and review history are kept.')) return;
+        dlpData.policies = [];
+        if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Section cleared', severity: 'info', entityType: 'DLP Policies', detail: 'Policy inventory deleted' });
+        saveDlpData().then(() => { showToast('DLP Policies cleared'); showDlpPage('dlp-settings'); });
+      } else if (section === 'labels') {
+        if (!confirm('Delete all Sensitivity Label / Information Protection data?')) return;
+        ipData.labels = []; ipData.imported = null; ipData.syncHistory = [];
+        if (typeof logActivity === 'function') logActivity({ product: 'DLP', action: 'Section cleared', severity: 'info', entityType: 'Sensitivity Labels', detail: 'Label data deleted' });
+        saveIpData().then(() => { showToast('Sensitivity Labels cleared'); showDlpPage('dlp-settings'); });
+      } else { showToast('Pick a section to delete'); }
+    }
+
     function renderDlpSettingsPage(c) {
       c.innerHTML = `
         <div class="section-title">DLP Audit Settings</div>
@@ -8648,7 +8693,19 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             Grant via ZIdentity → API Clients → the client used for ZIA sync → add <code>dlp.rule.read</code> scope.
           </p>
           <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
-            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear all DLP Audit data?')){dlpData={policies:[],findings:[],reviews:[],syncHistory:[],config:{nextFindingNumber:1}};saveDlpData();showDlpPage('dlp-dashboard');showToast('DLP data cleared');}">🗑️ Clear All DLP Data</button>
+            <div style="font-size:13px;font-weight:600;margin-bottom:6px;">Clear a specific section</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="dlpClearSection" class="hh-select" style="width:240px;">
+                <option value="">— Select section —</option>
+                <option value="policies">DLP Policies</option>
+                <option value="labels">Sensitivity Labels (Information Protection)</option>
+              </select>
+              <button class="hh-btn hh-btn-danger" onclick="clearDlpSection(document.getElementById('dlpClearSection').value)">🗑️ Delete section</button>
+            </div>
+            <p style="font-size:12px;color:var(--hh-text-light);margin-top:6px;">Removes that section's synced inventory only. Findings and review history are kept.</p>
+          </div>
+          <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--hh-border-light);">
+            <button class="hh-btn hh-btn-danger" onclick="if(confirm('Clear ALL DLP Audit data?')){dlpData={policies:[],findings:[],reviews:[],syncHistory:[],config:{nextFindingNumber:1}};saveDlpData();showDlpPage('dlp-dashboard');showToast('DLP data cleared');}">🗑️ Clear ALL DLP Data</button>
           </div>
         </div>
       `;
