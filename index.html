@@ -5012,6 +5012,194 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       }).join('')}</div>`;
     }
 
+    /* ---- Executive dashboard: modular sections the user can add/remove/reorder ----
+       Each section renders its own card(s) from a shared ctx. Layout (which
+       sections are on, and their order) persists per-browser in localStorage,
+       matching the other fe_* prefs. size:'half' cards get packed two-per-row. */
+    let execCustomizeOpen = false;
+
+    const EXEC_SECTIONS = [
+      { id: 'risk', name: 'Organizational Risk', desc: 'Org score + per-product risk bars', size: 'full', defaultOn: true, render: ctx => `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">⚠️ Organizational Risk</span><span class="hh-badge ${ctx.risk.orgLevel.cls}">${ctx.risk.orgLevel.label}</span></div>
+          <div style="display:flex;gap:28px;align-items:center;flex-wrap:wrap;">
+            <div style="text-align:center;min-width:90px;">
+              <div style="font-size:42px;font-weight:700;color:${ctx.risk.orgLevel.color};line-height:1;">${ctx.risk.org}</div>
+              <div style="font-size:11px;color:var(--hh-text-light);">org risk / 100</div>
+            </div>
+            <div style="flex:1;min-width:280px;display:flex;flex-direction:column;gap:8px;">
+              ${ctx.risk.products.map(pr => `
+                <div>
+                  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;"><span>${pr.name}</span><span style="color:${pr.level.color};font-weight:600;">${pr.score} · ${pr.level.label}</span></div>
+                  <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pr.score}%;height:100%;background:${pr.level.color};"></div></div>
+                </div>`).join('')}
+            </div>
+          </div>
+        </div>` },
+
+      { id: 'exposures', name: 'Critical Exposures', desc: 'Toxic combinations across identity data', size: 'full', defaultOn: true, render: ctx => `
+        <div class="hh-card" style="${ctx.combos.length ? 'border-left:4px solid var(--hh-danger,#dc2626);' : ''}">
+          <div class="hh-card-header"><span class="hh-card-title">🔥 Critical Exposures</span>${ctx.combos.length ? `<span class="hh-badge hh-badge-danger">${ctx.combos.length}</span>` : '<span class="hh-badge hh-badge-success">none</span>'}</div>
+          ${ctx.combos.length === 0
+            ? '<div style="font-size:13px;color:#15803d;">No toxic combinations detected across identity data 🎉</div>'
+            : `<div style="display:flex;flex-direction:column;gap:6px;">${ctx.combos.slice(0, 8).map(co => {
+                const sc = /critical/i.test(co.severity) ? 'hh-badge-danger' : /high/i.test(co.severity) ? 'hh-badge-danger' : 'hh-badge-warning';
+                return `<div onclick="navigateTo('${co.route || 'identity/id-roles'}')" style="display:flex;gap:8px;align-items:baseline;cursor:pointer;font-size:13px;padding:4px 0;border-bottom:1px solid var(--hh-border-light);">
+                  <span class="hh-badge ${sc}" style="text-transform:capitalize;flex:0 0 auto;">${escapeHtml(co.severity)}</span>
+                  <span><strong>${escapeHtml(co.title)}</strong> — <span style="color:var(--hh-text-light);">${escapeHtml(co.detail)}</span></span>
+                </div>`;
+              }).join('')}${ctx.combos.length > 8 ? `<div style="font-size:12px;color:var(--hh-text-light);">+${ctx.combos.length - 8} more</div>` : ''}</div>`}
+        </div>` },
+
+      { id: 'kpis', name: 'Key Metrics', desc: 'Compliance, findings, overdue reviews, drift', size: 'full', defaultOn: true, render: ctx => `
+        <div class="hh-grid hh-grid-4">
+          <div class="hh-card stat-card stat-mint">
+            <div class="stat-label">Compliance</div>
+            <div class="stat-value">${ctx.p.compliancePct}%</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${ctx.p.compliant} of ${ctx.p.totalEntities} items</div>
+          </div>
+          <div class="hh-card stat-card stat-danger" style="cursor:pointer;" onclick="showProduct('activity')">
+            <div class="stat-label">Open Findings</div>
+            <div class="stat-value">${ctx.p.openFindings}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${ctx.p.findingsByRisk.Critical} critical · ${ctx.p.findingsByRisk.High} high</div>
+          </div>
+          <div class="hh-card stat-card stat-warning" style="cursor:pointer;" onclick="showProduct('activity')">
+            <div class="stat-label">Reviews Overdue</div>
+            <div class="stat-value">${ctx.p.due.overdue.length}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${ctx.p.due.dueSoon.length} due soon</div>
+          </div>
+          <div class="hh-card stat-card stat-frost">
+            <div class="stat-label">High-Risk Drift (7d)</div>
+            <div class="stat-value">${ctx.p.driftHigh}</div>
+            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${ctx.p.unreadAlerts} unread alerts</div>
+          </div>
+        </div>` },
+
+      { id: 'posture', name: 'Posture by Product', desc: 'Per-product compliance buckets table', size: 'full', defaultOn: true, render: ctx => `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">Posture by Product</span></div>
+          <table class="hh-table">
+            <thead><tr><th>Product</th><th style="text-align:right;">Items</th><th style="text-align:right;">Compliant</th><th style="text-align:right;">Needs Review</th><th style="text-align:right;">Non-Compliant</th><th style="text-align:right;">Open Findings</th><th>Last Sync</th></tr></thead>
+            <tbody>${ctx.p.products.map(pr => `
+              <tr style="cursor:pointer;" onclick="showProduct('${pr.key}')">
+                <td><strong>${pr.name}</strong></td>
+                <td style="text-align:right;">${pr.buckets.total}</td>
+                <td style="text-align:right;color:#15803d;">${pr.buckets.compliant}</td>
+                <td style="text-align:right;color:#b45309;">${pr.buckets.needsReview}</td>
+                <td style="text-align:right;color:var(--hh-danger,#dc2626);">${pr.buckets.nonCompliant}</td>
+                <td style="text-align:right;">${pr.openFindings}</td>
+                <td style="font-size:12px;color:var(--hh-text-light);">${pr.lastSync ? fmtDate(pr.lastSync) : '—'}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>` },
+
+      { id: 'findings', name: 'Open Findings by Risk', desc: 'Risk breakdown + past-SLA + MTTR', size: 'half', defaultOn: true, render: ctx => `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">Open Findings by Risk</span></div>
+          <div style="display:flex;flex-direction:column;gap:10px;padding:8px 0;">
+            ${['Critical', 'High', 'Medium', 'Low'].map(r => {
+              const n = ctx.p.findingsByRisk[r];
+              const pct = ctx.p.openFindings ? Math.round(n / ctx.p.openFindings * 100) : 0;
+              return `<div>
+                <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px;"><span>${r}</span><strong>${n}</strong></div>
+                <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${ctx.riskColor[r]};"></div></div>
+              </div>`;
+            }).join('')}
+          </div>
+          <div style="display:flex;gap:24px;border-top:1px solid var(--hh-border-light);margin-top:8px;padding-top:10px;font-size:13px;">
+            <div><strong style="font-size:18px;color:${ctx.overdueF.length ? 'var(--hh-danger,#dc2626)' : 'inherit'};">${ctx.overdueF.length}</strong> past SLA</div>
+            <div><strong style="font-size:18px;">${ctx.mttr.avgDays != null ? ctx.mttr.avgDays + 'd' : '—'}</strong> mean time to remediate${ctx.mttr.count ? ` <span style="color:var(--hh-text-light);">(${ctx.mttr.count})</span>` : ''}</div>
+          </div>
+        </div>` },
+
+      { id: 'soc2', name: 'SOC 2 Control Coverage', desc: 'Trust-services control coverage map', size: 'half', defaultOn: true, render: ctx => `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">SOC 2 Control Coverage</span><span class="hh-badge hh-badge-neutral">${ctx.covered}/${SOC2_CONTROLS.length}</span></div>
+          <table class="hh-table">
+            <thead><tr><th>Control</th><th>Area</th><th>Status</th></tr></thead>
+            <tbody>${SOC2_CONTROLS.map(ctrl => {
+              let ok = false; try { ok = ctrl.covers(); } catch (e) {}
+              return `<tr style="cursor:pointer;" onclick="showProduct('${ctrl.slug}')">
+                <td><span class="mono">${ctrl.id}</span> ${escapeHtml(ctrl.name)}</td>
+                <td style="font-size:12px;text-transform:capitalize;">${ctrl.slug}</td>
+                <td>${ok ? '<span class="hh-badge hh-badge-success">Covered</span>' : '<span class="hh-badge hh-badge-warning">No data</span>'}</td>
+              </tr>`;
+            }).join('')}
+            </tbody>
+          </table>
+        </div>` },
+
+      { id: 'trends', name: 'Trends', desc: 'Risk / compliance / findings sparklines', size: 'half', defaultOn: true, render: ctx => `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">Trends (last 30 snapshots)</span></div>
+          <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:4px;">Org risk score</div>
+          ${_trendBars(postureHistory.snapshots, 'riskScore')}
+          <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Compliance %</div>
+          ${_trendBars(postureHistory.snapshots, 'compliancePct')}
+          <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Open findings</div>
+          ${_trendBars(postureHistory.snapshots, 'openFindings')}
+        </div>` },
+
+      { id: 'activity', name: 'Recent Critical Activity', desc: 'Latest high/critical events (off by default)', size: 'half', defaultOn: false, render: ctx => {
+        const rows = buildActivityFeed().filter(r => { const s = (r.severity || '').toLowerCase(); return s === 'critical' || s === 'high'; }).slice(0, 8);
+        return `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">🛎️ Recent Critical Activity</span><span class="hh-badge hh-badge-neutral">${rows.length}</span></div>
+          ${rows.length === 0
+            ? '<div style="font-size:13px;color:var(--hh-text-light);">No high or critical events recently.</div>'
+            : `<div style="display:flex;flex-direction:column;gap:6px;">${rows.map(r => `
+                <div style="display:flex;gap:8px;align-items:baseline;font-size:13px;padding:4px 0;border-bottom:1px solid var(--hh-border-light);">
+                  ${activitySeverityBadge(r.severity)}
+                  <span style="flex:1;"><strong>${escapeHtml(r.product)}</strong> · ${escapeHtml(r.action)} — <span style="color:var(--hh-text-light);">${escapeHtml(r.entity)}</span></span>
+                  <span style="color:var(--hh-text-light);white-space:nowrap;font-size:11px;">${fmtDate(r.ts)}</span>
+                </div>`).join('')}</div>`}
+        </div>`; } },
+
+      { id: 'freshness', name: 'Integration Freshness', desc: 'Per-source last-sync status (off by default)', size: 'half', defaultOn: false, render: ctx => {
+        const sources = [
+          { name: 'Firewall — Azure NSG', last: _lastSync(data.syncHistory, s => s.platform === 'Azure NSG') },
+          { name: 'Firewall — SentinelOne', last: _lastSync(data.syncHistory, s => s.platform === 'SentinelOne') },
+          { name: 'Firewall — Zscaler', last: _lastSync(data.syncHistory, s => s.platform === 'Zscaler') },
+          { name: 'Identity — Groups', last: _lastSync(idData.syncHistory, s => !s.kind) },
+          { name: 'Identity — Azure Roles', last: _lastSync(idData.rolesyncHistory, () => true) },
+          { name: 'Identity — External Access', last: _lastSync(idData.syncHistory, s => s.kind === 'external') },
+          { name: 'Identity — App Registrations', last: _lastSync(idData.syncHistory, s => s.kind === 'apps') },
+          { name: 'Identity — Auth Posture', last: _lastSync(idData.syncHistory, s => s.kind === 'authposture') },
+          { name: 'DLP — Policies', last: _lastSync(dlpData.syncHistory, () => true) }
+        ];
+        return `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">🔌 Integration Freshness</span></div>
+          <table class="hh-table">
+            <thead><tr><th>Source</th><th>Last Sync</th><th>Status</th></tr></thead>
+            <tbody>${sources.map(s => { const f = _freshness(s.last && s.last.runAt); return `<tr>
+              <td>${escapeHtml(s.name)}</td>
+              <td style="font-size:12px;color:var(--hh-text-light);">${s.last ? fmtDateTime(s.last.runAt) : '—'}</td>
+              <td><span class="hh-badge ${f.cls}">${f.label}</span></td>
+            </tr>`; }).join('')}</tbody>
+          </table>
+        </div>`; } }
+    ];
+
+    function getExecLayout() {
+      let saved = [];
+      try { saved = JSON.parse(localStorage.getItem('fe_exec_layout') || '[]'); } catch (e) {}
+      if (!Array.isArray(saved)) saved = [];
+      const known = id => EXEC_SECTIONS.some(d => d.id === id);
+      const seen = {};
+      const result = [];
+      saved.forEach(s => { if (s && s.id && known(s.id) && !seen[s.id]) { seen[s.id] = 1; result.push({ id: s.id, on: s.on !== false }); } });
+      // append any registry sections not yet in the saved layout (new features) at their default
+      EXEC_SECTIONS.forEach(d => { if (!seen[d.id]) result.push({ id: d.id, on: d.defaultOn !== false }); });
+      return result;
+    }
+    function setExecLayout(layout) { try { localStorage.setItem('fe_exec_layout', JSON.stringify(layout)); } catch (e) {} }
+    function execToggleSection(id) { const l = getExecLayout(); const it = l.find(x => x.id === id); if (it) it.on = !it.on; setExecLayout(l); renderExecDashboard(); }
+    function execMoveSection(id, dir) { const l = getExecLayout(); const i = l.findIndex(x => x.id === id); const j = i + dir; if (i < 0 || j < 0 || j >= l.length) return; const t = l[i]; l[i] = l[j]; l[j] = t; setExecLayout(l); renderExecDashboard(); }
+    function resetExecLayout() { try { localStorage.removeItem('fe_exec_layout'); } catch (e) {} showToast('Dashboard layout reset to default'); renderExecDashboard(); }
+    function toggleExecCustomize() { execCustomizeOpen = !execCustomizeOpen; renderExecDashboard(); }
+
     function renderExecDashboard() {
       const c = document.getElementById('execPageContent');
       if (!c) return;
@@ -5024,6 +5212,43 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
       const riskColor = { Critical: 'var(--hh-danger,#dc2626)', High: '#ea580c', Medium: '#b45309', Low: 'var(--hh-text-light,#888)' };
       const covered = SOC2_CONTROLS.filter(ctrl => { try { return ctrl.covers(); } catch (e) { return false; } }).length;
+      const ctx = { p, risk, combos, mttr, overdueF, riskColor, covered };
+
+      const layout = getExecLayout();
+      const defMap = {}; EXEC_SECTIONS.forEach(d => defMap[d.id] = d);
+
+      // Build body: pack consecutive half-width sections two-per-row.
+      let body = '';
+      let halves = [];
+      const flush = () => { if (halves.length) { body += `<div class="hh-grid hh-grid-2" style="margin-bottom:16px;">${halves.join('')}</div>`; halves = []; } };
+      let shown = 0;
+      layout.filter(it => it.on && defMap[it.id]).forEach(it => {
+        const d = defMap[it.id];
+        let out;
+        try { out = d.render(ctx); } catch (e) { out = `<div class="hh-card"><div style="color:var(--hh-danger,#dc2626);font-size:13px;">Section “${escapeHtml(d.name)}” failed to render.</div></div>`; }
+        shown++;
+        if (d.size === 'half') { halves.push(out); if (halves.length === 2) flush(); }
+        else { flush(); body += `<div style="margin-bottom:16px;">${out}</div>`; }
+      });
+      flush();
+      if (!shown) body = '<div class="hh-state" style="padding:48px;"><span>No sections enabled. Click ⚙️ Customize to add some.</span></div>';
+
+      const panel = execCustomizeOpen ? `
+        <div class="hh-card" style="margin-bottom:16px;background:var(--hh-bg-subtle,#f9fafb);border:1px dashed var(--hh-border,#ccc);">
+          <div class="hh-card-header"><span class="hh-card-title">⚙️ Customize Dashboard</span><button class="hh-btn" style="font-size:12px;padding:4px 10px;" onclick="resetExecLayout()">Reset to default</button></div>
+          <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:10px;">Show/hide sections and reorder them with ↑ ↓. Saved to this browser.</div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${layout.map((it, idx) => { const d = defMap[it.id]; if (!d) return ''; return `
+              <div style="display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--hh-border-light);border-radius:6px;background:var(--hh-bg,#fff);">
+                <label style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer;font-size:13px;">
+                  <input type="checkbox" ${it.on ? 'checked' : ''} onchange="execToggleSection('${it.id}')">
+                  <span><strong>${escapeHtml(d.name)}</strong>${d.desc ? ` <span style="color:var(--hh-text-light);">— ${escapeHtml(d.desc)}</span>` : ''}</span>
+                </label>
+                <button class="hh-btn" style="font-size:13px;padding:2px 9px;" ${idx === 0 ? 'disabled' : ''} onclick="execMoveSection('${it.id}',-1)">↑</button>
+                <button class="hh-btn" style="font-size:13px;padding:2px 9px;" ${idx === layout.length - 1 ? 'disabled' : ''} onclick="execMoveSection('${it.id}',1)">↓</button>
+              </div>`; }).join('')}
+          </div>
+        </div>` : '';
 
       c.innerHTML = `
         <div class="hh-toolbar">
@@ -5031,128 +5256,14 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             <span class="section-title" style="margin-bottom:0;">Executive Dashboard</span>
           </div>
           <div class="hh-toolbar-group">
+            <button class="hh-btn ${execCustomizeOpen ? 'hh-btn-primary' : ''}" onclick="toggleExecCustomize()">⚙️ Customize</button>
             <button class="hh-btn" onclick="exportExecCsv()">📤 Export summary</button>
             <button class="hh-btn" onclick="window.print()">🖨️ Print / PDF</button>
           </div>
         </div>
         <div class="section-sub">Cross-product security posture for leadership and auditors — generated ${fmtDateTime(new Date().toISOString())}.</div>
-
-        <div class="hh-card" style="margin-bottom:16px;">
-          <div class="hh-card-header"><span class="hh-card-title">⚠️ Organizational Risk</span><span class="hh-badge ${risk.orgLevel.cls}">${risk.orgLevel.label}</span></div>
-          <div style="display:flex;gap:28px;align-items:center;flex-wrap:wrap;">
-            <div style="text-align:center;min-width:90px;">
-              <div style="font-size:42px;font-weight:700;color:${risk.orgLevel.color};line-height:1;">${risk.org}</div>
-              <div style="font-size:11px;color:var(--hh-text-light);">org risk / 100</div>
-            </div>
-            <div style="flex:1;min-width:280px;display:flex;flex-direction:column;gap:8px;">
-              ${risk.products.map(pr => `
-                <div>
-                  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;"><span>${pr.name}</span><span style="color:${pr.level.color};font-weight:600;">${pr.score} · ${pr.level.label}</span></div>
-                  <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pr.score}%;height:100%;background:${pr.level.color};"></div></div>
-                </div>`).join('')}
-            </div>
-          </div>
-        </div>
-
-        <div class="hh-card" style="margin-bottom:16px;${combos.length ? 'border-left:4px solid var(--hh-danger,#dc2626);' : ''}">
-          <div class="hh-card-header"><span class="hh-card-title">🔥 Critical Exposures</span>${combos.length ? `<span class="hh-badge hh-badge-danger">${combos.length}</span>` : '<span class="hh-badge hh-badge-success">none</span>'}</div>
-          ${combos.length === 0
-            ? '<div style="font-size:13px;color:#15803d;">No toxic combinations detected across identity data 🎉</div>'
-            : `<div style="display:flex;flex-direction:column;gap:6px;">${combos.slice(0, 8).map(co => {
-                const sc = /critical/i.test(co.severity) ? 'hh-badge-danger' : /high/i.test(co.severity) ? 'hh-badge-danger' : 'hh-badge-warning';
-                return `<div onclick="navigateTo('${co.route || 'identity/id-roles'}')" style="display:flex;gap:8px;align-items:baseline;cursor:pointer;font-size:13px;padding:4px 0;border-bottom:1px solid var(--hh-border-light);">
-                  <span class="hh-badge ${sc}" style="text-transform:capitalize;flex:0 0 auto;">${escapeHtml(co.severity)}</span>
-                  <span><strong>${escapeHtml(co.title)}</strong> — <span style="color:var(--hh-text-light);">${escapeHtml(co.detail)}</span></span>
-                </div>`;
-              }).join('')}${combos.length > 8 ? `<div style="font-size:12px;color:var(--hh-text-light);">+${combos.length - 8} more</div>` : ''}</div>`}
-        </div>
-
-        <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
-          <div class="hh-card stat-card stat-mint">
-            <div class="stat-label">Compliance</div>
-            <div class="stat-value">${p.compliancePct}%</div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.compliant} of ${p.totalEntities} items</div>
-          </div>
-          <div class="hh-card stat-card stat-danger" style="cursor:pointer;" onclick="showProduct('activity')">
-            <div class="stat-label">Open Findings</div>
-            <div class="stat-value">${p.openFindings}</div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.findingsByRisk.Critical} critical · ${p.findingsByRisk.High} high</div>
-          </div>
-          <div class="hh-card stat-card stat-warning" style="cursor:pointer;" onclick="showProduct('activity')">
-            <div class="stat-label">Reviews Overdue</div>
-            <div class="stat-value">${p.due.overdue.length}</div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.due.dueSoon.length} due soon</div>
-          </div>
-          <div class="hh-card stat-card stat-frost">
-            <div class="stat-label">High-Risk Drift (7d)</div>
-            <div class="stat-value">${p.driftHigh}</div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${p.unreadAlerts} unread alerts</div>
-          </div>
-        </div>
-
-        <div class="hh-grid hh-grid-2" style="margin-bottom:16px;">
-          <div class="hh-card">
-            <div class="hh-card-header"><span class="hh-card-title">Posture by Product</span></div>
-            <table class="hh-table">
-              <thead><tr><th>Product</th><th style="text-align:right;">Items</th><th style="text-align:right;">Compliant</th><th style="text-align:right;">Needs Review</th><th style="text-align:right;">Non-Compliant</th><th style="text-align:right;">Open Findings</th><th>Last Sync</th></tr></thead>
-              <tbody>${p.products.map(pr => `
-                <tr style="cursor:pointer;" onclick="showProduct('${pr.key}')">
-                  <td><strong>${pr.name}</strong></td>
-                  <td style="text-align:right;">${pr.buckets.total}</td>
-                  <td style="text-align:right;color:#15803d;">${pr.buckets.compliant}</td>
-                  <td style="text-align:right;color:#b45309;">${pr.buckets.needsReview}</td>
-                  <td style="text-align:right;color:var(--hh-danger,#dc2626);">${pr.buckets.nonCompliant}</td>
-                  <td style="text-align:right;">${pr.openFindings}</td>
-                  <td style="font-size:12px;color:var(--hh-text-light);">${pr.lastSync ? fmtDate(pr.lastSync) : '—'}</td>
-                </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>
-          <div class="hh-card">
-            <div class="hh-card-header"><span class="hh-card-title">Open Findings by Risk</span></div>
-            <div style="display:flex;flex-direction:column;gap:10px;padding:8px 0;">
-              ${['Critical', 'High', 'Medium', 'Low'].map(r => {
-                const n = p.findingsByRisk[r];
-                const pct = p.openFindings ? Math.round(n / p.openFindings * 100) : 0;
-                return `<div>
-                  <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px;"><span>${r}</span><strong>${n}</strong></div>
-                  <div style="background:var(--hh-border-light,#eee);height:8px;border-radius:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:${riskColor[r]};"></div></div>
-                </div>`;
-              }).join('')}
-            </div>
-            <div style="display:flex;gap:24px;border-top:1px solid var(--hh-border-light);margin-top:8px;padding-top:10px;font-size:13px;">
-              <div><strong style="font-size:18px;color:${overdueF.length ? 'var(--hh-danger,#dc2626)' : 'inherit'};">${overdueF.length}</strong> past SLA</div>
-              <div><strong style="font-size:18px;">${mttr.avgDays != null ? mttr.avgDays + 'd' : '—'}</strong> mean time to remediate${mttr.count ? ` <span style="color:var(--hh-text-light);">(${mttr.count})</span>` : ''}</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="hh-grid hh-grid-2" style="margin-bottom:16px;">
-          <div class="hh-card">
-            <div class="hh-card-header"><span class="hh-card-title">SOC 2 Control Coverage</span><span class="hh-badge hh-badge-neutral">${covered}/${SOC2_CONTROLS.length}</span></div>
-            <table class="hh-table">
-              <thead><tr><th>Control</th><th>Area</th><th>Status</th></tr></thead>
-              <tbody>${SOC2_CONTROLS.map(ctrl => {
-                let ok = false; try { ok = ctrl.covers(); } catch (e) {}
-                return `<tr style="cursor:pointer;" onclick="showProduct('${ctrl.slug}')">
-                  <td><span class="mono">${ctrl.id}</span> ${escapeHtml(ctrl.name)}</td>
-                  <td style="font-size:12px;text-transform:capitalize;">${ctrl.slug}</td>
-                  <td>${ok ? '<span class="hh-badge hh-badge-success">Covered</span>' : '<span class="hh-badge hh-badge-warning">No data</span>'}</td>
-                </tr>`;
-              }).join('')}
-              </tbody>
-            </table>
-          </div>
-          <div class="hh-card">
-            <div class="hh-card-header"><span class="hh-card-title">Trends (last 30 snapshots)</span></div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:4px;">Org risk score</div>
-            ${_trendBars(postureHistory.snapshots, 'riskScore')}
-            <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Compliance %</div>
-            ${_trendBars(postureHistory.snapshots, 'compliancePct')}
-            <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Open findings</div>
-            ${_trendBars(postureHistory.snapshots, 'openFindings')}
-          </div>
-        </div>
+        ${panel}
+        ${body}
       `;
     }
 
