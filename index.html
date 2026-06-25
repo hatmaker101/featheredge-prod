@@ -3031,12 +3031,12 @@
               <div style="overflow-x:auto;">
                 <table class="hh-table">
                   <thead><tr>
-                    <th>Date</th><th>Platform</th><th>Source</th><th>Added</th><th>Updated</th><th>Stale</th><th>Triggered By</th>
+                    <th>Date &amp; Time</th><th>Platform</th><th>Source</th><th>Added</th><th>Updated</th><th>Stale</th><th>Triggered By</th>
                   </tr></thead>
                   <tbody>
                     ${[...data.syncHistory].sort((a,b) => new Date(b.runAt) - new Date(a.runAt)).map(s => `
                       <tr>
-                        <td style="white-space:nowrap;">${fmtDate(s.runAt)}</td>
+                        <td style="white-space:nowrap;">${fmtDateTime(s.runAt)}</td>
                         <td><span class="platform-pill ${platformClass(s.platform)}">${platformShort(s.platform)}</span></td>
                         <td>${escapeHtml(s.source)}</td>
                         <td><strong style="color:var(--hh-mint);">+${s.added}</strong></td>
@@ -6032,10 +6032,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           ${history.length === 0
             ? '<div class="hh-state" style="padding:24px;"><span>No syncs yet.</span></div>'
             : `<table class="hh-table">
-                <thead><tr><th>Date</th><th>Source</th><th>Triggered By</th><th>Records</th><th>Added</th><th>Updated</th></tr></thead>
+                <thead><tr><th>Date &amp; Time</th><th>Source</th><th>Triggered By</th><th>Records</th><th>Added</th><th>Updated</th></tr></thead>
                 <tbody>${history.map(s=>`
                   <tr>
-                    <td>${fmtDate(s.runAt)}</td>
+                    <td style="white-space:nowrap;">${fmtDateTime(s.runAt)}</td>
                     <td>${s.kind === 'external' ? 'Guests' : 'Groups'}</td>
                     <td>${escapeHtml(s.triggeredBy||'—')}</td>
                     <td style="text-align:right;">${s.total??'—'}</td>
@@ -8177,10 +8177,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           ${history.length === 0
             ? '<div class="hh-state" style="padding:24px;"><span>No syncs yet.</span></div>'
             : `<table class="hh-table">
-                <thead><tr><th>Date</th><th>Source</th><th>Added</th><th>Updated</th><th>Stale</th><th>By</th></tr></thead>
+                <thead><tr><th>Date &amp; Time</th><th>Source</th><th>Added</th><th>Updated</th><th>Stale</th><th>By</th></tr></thead>
                 <tbody>${history.map(s => `
                   <tr>
-                    <td style="white-space:nowrap;">${fmtDate(s.runAt)}</td>
+                    <td style="white-space:nowrap;">${fmtDateTime(s.runAt)}</td>
                     <td style="font-size:12px;">${escapeHtml(s.source||'—')}</td>
                     <td style="text-align:right;">${s.added??'—'}</td>
                     <td style="text-align:right;">${s.updated??'—'}</td>
