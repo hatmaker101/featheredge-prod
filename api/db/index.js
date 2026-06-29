@@ -2456,9 +2456,27 @@ async function handleDirectoryRolesSync(context) {
 // PIM/Azure-portal access to managed company devices. Uses the directory device
 // read the app already has — no Intune (DeviceManagement*) permission needed.
 //
-// Body: { users: [{ id, displayName, upn }] }  (id = user object id / GUID)
-// Returns: { assignments: [{ userId, displayName, upn, devices:[...], error? }], errors, syncedAt }
+// Privileged roles are held by dedicated *admin* accounts that own no devices;
+// the devices belong to the person's normal account. Admin UPNs here use a
+// ".admin" suffix on the local part with the same domain (e.g.
+// john.doe.admin@co.com -> john.doe@co.com), so we also pull devices from the
+// derived companion account and label their source.
+//
+// Body: { users: [{ id, displayName, upn }] }  (id = admin user object id / GUID)
+// Returns: { assignments: [{ userId, displayName, upn, companionUpn, companionResolved, devices:[...], error? }], errors, syncedAt }
 const PIM_DEVICE_SELECT = '$select=id,deviceId,displayName,operatingSystem,operatingSystemVersion,trustType,isCompliant,isManaged,accountEnabled,approximateLastSignInDateTime,manufacturer,model,enrollmentProfileName';
+
+// Map an admin UPN to its companion normal-account UPN by stripping a trailing
+// admin token from the local part (".admin"/"-admin"/"_admin"), keeping the
+// domain. Returns '' when the UPN doesn't match the admin pattern.
+function deriveCompanionUpn(adminUpn) {
+  const at = (adminUpn || '').lastIndexOf('@');
+  if (at < 1) return '';
+  const local = adminUpn.slice(0, at);
+  const domain = adminUpn.slice(at); // includes '@'
+  const m = local.match(/^(.+?)[._-]admin$/i);
+  return m ? m[1] + domain : '';
+}
 
 async function fetchUserDevices(token, userId) {
   const safe = encodeURIComponent(userId);
@@ -2512,13 +2530,30 @@ async function handlePimDeviceAssignments(context, req) {
     async function worker() {
       while (idx < rawUsers.length) {
         const u = rawUsers[idx++];
-        try {
-          const devices = await fetchUserDevices(token, u.id);
-          assignments.push({ userId: u.id, displayName: u.displayName || '', upn: u.upn || '', devices });
-        } catch (e) {
-          assignments.push({ userId: u.id, displayName: u.displayName || '', upn: u.upn || '', devices: [], error: e.message });
-          errors.push({ user: u.upn || u.displayName || u.id, error: e.message });
+        const rec = { userId: u.id, displayName: u.displayName || '', upn: u.upn || '', companionUpn: '', companionResolved: false, devices: [] };
+        const byId = new Map();
+        const collect = (list, source) => {
+          for (const d of (list || [])) { if (d.id && !byId.has(d.id)) byId.set(d.id, { ...d, source }); }
+        };
+        // 1) the admin account's own devices (usually none, but check)
+        try { collect(await fetchUserDevices(token, u.id), 'admin'); }
+        catch (e) { rec.error = e.message; errors.push({ user: u.upn || u.displayName || u.id, error: e.message }); }
+        // 2) the companion normal account (where the devices actually live)
+        const companion = deriveCompanionUpn(u.upn);
+        if (companion && companion.toLowerCase() !== (u.upn || '').toLowerCase()) {
+          rec.companionUpn = companion;
+          try {
+            collect(await fetchUserDevices(token, companion), 'companion');
+            rec.companionResolved = true;
+          } catch (e) {
+            // 404 = companion account doesn't exist under the assumed convention;
+            // record softly rather than failing the user.
+            const notFound = /404|ResourceNotFound|does not exist|Request_ResourceNotFound/i.test(e.message || '');
+            if (!notFound) errors.push({ user: companion, error: e.message });
+          }
         }
+        rec.devices = [...byId.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
+        assignments.push(rec);
       }
     }
     await Promise.all(Array.from({ length: Math.min(POOL, rawUsers.length || 1) }, worker));
