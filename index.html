@@ -5819,6 +5819,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         idData.caPolicies = idData.caPolicies || [];
         idData.mfaSummary = idData.mfaSummary || null;
         idData.memberAccounts = idData.memberAccounts || [];
+        idData.pimDevices = idData.pimDevices || null;
+        idData.pimDeviceAliases = idData.pimDeviceAliases || {};
         idData.syncHistory = idData.syncHistory || [];
         idData.rolesyncHistory = idData.rolesyncHistory || [];
         idData.config = idData.config || { nextFindingNumber: 1 };
