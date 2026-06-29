@@ -2448,6 +2448,91 @@ async function handleDirectoryRolesSync(context) {
   }
 }
 
+// PIM device assignments — for the users the client identifies as PIM-eligible
+// members of privileged directory roles, pull their Entra-registered/owned device
+// objects. The directory device object carries exactly the attributes a
+// Conditional Access "filter for devices" rule keys on (deviceId, trustType,
+// isCompliant, isManaged, model, etc.), so this feeds the CA policy that limits
+// PIM/Azure-portal access to managed company devices. Uses the directory device
+// read the app already has — no Intune (DeviceManagement*) permission needed.
+//
+// Body: { users: [{ id, displayName, upn }] }  (id = user object id / GUID)
+// Returns: { assignments: [{ userId, displayName, upn, devices:[...], error? }], errors, syncedAt }
+const PIM_DEVICE_SELECT = '$select=id,deviceId,displayName,operatingSystem,operatingSystemVersion,trustType,isCompliant,isManaged,accountEnabled,approximateLastSignInDateTime,manufacturer,model,enrollmentProfileName';
+
+async function fetchUserDevices(token, userId) {
+  const safe = encodeURIComponent(userId);
+  // The cast segment (/microsoft.graph.device) lets us $select device-specific
+  // props off the registeredDevices/ownedDevices directoryObject navigation.
+  const regUrl = 'https://graph.microsoft.com/v1.0/users/' + safe + '/registeredDevices/microsoft.graph.device?' + PIM_DEVICE_SELECT + '&$top=100';
+  const ownUrl = 'https://graph.microsoft.com/v1.0/users/' + safe + '/ownedDevices/microsoft.graph.device?' + PIM_DEVICE_SELECT + '&$top=100';
+  const [registered, owned] = await Promise.all([
+    graphGetAllPages(token, regUrl),
+    graphGetAllPages(token, ownUrl)
+  ]);
+  const byId = new Map();
+  const merge = (list, isOwned) => {
+    for (const d of (list || [])) {
+      const key = d.id || d.deviceId || d.displayName;
+      if (!key) continue;
+      const prev = byId.get(key);
+      byId.set(key, {
+        id: d.id || '',
+        deviceId: d.deviceId || '',          // Entra device id — the CA filter key
+        displayName: d.displayName || '(unnamed device)',
+        operatingSystem: d.operatingSystem || '',
+        operatingSystemVersion: d.operatingSystemVersion || '',
+        trustType: d.trustType || '',        // AzureAd | ServerAd (Hybrid) | Workplace (BYOD)
+        isCompliant: d.isCompliant === true,
+        isManaged: d.isManaged === true,
+        accountEnabled: d.accountEnabled !== false,
+        approximateLastSignInDateTime: d.approximateLastSignInDateTime || '',
+        manufacturer: d.manufacturer || '',
+        model: d.model || '',
+        enrollmentProfileName: d.enrollmentProfileName || '',
+        registered: isOwned ? (prev ? prev.registered : false) : true,
+        owned: isOwned ? true : (prev ? prev.owned : false)
+      });
+    }
+  };
+  merge(registered, false);
+  merge(owned, true);
+  return [...byId.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+async function handlePimDeviceAssignments(context, req) {
+  try {
+    const rawUsers = ((req.body && req.body.users) || []).filter(u => u && u.id).slice(0, 200);
+    const token = await getGraphToken();
+    const errors = [];
+    const assignments = [];
+    // Bounded concurrency keeps ~N*2 Graph calls inside the SWA request budget.
+    const POOL = 6;
+    let idx = 0;
+    async function worker() {
+      while (idx < rawUsers.length) {
+        const u = rawUsers[idx++];
+        try {
+          const devices = await fetchUserDevices(token, u.id);
+          assignments.push({ userId: u.id, displayName: u.displayName || '', upn: u.upn || '', devices });
+        } catch (e) {
+          assignments.push({ userId: u.id, displayName: u.displayName || '', upn: u.upn || '', devices: [], error: e.message });
+          errors.push({ user: u.upn || u.displayName || u.id, error: e.message });
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(POOL, rawUsers.length || 1) }, worker));
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assignments, errors, syncedAt: new Date().toISOString() })
+    };
+  } catch (e) {
+    context.log.error('PIM device assignments sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 // Pure merge — mirrors the client's mergeRules() in index.html.
 // Mutates store in place; returns counts.
 function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
@@ -3471,6 +3556,14 @@ module.exports = async function (context, req) {
       }
       if (action === 'azure-directory-roles') {
         await handleDirectoryRolesSync(context);
+        return;
+      }
+      if (action === 'pim-device-assignments') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') {
+          context.res = { status: 405, body: { error: 'pim-device-assignments action requires POST' } };
+          return;
+        }
+        await handlePimDeviceAssignments(context, req);
         return;
       }
       if (action === 'graph-apps') {
