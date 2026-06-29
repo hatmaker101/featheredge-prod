@@ -2561,8 +2561,12 @@ async function handlePimDeviceAssignments(context, req) {
         // 1) the admin account's own devices (usually none, but check)
         try { collect(await fetchUserDevices(token, u.id), 'admin'); }
         catch (e) { rec.error = e.message; errors.push({ user: u.upn || u.displayName || u.id, error: e.message }); }
-        // 2) the companion normal account (where the devices actually live)
-        const companion = deriveCompanionUpn(u.upn, primaryDomain);
+        // 2) the companion normal account (where the devices actually live).
+        // An explicit per-user override (from the UI mapping editor) wins over
+        // the derived UPN — needed when the admin account uses a nickname/short
+        // form that can't be derived (e.g. zak.slovak.admin -> zakarey.slovak).
+        const override = (u.companionOverride || '').trim();
+        const companion = override || deriveCompanionUpn(u.upn, primaryDomain);
         if (companion && companion.toLowerCase() !== (u.upn || '').toLowerCase()) {
           rec.companionUpn = companion;
           try {
