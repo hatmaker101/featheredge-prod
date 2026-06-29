@@ -2457,25 +2457,47 @@ async function handleDirectoryRolesSync(context) {
 // read the app already has — no Intune (DeviceManagement*) permission needed.
 //
 // Privileged roles are held by dedicated *admin* accounts that own no devices;
-// the devices belong to the person's normal account. Admin UPNs here use a
-// ".admin" suffix on the local part with the same domain (e.g.
-// john.doe.admin@co.com -> john.doe@co.com), so we also pull devices from the
-// derived companion account and label their source.
+// the devices belong to the person's normal account. Admin accounts live on the
+// tenant's initial *.onmicrosoft.com domain (and may carry a ".admin" suffix),
+// while the normal account lives on the primary verified domain (e.g.
+// wesley.hatmaker@contoso.onmicrosoft.com -> wesley.hatmaker@contoso.com). So we
+// strip any admin suffix AND swap to the primary domain, then pull devices from
+// the derived companion account and label their source.
 //
 // Body: { users: [{ id, displayName, upn }] }  (id = admin user object id / GUID)
 // Returns: { assignments: [{ userId, displayName, upn, companionUpn, companionResolved, devices:[...], error? }], errors, syncedAt }
 const PIM_DEVICE_SELECT = '$select=id,deviceId,displayName,operatingSystem,operatingSystemVersion,trustType,isCompliant,isManaged,accountEnabled,approximateLastSignInDateTime,manufacturer,model,enrollmentProfileName';
 
-// Map an admin UPN to its companion normal-account UPN by stripping a trailing
-// admin token from the local part (".admin"/"-admin"/"_admin"), keeping the
-// domain. Returns '' when the UPN doesn't match the admin pattern.
-function deriveCompanionUpn(adminUpn) {
+// The tenant's primary (default, non-initial) verified domain — the domain the
+// normal device-owning accounts use. Discovered from Graph /organization so it
+// isn't hardcoded; overridable via PIM_COMPANION_DOMAIN. Cached per process.
+let _pimPrimaryDomain;
+async function getPrimaryDomain(token) {
+  if (_pimPrimaryDomain !== undefined) return _pimPrimaryDomain;
+  if (process.env.PIM_COMPANION_DOMAIN) { _pimPrimaryDomain = process.env.PIM_COMPANION_DOMAIN.toLowerCase(); return _pimPrimaryDomain; }
+  try {
+    const orgs = await graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/organization?$select=verifiedDomains');
+    const domains = ((orgs[0] && orgs[0].verifiedDomains) || []).map(d => ({ name: (d.name || '').toLowerCase(), isDefault: d.isDefault, isInitial: d.isInitial }));
+    const nonInitial = domains.filter(d => d.name && !d.isInitial);
+    const pick = nonInitial.find(d => d.isDefault) || nonInitial[0] || domains.find(d => d.isDefault) || domains[0];
+    _pimPrimaryDomain = pick ? pick.name : '';
+  } catch (e) { _pimPrimaryDomain = ''; }
+  return _pimPrimaryDomain;
+}
+
+// Map an admin UPN to its companion normal-account UPN: strip a trailing admin
+// token from the local part (".admin"/"-admin"/"_admin") and swap to the
+// primary domain. Returns '' when the result equals the admin UPN (i.e. it's
+// already the normal account) or the UPN is malformed.
+function deriveCompanionUpn(adminUpn, primaryDomain) {
   const at = (adminUpn || '').lastIndexOf('@');
   if (at < 1) return '';
-  const local = adminUpn.slice(0, at);
-  const domain = adminUpn.slice(at); // includes '@'
+  let local = adminUpn.slice(0, at);
+  const adminDomain = adminUpn.slice(at + 1);
   const m = local.match(/^(.+?)[._-]admin$/i);
-  return m ? m[1] + domain : '';
+  if (m) local = m[1];
+  const companion = local + '@' + (primaryDomain || adminDomain);
+  return companion.toLowerCase() === adminUpn.toLowerCase() ? '' : companion;
 }
 
 async function fetchUserDevices(token, userId) {
@@ -2522,6 +2544,7 @@ async function handlePimDeviceAssignments(context, req) {
   try {
     const rawUsers = ((req.body && req.body.users) || []).filter(u => u && u.id).slice(0, 200);
     const token = await getGraphToken();
+    const primaryDomain = await getPrimaryDomain(token);
     const errors = [];
     const assignments = [];
     // Bounded concurrency keeps ~N*2 Graph calls inside the SWA request budget.
@@ -2539,7 +2562,7 @@ async function handlePimDeviceAssignments(context, req) {
         try { collect(await fetchUserDevices(token, u.id), 'admin'); }
         catch (e) { rec.error = e.message; errors.push({ user: u.upn || u.displayName || u.id, error: e.message }); }
         // 2) the companion normal account (where the devices actually live)
-        const companion = deriveCompanionUpn(u.upn);
+        const companion = deriveCompanionUpn(u.upn, primaryDomain);
         if (companion && companion.toLowerCase() !== (u.upn || '').toLowerCase()) {
           rec.companionUpn = companion;
           try {
