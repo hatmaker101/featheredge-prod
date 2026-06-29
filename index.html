@@ -7499,9 +7499,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function pimTrustLabel(t) {
       return t === 'AzureAd' ? 'Entra joined' : t === 'ServerAd' ? 'Hybrid joined' : t === 'Workplace' ? 'Registered (BYOD)' : (t || '—');
     }
-    // A device that would satisfy a "require compliant or hybrid-joined device"
-    // CA grant — i.e. a candidate "company device" for the allowlist.
-    function pimDeviceQualifies(d) { return !!d && (d.isCompliant === true || d.trustType === 'ServerAd'); }
 
     async function syncPimDeviceAssignments() {
       const btn = document.getElementById('pimDevSyncBtn');
@@ -7529,8 +7526,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         }
         await saveIdData();
         renderPimDevicesPage(document.getElementById('idPageContent'));
-        const atRisk = users.filter(u => !(byUser[u.id]?.devices || []).some(pimDeviceQualifies)).length;
-        showToast(`Device assignments synced for ${users.length} user(s)${atRisk ? ` · ⚠ ${atRisk} with no qualifying company device` : ''}.`);
+        const atRisk = users.filter(u => !(byUser[u.id]?.devices || []).length).length;
+        showToast(`Device assignments synced for ${users.length} user(s)${atRisk ? ` · ⚠ ${atRisk} with no device assigned` : ''}.`);
       } catch (e) {
         console.error('PIM device sync failed:', e);
         showToast('PIM device sync failed — ' + e.message);
@@ -7566,16 +7563,17 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const byUser = (pim && pim.byUser) || {};
       const haveRoles = (idData.directoryRoles || []).length > 0;
 
-      // Summary metrics
+      // Summary metrics — the signal that matters here is simply whether a
+      // privileged PIM user has any device assigned, not its compliance state.
       const synced = users.filter(u => byUser[u.id]);
-      const atRisk = synced.filter(u => !((byUser[u.id] || {}).devices || []).some(pimDeviceQualifies));
-      const qualifyingDevices = new Set();
-      for (const u of synced) for (const d of ((byUser[u.id] || {}).devices || [])) if (pimDeviceQualifies(d) && d.deviceId) qualifyingDevices.add(d.deviceId);
+      const atRisk = synced.filter(u => !((byUser[u.id] || {}).devices || []).length);
+      const distinctDevices = new Set();
+      for (const u of synced) for (const d of ((byUser[u.id] || {}).devices || [])) if (d.deviceId) distinctDevices.add(d.deviceId);
 
       let cards = '';
       const search = pimDevFilter.search.trim().toLowerCase();
       const shown = users.filter(u => {
-        if (pimDevFilter.riskOnly && byUser[u.id] && ((byUser[u.id].devices || []).some(pimDeviceQualifies))) return false;
+        if (pimDevFilter.riskOnly && byUser[u.id] && ((byUser[u.id].devices || []).length)) return false;
         if (!search) return true;
         const blob = [u.displayName, u.upn, ...u.roles.map(r => r.roleName)].join(' ').toLowerCase();
         return blob.includes(search);
@@ -7585,8 +7583,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         const rec = byUser[u.id];
         const devices = (rec && rec.devices) || [];
         const notSynced = !rec;
-        const qualifying = devices.some(pimDeviceQualifies);
-        const risk = rec && !qualifying;
+        const hasDevice = devices.length > 0;
+        const risk = rec && !hasDevice;
         const companionUpn = (rec && rec.companionUpn) || '';
         const companionResolved = rec && rec.companionResolved;
         const companionLine = companionUpn
@@ -7601,9 +7599,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               <table class="hh-table" style="font-size:12px;">
                 <thead><tr><th>Device</th><th>Join Type</th><th>Compliant</th><th>Managed</th><th>OS</th><th>Last Sign-In</th><th title="Entra device ID — use in a CA &quot;filter for devices&quot; rule">Device ID</th></tr></thead>
                 <tbody>${devices.map(d => {
-                  const q = pimDeviceQualifies(d);
-                  return `<tr style="${q ? '' : 'opacity:0.85;'}">
-                    <td>${q ? '✅ ' : ''}${escapeHtml(d.displayName)}${d.accountEnabled === false ? ' <span class="hh-badge hh-badge-neutral" style="font-size:10px;">disabled</span>' : ''}${d.source === 'admin' ? ' <span class="hh-badge hh-badge-neutral" style="font-size:10px;" title="Registered to the admin account itself">admin acct</span>' : ''}${d.model ? `<div style="font-size:11px;color:var(--hh-text-light);">${escapeHtml([d.manufacturer, d.model].filter(Boolean).join(' '))}</div>` : ''}</td>
+                  return `<tr>
+                    <td>${escapeHtml(d.displayName)}${d.accountEnabled === false ? ' <span class="hh-badge hh-badge-neutral" style="font-size:10px;">disabled</span>' : ''}${d.source === 'admin' ? ' <span class="hh-badge hh-badge-neutral" style="font-size:10px;" title="Registered to the admin account itself">admin acct</span>' : ''}${d.model ? `<div style="font-size:11px;color:var(--hh-text-light);">${escapeHtml([d.manufacturer, d.model].filter(Boolean).join(' '))}</div>` : ''}</td>
                     <td>${d.trustType === 'Workplace' ? `<span class="hh-badge hh-badge-warning" style="font-size:10px;">${pimTrustLabel(d.trustType)}</span>` : escapeHtml(pimTrustLabel(d.trustType))}</td>
                     <td>${d.isCompliant ? '<span class="hh-badge hh-badge-success" style="font-size:10px;">Yes</span>' : '<span class="hh-badge hh-badge-danger" style="font-size:10px;">No</span>'}</td>
                     <td>${d.isManaged ? 'Yes' : 'No'}</td>
@@ -7614,18 +7611,18 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                 }).join('')}</tbody>
               </table>
             </div>`;
-        const cardStyle = risk ? 'border-left:4px solid var(--hh-danger);' : qualifying ? 'border-left:4px solid #16a34a;' : '';
+        const cardStyle = risk ? 'border-left:4px solid var(--hh-danger);' : hasDevice ? 'border-left:4px solid #16a34a;' : '';
         cards += `<div class="hh-card" style="margin-bottom:12px;${cardStyle}">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;">
             <div>
-              <div style="font-weight:600;font-size:14px;">${escapeHtml(u.displayName || u.upn)}${risk ? ' <span class="hh-badge hh-badge-danger" style="font-size:10px;">⚠ No company device</span>' : ''}</div>
+              <div style="font-weight:600;font-size:14px;">${escapeHtml(u.displayName || u.upn)}${risk ? ' <span class="hh-badge hh-badge-danger" style="font-size:10px;">⚠ No device assigned</span>' : ''}</div>
               <div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(u.upn)}</div>
               ${companionLine}
               <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">${roleBadges}</div>
             </div>
             <div style="font-size:12px;color:var(--hh-text-light);flex-shrink:0;">${devices.length} device${devices.length !== 1 ? 's' : ''}</div>
           </div>
-          ${risk ? `<div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-size:12px;">No compliant or hybrid-joined device — enforcing a device-based CA policy would lock this user out of PIM activation. Resolve before scoping them in.</div>` : ''}
+          ${risk ? `<div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-size:12px;">No device assigned — enforcing a device-based CA policy would lock this user out of PIM activation. Resolve before scoping them in.</div>` : ''}
           ${deviceTable}
         </div>`;
       }
@@ -7635,7 +7632,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div class="hh-toolbar-group">
             <span class="section-title" style="margin-bottom:0;">PIM Device Assignments</span>
             <span class="hh-badge hh-badge-neutral">${users.length} PIM-eligible privileged user${users.length !== 1 ? 's' : ''}</span>
-            ${pim ? `<span class="hh-badge ${atRisk.length ? 'hh-badge-danger' : 'hh-badge-success'}">${atRisk.length} without a company device</span>` : ''}
+            ${pim ? `<span class="hh-badge ${atRisk.length ? 'hh-badge-danger' : 'hh-badge-success'}">${atRisk.length} with no device assigned</span>` : ''}
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="pimDevSyncBtn" onclick="syncPimDeviceAssignments()">🔄 Sync Device Assignments</button>
@@ -7649,7 +7646,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
         </div>
 
-        <div class="section-sub">PIM-eligible members of privileged Entra directory roles and the devices registered/owned in Entra by each — for scoping a Conditional Access policy that limits PIM (Azure portal / Entra roles) activation to managed company devices. ✅ marks a device that would satisfy a "require compliant or hybrid-joined device" grant; copy its <strong>Device ID</strong> into a CA <em>filter for devices</em> rule. Privileged roles are held by admin accounts (on the <code>.onmicrosoft.com</code> domain) that own no devices, so devices are resolved from each person's companion normal account on the primary domain. Permanent/standing assignments are intentionally excluded.${pim ? ` <span style="color:var(--hh-text-light);">Last synced ${fmtDate(pim.syncedAt)} · ${qualifyingDevices.size} distinct qualifying device(s).</span>` : ''}</div>
+        <div class="section-sub">PIM-eligible members of privileged Entra directory roles and the devices registered/owned in Entra by each — for scoping a Conditional Access policy that limits PIM (Azure portal / Entra roles) activation to assigned devices. Users with <strong>no device assigned</strong> are flagged (they'd be locked out by a device-based policy); copy a device's <strong>Device ID</strong> into a CA <em>filter for devices</em> rule. Privileged roles are held by admin accounts (on the <code>.onmicrosoft.com</code> domain) that own no devices, so devices are resolved from each person's companion normal account on the primary domain. Permanent/standing assignments are intentionally excluded.${pim ? ` <span style="color:var(--hh-text-light);">Last synced ${fmtDate(pim.syncedAt)} · ${distinctDevices.size} distinct device(s).</span>` : ''}</div>
 
         ${!haveRoles
           ? `<div class="hh-card" style="margin-top:12px;">No directory roles synced yet. Go to <strong>Azure Roles → Sync Directory Roles</strong> first, then return here to pull device assignments.</div>`
