@@ -2595,6 +2595,29 @@ async function handlePimDeviceAssignments(context, req) {
   }
 }
 
+// Candidate normal accounts for the manual companion-account picker — enabled
+// users NOT on the *.onmicrosoft.com initial domain (i.e. the real
+// device-owning accounts, excluding the admin accounts themselves).
+async function fetchCompanionCandidates() {
+  const token = await getGraphToken();
+  const raw = await graphGetAllPages(token,
+    'https://graph.microsoft.com/v1.0/users?$select=id,displayName,userPrincipalName,mail,accountEnabled&$top=999');
+  return (raw || [])
+    .filter(u => u.accountEnabled !== false && u.userPrincipalName && !/\.onmicrosoft\.com$/i.test(u.userPrincipalName))
+    .map(u => ({ id: u.id, displayName: u.displayName || '', upn: u.userPrincipalName, mail: u.mail || '' }))
+    .sort((a, b) => (a.displayName || a.upn).localeCompare(b.displayName || b.upn));
+}
+
+async function handleCompanionCandidates(context) {
+  try {
+    const users = await fetchCompanionCandidates();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ users }) };
+  } catch (e) {
+    context.log.error('Companion candidates fetch failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 // Pure merge — mirrors the client's mergeRules() in index.html.
 // Mutates store in place; returns counts.
 function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
@@ -3626,6 +3649,10 @@ module.exports = async function (context, req) {
           return;
         }
         await handlePimDeviceAssignments(context, req);
+        return;
+      }
+      if (action === 'pim-companion-candidates') {
+        await handleCompanionCandidates(context);
         return;
       }
       if (action === 'graph-apps') {

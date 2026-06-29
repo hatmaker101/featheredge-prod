@@ -7503,26 +7503,51 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     // Manual admin-UPN -> companion-UPN overrides for accounts whose normal
     // account can't be derived (nicknames, mismatched names). Keyed lowercase.
     function getPimAlias(upn) { return (idData.pimDeviceAliases || {})[(upn || '').toLowerCase()] || ''; }
-    // Parse the mapping editor textarea: lines of "adminUpn > companionUpn"
-    // (also accepts '=', ',', or tab as the separator). Comments/blanks ignored.
-    function parsePimAliases(text) {
-      const map = {};
-      for (const line of (text || '').split('\n')) {
-        const t = line.trim();
-        if (!t || t.startsWith('#')) continue;
-        const parts = t.split(/\s*(?:>|=|,|\t)\s*/);
-        if (parts.length < 2) continue;
-        const admin = parts[0].trim().toLowerCase();
-        const companion = parts[1].trim();
-        if (admin.includes('@') && companion.includes('@')) map[admin] = companion;
+
+    // Directory-backed picker state for the mapping editor.
+    let pimCandidates = null;        // [{id,displayName,upn,mail}] of normal accounts
+    let pimAliasDraft = null;        // working copy edited in the modal, committed on Save
+
+    async function openPimMapEditor() {
+      pimAliasDraft = { ...(idData.pimDeviceAliases || {}) };
+      pimDevFilter.showMap = true;
+      renderPimDevicesPage(document.getElementById('idPageContent'));
+      if (pimCandidates === null) {
+        try {
+          const res = await fetch('/api/db?action=pim-companion-candidates');
+          const r = await res.json();
+          if (!res.ok) throw new Error(r.error || 'HTTP ' + res.status);
+          pimCandidates = r.users || [];
+        } catch (e) {
+          pimCandidates = [];
+          showToast('Could not load directory accounts — ' + e.message);
+        }
+        if (pimDevFilter.showMap) renderPimDevicesPage(document.getElementById('idPageContent'));
       }
-      return map;
     }
-    function savePimAliases() {
-      const el = document.getElementById('pimAliasText');
-      if (!el) return;
-      idData.pimDeviceAliases = parsePimAliases(el.value);
+    function closePimMapEditor() {
       pimDevFilter.showMap = false;
+      pimAliasDraft = null;
+      renderPimDevicesPage(document.getElementById('idPageContent'));
+    }
+    // Datalist values are "Display Name (upn@domain)"; pull the UPN back out and
+    // only accept it if it matches a known candidate.
+    function setPimCompanionDraft(adminUpn, value) {
+      const key = (adminUpn || '').toLowerCase();
+      const m = (value || '').match(/([^\s()<>]+@[^\s()<>]+)/);
+      const upn = m ? m[1].trim() : '';
+      const match = upn && (pimCandidates || []).find(c => c.upn.toLowerCase() === upn.toLowerCase());
+      if (match) pimAliasDraft[key] = match.upn;
+      else delete pimAliasDraft[key];
+    }
+    function clearPimCompanionDraft(adminUpn) {
+      delete pimAliasDraft[(adminUpn || '').toLowerCase()];
+      renderPimDevicesPage(document.getElementById('idPageContent'));
+    }
+    function savePimAliasesFromDraft() {
+      idData.pimDeviceAliases = { ...(pimAliasDraft || {}) };
+      pimDevFilter.showMap = false;
+      pimAliasDraft = null;
       saveIdData().then(() => {
         showToast(`Saved ${Object.keys(idData.pimDeviceAliases).length} account mapping(s) — re-syncing…`);
         syncPimDeviceAssignments();
@@ -7652,7 +7677,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             </div>
             <div style="font-size:12px;color:var(--hh-text-light);flex-shrink:0;">${devices.length} device${devices.length !== 1 ? 's' : ''}</div>
           </div>
-          ${risk ? `<div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-size:12px;">No device assigned — enforcing a device-based CA policy would lock this user out of PIM activation. Resolve before scoping them in.${!aliased ? ` If they do have a device, their normal account may use a different name — <a href="#" onclick="pimDevFilter.showMap=true; renderPimDevicesPage(document.getElementById('idPageContent')); return false;">add an account mapping</a>.` : ''}</div>` : ''}
+          ${risk ? `<div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-size:12px;">No device assigned — enforcing a device-based CA policy would lock this user out of PIM activation. Resolve before scoping them in.${!aliased ? ` If they do have a device, their normal account may use a different name — <a href="#" onclick="openPimMapEditor(); return false;">add an account mapping</a>.` : ''}</div>` : ''}
           ${deviceTable}
         </div>`;
       }
@@ -7667,7 +7692,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="pimDevSyncBtn" onclick="syncPimDeviceAssignments()">🔄 Sync Device Assignments</button>
             <button class="hh-btn" onclick="exportPimDevicesCsv()" title="Export users + devices (incl. Device IDs for the CA filter) as CSV">📤 Export CSV</button>
-            <button class="hh-btn" onclick="pimDevFilter.showMap=!pimDevFilter.showMap; renderPimDevicesPage(document.getElementById('idPageContent'))" title="Manually map admin accounts whose normal account can't be auto-derived">🔗 Account Mappings (${Object.keys(idData.pimDeviceAliases || {}).length})</button>
+            <button class="hh-btn" onclick="pimDevFilter.showMap ? closePimMapEditor() : openPimMapEditor()" title="Manually map admin accounts whose normal account can't be auto-derived">🔗 Account Mappings (${Object.keys(idData.pimDeviceAliases || {}).length})</button>
             <input type="text" class="hh-input" placeholder="Search user / role…" style="width:200px;"
               value="${escapeHtml(pimDevFilter.search)}"
               oninput="pimDevFilter.search=this.value; renderPimDevicesPage(document.getElementById('idPageContent'))">
@@ -7679,16 +7704,37 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
         <div class="section-sub">PIM-eligible members of privileged Entra directory roles and the devices registered/owned in Entra by each — for scoping a Conditional Access policy that limits PIM (Azure portal / Entra roles) activation to assigned devices. Users with <strong>no device assigned</strong> are flagged (they'd be locked out by a device-based policy); copy a device's <strong>Device ID</strong> into a CA <em>filter for devices</em> rule. Privileged roles are held by admin accounts (on the <code>.onmicrosoft.com</code> domain) that own no devices, so devices are resolved from each person's companion normal account on the primary domain. Permanent/standing assignments are intentionally excluded.${pim ? ` <span style="color:var(--hh-text-light);">Last synced ${fmtDate(pim.syncedAt)} · ${distinctDevices.size} distinct device(s).</span>` : ''}</div>
 
-        ${pimDevFilter.showMap ? `
-          <div class="hh-card" style="margin-top:12px;">
-            <div style="font-weight:600;font-size:14px;margin-bottom:4px;">🔗 Account Mappings</div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:8px;">For admin accounts whose normal (device-owning) account can't be auto-derived — e.g. nicknames or mismatched names. One mapping per line: <code>admin.upn@…onmicrosoft.com &gt; normal.upn@hummingbird.healthcare</code>. These override the automatic mapping; all other accounts continue to resolve automatically.</div>
-            <textarea id="pimAliasText" class="hh-input" style="width:100%;min-height:140px;font-family:monospace;font-size:12px;" placeholder="zak.slovak.admin@HummingbirdHealthcare.onmicrosoft.com > zakarey.slovak@hummingbird.healthcare">${escapeHtml(Object.keys(idData.pimDeviceAliases || {}).sort().map(k => k + ' > ' + idData.pimDeviceAliases[k]).join('\n'))}</textarea>
-            <div style="margin-top:8px;display:flex;gap:8px;">
-              <button class="hh-btn hh-btn-primary" onclick="savePimAliases()">💾 Save &amp; Re-sync</button>
-              <button class="hh-btn" onclick="pimDevFilter.showMap=false; renderPimDevicesPage(document.getElementById('idPageContent'))">Cancel</button>
-            </div>
-          </div>` : ''}
+        ${pimDevFilter.showMap ? (() => {
+            const draft = pimAliasDraft || {};
+            const candOptions = (pimCandidates || []).map(c => `<option value="${escapeHtml(c.displayName)} (${escapeHtml(c.upn)})"></option>`).join('');
+            const rowSearch = pimDevFilter.search.trim().toLowerCase();
+            const mapRows = users.filter(u => {
+              if (!rowSearch) return true;
+              return [u.displayName, u.upn].join(' ').toLowerCase().includes(rowSearch);
+            });
+            return `<div class="hh-card" style="margin-top:12px;">
+              <div style="font-weight:600;font-size:14px;margin-bottom:4px;">🔗 Account Mappings</div>
+              <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:8px;">Only needed for admin accounts whose normal (device-owning) account can't be auto-derived — nicknames or mismatched names. Pick the person's normal account; leave blank to keep automatic resolution. Use the search box above to filter the list.${pimCandidates === null ? ' <em>Loading directory accounts…</em>' : ` <span>(${pimCandidates.length} accounts available)</span>`}</div>
+              <datalist id="pimCandidates">${candOptions}</datalist>
+              <div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
+                <thead><tr><th>Admin account</th><th>Maps to (normal account)</th><th></th></tr></thead>
+                <tbody>${mapRows.map(u => {
+                  const cur = draft[u.upn.toLowerCase()] || '';
+                  const cand = cur ? (pimCandidates || []).find(c => c.upn.toLowerCase() === cur.toLowerCase()) : null;
+                  const inputVal = cand ? `${cand.displayName} (${cand.upn})` : cur;
+                  return `<tr>
+                    <td>${escapeHtml(u.displayName || u.upn)}<div style="font-size:11px;color:var(--hh-text-light);">${escapeHtml(u.upn)}</div></td>
+                    <td><input list="pimCandidates" class="hh-input" style="width:340px;" value="${escapeHtml(inputVal)}" placeholder="auto-derive (leave blank)" ${pimCandidates === null ? 'disabled' : ''} onchange="setPimCompanionDraft('${escapeHtml(u.upn).replace(/'/g, "\\'")}', this.value)"></td>
+                    <td>${cur ? `<button class="hh-btn hh-btn-sm" title="Clear mapping" onclick="clearPimCompanionDraft('${escapeHtml(u.upn).replace(/'/g, "\\'")}')">✕</button>` : ''}</td>
+                  </tr>`;
+                }).join('')}</tbody>
+              </table></div>
+              <div style="margin-top:8px;display:flex;gap:8px;">
+                <button class="hh-btn hh-btn-primary" onclick="savePimAliasesFromDraft()">💾 Save &amp; Re-sync</button>
+                <button class="hh-btn" onclick="closePimMapEditor()">Cancel</button>
+              </div>
+            </div>`;
+          })() : ''}
 
         ${!haveRoles
           ? `<div class="hh-card" style="margin-top:12px;">No directory roles synced yet. Go to <strong>Azure Roles → Sync Directory Roles</strong> first, then return here to pull device assignments.</div>`
