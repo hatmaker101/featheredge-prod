@@ -4351,7 +4351,9 @@
             <li><code>TANIUM_API_TOKEN</code> — API token (the <code>token-</code> prefixed value), sent in the <code>session</code> header</li>
             <li><code>TANIUM_VULN_QUERY</code> — <em>optional</em> GraphQL query override to match your Comply schema</li></ul>
             ${last ? `Last sync ${fmtDateTime(last.runAt)} — ${last.total} fetched, ${last.added || 0} new${last.errors ? `, ⚠ ${last.errors} error(s)` : ''}.` : 'No sync recorded yet.'}</div>
-          <div style="margin-top:8px;"><button class="hh-btn hh-btn-primary" id="vulnSyncBtn" onclick="syncVulnerabilities()">🔄 Sync Tanium now</button></div>
+          <div style="margin-top:8px;display:flex;gap:8px;"><button class="hh-btn hh-btn-primary" id="vulnSyncBtn" onclick="syncVulnerabilities()">🔄 Sync Tanium now</button>
+            <button class="hh-btn" onclick="testTaniumConnection()" title="Run the query without saving and show diagnostics + a sample row">🔌 Test connection</button></div>
+          <div id="vulnTestResult" style="margin-top:10px;"></div>
         </div>
         <div class="hh-card" style="margin-bottom:12px;">
           <div style="font-weight:600;margin-bottom:6px;">Security team (assignees)</div>
@@ -4376,6 +4378,49 @@
           <button class="hh-btn hh-btn-primary" onclick="saveVulnSettings()">💾 Save settings</button>
           <button class="hh-btn hh-btn-danger" onclick="clearVulnData()">🗑️ Clear vulnerability data</button>
         </div>`;
+    }
+
+    async function testTaniumConnection() {
+      const out = document.getElementById('vulnTestResult');
+      if (out) out.innerHTML = '<div style="font-size:13px;color:var(--hh-text-light);">⏳ Testing Tanium connection (no data is saved)…</div>';
+      try {
+        const res = await fetch('/api/db?action=tanium-test');
+        const r = await res.json();
+        if (out) out.innerHTML = renderVulnTestResult(r);
+      } catch (e) {
+        if (out) out.innerHTML = `<div class="hh-card" style="border-left:4px solid var(--hh-danger);">Test failed — ${escapeHtml(e.message)}</div>`;
+      }
+    }
+    function renderVulnTestResult(r) {
+      const cfg = r.config || {};
+      const flag = (ok, label) => `<span class="hh-badge ${ok ? 'hh-badge-success' : 'hh-badge-danger'}" style="font-size:11px;">${ok ? '✓' : '✗'} ${label}</span>`;
+      const banner = r.ok
+        ? `<div style="padding:8px 10px;background:rgba(22,163,74,0.10);border:1px solid #16a34a;border-radius:6px;font-weight:600;">✓ Connection OK — ${r.distinctCves} distinct CVE(s) from ${r.rowCount} row(s). Ready to sync.</div>`
+        : `<div style="padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-weight:600;">✗ ${escapeHtml(r.error || 'Connection test failed — see details below.')}</div>`;
+      const errs = (r.graphqlErrors && r.graphqlErrors.length)
+        ? `<div style="margin-top:8px;"><strong>GraphQL errors:</strong><ul style="margin:4px 0;">${r.graphqlErrors.slice(0, 5).map(e => `<li style="color:var(--hh-danger);font-size:12px;">${escapeHtml(e)}</li>`).join('')}</ul>${cfg.usingDefaultQuery ? '<div style="font-size:12px;color:var(--hh-text-light);">Using the built-in default query — set <code>TANIUM_VULN_QUERY</code> to your tenant\'s Comply query.</div>' : ''}</div>`
+        : '';
+      const norm = (r.normalizedSample && r.normalizedSample.length)
+        ? `<div style="margin-top:8px;"><strong>Normalized sample (how FeatherEdge will read it):</strong>
+            <table class="hh-table" style="font-size:12px;margin-top:4px;"><thead><tr><th>CVE</th><th>Severity</th><th>CVSS</th><th>Hosts</th><th>First Detected</th></tr></thead>
+            <tbody>${r.normalizedSample.map(v => `<tr><td>${escapeHtml(v.cveId || '(none)')}</td><td>${escapeHtml(v.severity || '')}</td><td>${v.cvssScore != null ? v.cvssScore : '—'}</td><td>${v.affectedHostCount}</td><td>${v.firstDetected ? escapeHtml(String(v.firstDetected)) : '—'}</td></tr>`).join('')}</tbody></table>
+            ${r.normalizedSample.some(v => !v.cveId) ? '<div style="font-size:12px;color:#b45309;">⚠ A sample row has no CVE id — adjust your query field names (the normalizer looks for cveId/cve/name/id).</div>' : ''}</div>`
+        : '';
+      const raw = (r.sampleRaw && r.sampleRaw.length)
+        ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12px;">Raw sample row (for field mapping)</summary><pre style="font-size:11px;overflow:auto;max-height:240px;background:var(--hh-bg-subtle,#f6f8fa);padding:8px;border-radius:6px;">${escapeHtml(JSON.stringify(r.sampleRaw[0], null, 2))}</pre></details>`
+        : '';
+      const body = r.bodySnippet ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12px;">Raw response (not JSON)</summary><pre style="font-size:11px;overflow:auto;max-height:200px;">${escapeHtml(r.bodySnippet)}</pre></details>` : '';
+      return `<div class="hh-card" style="border-left:4px solid ${r.ok ? '#16a34a' : 'var(--hh-danger)'};">
+        ${banner}
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+          ${flag(cfg.hasBaseUrl, 'Base URL')} ${flag(cfg.hasToken, 'API token')} ${cfg.usingDefaultQuery ? '<span class="hh-badge hh-badge-warning" style="font-size:11px;">default query</span>' : '<span class="hh-badge hh-badge-info" style="font-size:11px;">custom query</span>'}
+          ${r.httpStatus != null ? `<span class="hh-badge ${r.httpStatus === 200 ? 'hh-badge-success' : 'hh-badge-danger'}" style="font-size:11px;">HTTP ${r.httpStatus}</span>` : ''}
+          ${r.rowCount != null ? `<span class="hh-badge hh-badge-neutral" style="font-size:11px;">${r.rowCount} row(s) · ${r.distinctCves} CVE(s)</span>` : ''}
+        </div>
+        ${r.endpoint ? `<div style="font-size:11px;color:var(--hh-text-light);margin-top:6px;">Endpoint: <code>${escapeHtml(r.endpoint)}</code></div>` : ''}
+        ${r.parseError ? `<div style="font-size:12px;color:var(--hh-danger);margin-top:6px;">${escapeHtml(r.parseError)}</div>` : ''}
+        ${errs}${norm}${raw}${body}
+      </div>`;
     }
 
     function exportVulnCsv() {

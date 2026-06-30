@@ -2893,6 +2893,36 @@ async function handleTaniumSync(context, req) {
   }
 }
 
+// Dry-run connection test — runs the configured query but persists NOTHING.
+// Returns diagnostics + a couple of raw and normalized rows so the query/token
+// can be validated and fields mapped from the UI. Never echoes the token.
+async function handleTaniumTest(context) {
+  const base = (process.env.TANIUM_BASE_URL || '').replace(/\/+$/, '');
+  const token = process.env.TANIUM_API_TOKEN;
+  const config = { hasBaseUrl: !!base, hasToken: !!token, usingDefaultQuery: !process.env.TANIUM_VULN_QUERY };
+  const send = obj => { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) }; };
+  try {
+    if (!base || !token) { send({ ok: false, config, error: 'Set TANIUM_BASE_URL and TANIUM_API_TOKEN in the app settings first.' }); return; }
+    const url = /graphql$/.test(base) ? base : base + '/plugin/products/gateway/graphql';
+    const query = process.env.TANIUM_VULN_QUERY || TANIUM_DEFAULT_VULN_QUERY;
+    const res = await curlPostJsonHeaders(url, JSON.stringify({ query }), { 'session': token }, 60);
+    let payload = null, parseError = null;
+    try { payload = JSON.parse(res.body); } catch (e) { parseError = 'Tanium response was not JSON'; }
+    const graphqlErrors = (payload && payload.errors) ? payload.errors.map(e => e.message || JSON.stringify(e)) : [];
+    const rows = payload ? taniumExtractRows(payload) : [];
+    const cves = new Set();
+    for (const r of rows) { const c = normalizeTaniumVuln(r).cveId; if (c) cves.add(c); }
+    send({
+      ok: res.status === 200 && graphqlErrors.length === 0 && rows.length > 0,
+      config, endpoint: url, httpStatus: res.status, parseError, graphqlErrors,
+      rowCount: rows.length, distinctCves: cves.size,
+      sampleRaw: rows.slice(0, 2),
+      normalizedSample: rows.slice(0, 2).map(normalizeTaniumVuln),
+      bodySnippet: (!payload && res.body) ? String(res.body).slice(0, 600) : undefined
+    });
+  } catch (e) { send({ ok: false, config, error: e.message }); }
+}
+
 // Pure merge — mirrors the client's mergeRules() in index.html.
 // Mutates store in place; returns counts.
 function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
@@ -4007,6 +4037,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'tanium-sync') {
         await handleTaniumSync(context, req);
+        return;
+      }
+      if (action === 'tanium-test') {
+        await handleTaniumTest(context);
         return;
       }
       if (action === 'graph-apps') {
