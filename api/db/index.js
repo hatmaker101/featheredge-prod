@@ -2825,15 +2825,16 @@ async function fetchTaniumVulnerabilities() {
   const url = taniumEndpoint();
   const query = process.env.TANIUM_VULN_QUERY || TANIUM_DEFAULT_VULN_QUERY;
   const PAGE = parseInt(process.env.TANIUM_PAGE_SIZE || '1000', 10);
+  // Only follow cursors if the query actually declares $after — otherwise the
+  // `after` arg is ignored by Tanium and we'd re-fetch page 1 forever (or error
+  // on an undeclared variable). A query without $after is read as a single page.
+  const supportsAfter = /\$after\b/.test(query);
   const errors = [];
   const byCve = new Map();
   let after = null, pages = 0; const maxPages = 50;
-  // Cursor pagination: page 1 sends only {first} (so a query without $after still
-  // works); later pages add {after}. Following pageInfo.endCursor avoids silent
-  // truncation of large CVE lists.
   while (pages < maxPages) {
     const variables = { first: PAGE };
-    if (after) variables.after = after;
+    if (after && supportsAfter) variables.after = after;
     const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables }), { 'session': token }, 90);
     if (res.status !== 200) throw new Error('Tanium ' + res.status + ': ' + (res.body || '').slice(0, 300));
     let payload;
@@ -2842,7 +2843,12 @@ async function fetchTaniumVulnerabilities() {
     for (const r of taniumFlattenComply(payload)) _aggregateTaniumRow(byCve, r);
     pages++;
     const pi = taniumFindPageInfo(payload);
-    if (pi && pi.hasNextPage && pi.endCursor) after = pi.endCursor; else break;
+    if (supportsAfter && pi && pi.hasNextPage && pi.endCursor) { after = pi.endCursor; continue; }
+    // More endpoints exist but we can't page (no $after) — surface it so the
+    // merge stays in safe additive mode (won't auto-remediate CVEs that may
+    // live on endpoints we didn't fetch).
+    if (pi && pi.hasNextPage) errors.push({ error: `Only the first page of endpoints was read (${pages * PAGE} max) — the query has no $after, so the rest of the fleet was not pulled. Add $after/after: to paginate.` });
+    break;
   }
   if (pages >= maxPages) errors.push({ error: `Pagination cap reached (${maxPages} pages) — raise TANIUM_PAGE_SIZE or narrow the query` });
   return { vulns: [...byCve.values()], errors };
