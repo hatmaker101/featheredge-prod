@@ -2671,12 +2671,31 @@ async function handleCompanionCandidates(context) {
    Stored in the 'vulnerability-data' Cosmos blob, one record per CVE.
    ============================================================ */
 
-// Best-effort default. The exact Comply schema varies by Tanium version, so this
-// is expected to be overridden via TANIUM_VULN_QUERY with the tenant's working
-// query. The normalizer below is tolerant of differing field names/shapes.
-const TANIUM_DEFAULT_VULN_QUERY = `query FeatherEdgeComply {
-  vulnerabilities(first: 5000) {
-    edges { node { id cveId title severity cvssScore firstFound lastFound affectedCount } }
+// Default query — endpoint-centric (Tanium Comply): CVEs are nested under each
+// endpoint's compliance.cveFindings. Tanium has no CVE-led root, so we pull per
+// endpoint and aggregate per CVE in fetchTaniumVulnerabilities (the flattener
+// attaches each endpoint's hostname to every finding). $after enables cursor
+// pagination over the endpoints connection. Overridable via TANIUM_VULN_QUERY.
+const TANIUM_DEFAULT_VULN_QUERY = `query CvesByEndpoint($first: Int = 100, $after: Cursor) {
+  endpoints(first: $first, after: $after) {
+    edges {
+      node {
+        id
+        name
+        compliance {
+          cveFindings {
+            cveId
+            title:     summary
+            severity:  severityV3
+            cvssScore: cvssScoreV3
+            firstFound
+            lastFound
+            nistLink
+          }
+        }
+      }
+    }
+    pageInfo { hasNextPage endCursor }
   }
 }`;
 
@@ -2720,50 +2739,112 @@ function taniumExtractRows(payload) {
   return best;
 }
 
+// Flatten the endpoint-centric Comply response into one row per (endpoint, CVE),
+// attaching the endpoint hostname to each finding so per-CVE aggregation can
+// count affected hosts. Falls back to the generic extractor for other shapes.
+function taniumFlattenComply(payload) {
+  const root = (payload && payload.data) || payload || {};
+  const rows = [];
+  // Find an "endpoints"-like connection whose nodes carry compliance.cveFindings.
+  const tryNode = node => {
+    if (!node || typeof node !== 'object') return false;
+    const comp = node.compliance || node;
+    const findings = comp && (comp.cveFindings || comp.findings || comp.vulnerabilities);
+    if (!Array.isArray(findings)) return false;
+    const host = node.name || node.hostname || node.computerName || node.id || '';
+    for (const f of findings) { if (f && typeof f === 'object') rows.push({ ...f, host }); }
+    return true;
+  };
+  const visit = (v, d) => {
+    if (!v || d > 8) return;
+    if (Array.isArray(v)) { for (const x of v) visit((x && x.node) ? x.node : x, d + 1); return; }
+    if (typeof v === 'object') { if (!tryNode(v)) for (const k of Object.keys(v)) visit(v[k], d + 1); }
+  };
+  visit(root, 0);
+  // Fallback: response wasn't endpoint-nested — use the generic row extractor.
+  return rows.length ? rows : taniumExtractRows(payload);
+}
+
+// Find a Relay pageInfo object anywhere in the response (for cursor pagination).
+function taniumFindPageInfo(payload) {
+  let found = null;
+  const visit = (v, d) => {
+    if (!v || d > 8 || found) return;
+    if (Array.isArray(v)) { for (const x of v) visit(x, d + 1); return; }
+    if (typeof v === 'object') {
+      if (v.pageInfo && (v.pageInfo.endCursor !== undefined || v.pageInfo.hasNextPage !== undefined)) { found = v.pageInfo; return; }
+      for (const k of Object.keys(v)) visit(v[k], d + 1);
+    }
+  };
+  visit((payload && payload.data) || payload, 0);
+  return found;
+}
+
 function normalizeTaniumVuln(row) {
   const g = (...keys) => { for (const k of keys) if (row[k] != null && row[k] !== '') return row[k]; return undefined; };
   const cveId = String(g('cveId', 'cve', 'cveID', 'name', 'id', 'uniqueId') || '').trim();
-  const cvssScore = g('cvssScore', 'cvss', 'cvssV3Score', 'baseScore', 'score');
+  const cvssScore = g('cvssScore', 'cvss', 'cvssV3Score', 'cvssScoreV3', 'baseScore', 'score');
   const hosts = g('affectedCount', 'affectedHostCount', 'computerCount', 'endpointCount', 'count');
   const sample = g('affectedHosts', 'hosts', 'computers', 'endpoints');
+  const host = g('host', 'hostname', 'computerName', 'endpointName'); // per-(endpoint,CVE) row
   return {
     cveId,
-    title: String(g('title', 'name', 'description', 'synopsis') || cveId || '').slice(0, 300),
-    severity: taniumNormalizeSeverity(g('severity', 'risk', 'severityLevel'), cvssScore),
+    title: String(g('title', 'summary', 'name', 'description', 'synopsis') || cveId || '').slice(0, 300),
+    severity: taniumNormalizeSeverity(g('severity', 'severityV3', 'risk', 'severityLevel'), cvssScore),
     cvssScore: cvssScore != null ? Number(cvssScore) : null,
-    affectedHostCount: hosts != null ? (parseInt(hosts, 10) || 0) : (Array.isArray(sample) ? sample.length : 0),
-    sampleHosts: Array.isArray(sample) ? sample.slice(0, 10).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : [],
+    affectedHostCount: hosts != null ? (parseInt(hosts, 10) || 0) : (host ? 1 : (Array.isArray(sample) ? sample.length : 0)),
+    sampleHosts: host ? [String(host)] : (Array.isArray(sample) ? sample.slice(0, 10).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : []),
     firstDetected: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created'),
-    lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated')
+    lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated'),
+    link: g('nistLink', 'referenceUrl', 'link', 'url') || ''
   };
+}
+
+function taniumEndpoint() {
+  const base = (process.env.TANIUM_BASE_URL || '').replace(/\/+$/, '');
+  return /graphql$/.test(base) ? base : base + '/plugin/products/gateway/graphql';
+}
+function _aggregateTaniumRow(byCve, r) {
+  const v = normalizeTaniumVuln(r);
+  if (!v.cveId) return;
+  const ex = byCve.get(v.cveId);
+  if (ex) {
+    ex.affectedHostCount += v.affectedHostCount || 0;
+    ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, 10);
+    if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
+    if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
+    if (v.cvssScore != null && (ex.cvssScore == null || v.cvssScore > ex.cvssScore)) { ex.cvssScore = v.cvssScore; ex.severity = v.severity; }
+    if (!ex.link && v.link) ex.link = v.link;
+  } else byCve.set(v.cveId, v);
 }
 
 async function fetchTaniumVulnerabilities() {
   const base = (process.env.TANIUM_BASE_URL || '').replace(/\/+$/, '');
   const token = process.env.TANIUM_API_TOKEN;
   if (!base || !token) throw new Error('Tanium not configured — set TANIUM_BASE_URL and TANIUM_API_TOKEN');
-  const url = /graphql$/.test(base) ? base : base + '/plugin/products/gateway/graphql';
+  const url = taniumEndpoint();
   const query = process.env.TANIUM_VULN_QUERY || TANIUM_DEFAULT_VULN_QUERY;
+  const PAGE = parseInt(process.env.TANIUM_PAGE_SIZE || '1000', 10);
   const errors = [];
-  const res = await curlPostJsonHeaders(url, JSON.stringify({ query }), { 'session': token }, 90);
-  if (res.status !== 200) throw new Error('Tanium ' + res.status + ': ' + (res.body || '').slice(0, 300));
-  let payload;
-  try { payload = JSON.parse(res.body); } catch (e) { throw new Error('Tanium response not JSON'); }
-  if (payload.errors && payload.errors.length) for (const e of payload.errors) errors.push({ error: e.message || JSON.stringify(e) });
-  // Aggregate per CVE (a query may return one row per host×CVE).
   const byCve = new Map();
-  for (const r of taniumExtractRows(payload)) {
-    const v = normalizeTaniumVuln(r);
-    if (!v.cveId) continue;
-    const ex = byCve.get(v.cveId);
-    if (ex) {
-      ex.affectedHostCount += v.affectedHostCount || 0;
-      ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, 10);
-      if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
-      if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
-      if (v.cvssScore != null && (ex.cvssScore == null || v.cvssScore > ex.cvssScore)) { ex.cvssScore = v.cvssScore; ex.severity = v.severity; }
-    } else byCve.set(v.cveId, v);
+  let after = null, pages = 0; const maxPages = 50;
+  // Cursor pagination: page 1 sends only {first} (so a query without $after still
+  // works); later pages add {after}. Following pageInfo.endCursor avoids silent
+  // truncation of large CVE lists.
+  while (pages < maxPages) {
+    const variables = { first: PAGE };
+    if (after) variables.after = after;
+    const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables }), { 'session': token }, 90);
+    if (res.status !== 200) throw new Error('Tanium ' + res.status + ': ' + (res.body || '').slice(0, 300));
+    let payload;
+    try { payload = JSON.parse(res.body); } catch (e) { throw new Error('Tanium response not JSON'); }
+    if (payload.errors && payload.errors.length) { for (const e of payload.errors) errors.push({ error: e.message || JSON.stringify(e) }); break; }
+    for (const r of taniumFlattenComply(payload)) _aggregateTaniumRow(byCve, r);
+    pages++;
+    const pi = taniumFindPageInfo(payload);
+    if (pi && pi.hasNextPage && pi.endCursor) after = pi.endCursor; else break;
   }
+  if (pages >= maxPages) errors.push({ error: `Pagination cap reached (${maxPages} pages) — raise TANIUM_PAGE_SIZE or narrow the query` });
   return { vulns: [...byCve.values()], errors };
 }
 
@@ -2812,6 +2893,7 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       ex.cvssScore = inc.cvssScore != null ? inc.cvssScore : ex.cvssScore;
       ex.affectedHostCount = inc.affectedHostCount;
       ex.sampleHosts = inc.sampleHosts && inc.sampleHosts.length ? inc.sampleHosts : ex.sampleHosts;
+      if (inc.link) ex.link = inc.link;
       if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
       ex.lastSeen = inc.lastSeen || now;
       ex.lastSyncedAt = now;
@@ -2903,19 +2985,22 @@ async function handleTaniumTest(context) {
   const send = obj => { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) }; };
   try {
     if (!base || !token) { send({ ok: false, config, error: 'Set TANIUM_BASE_URL and TANIUM_API_TOKEN in the app settings first.' }); return; }
-    const url = /graphql$/.test(base) ? base : base + '/plugin/products/gateway/graphql';
+    const url = taniumEndpoint();
     const query = process.env.TANIUM_VULN_QUERY || TANIUM_DEFAULT_VULN_QUERY;
-    const res = await curlPostJsonHeaders(url, JSON.stringify({ query }), { 'session': token }, 60);
+    // Small first page for a fast test.
+    const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables: { first: 50 } }), { 'session': token }, 60);
     let payload = null, parseError = null;
     try { payload = JSON.parse(res.body); } catch (e) { parseError = 'Tanium response was not JSON'; }
     const graphqlErrors = (payload && payload.errors) ? payload.errors.map(e => e.message || JSON.stringify(e)) : [];
-    const rows = payload ? taniumExtractRows(payload) : [];
+    const rows = payload ? taniumFlattenComply(payload) : [];
     const cves = new Set();
     for (const r of rows) { const c = normalizeTaniumVuln(r).cveId; if (c) cves.add(c); }
+    const pi = payload ? taniumFindPageInfo(payload) : null;
     send({
-      ok: res.status === 200 && graphqlErrors.length === 0 && rows.length > 0,
+      ok: res.status === 200 && graphqlErrors.length === 0 && rows.length > 0 && cves.size > 0,
       config, endpoint: url, httpStatus: res.status, parseError, graphqlErrors,
       rowCount: rows.length, distinctCves: cves.size,
+      hasNextPage: pi ? !!pi.hasNextPage : undefined,
       sampleRaw: rows.slice(0, 2),
       normalizedSample: rows.slice(0, 2).map(normalizeTaniumVuln),
       bodySnippet: (!payload && res.body) ? String(res.body).slice(0, 600) : undefined

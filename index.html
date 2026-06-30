@@ -4241,7 +4241,7 @@
       return `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
         <thead><tr><th>CVE</th><th>Severity</th><th>CVSS</th><th>Hosts</th><th>First Detected</th><th>SLA</th><th>Status</th><th>Assignee</th><th>Ticket</th><th>Actions</th></tr></thead>
         <tbody>${rows.map(v => `<tr>
-          <td><strong>${escapeHtml(v.cveId)}</strong>${v.title ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(v.title.slice(0, 100))}</div>` : ''}${v.notes ? `<div style="color:var(--hh-text-light);font-style:italic;">📝 ${escapeHtml(v.notes.slice(0, 80))}</div>` : ''}</td>
+          <td><strong>${escapeHtml(v.cveId)}</strong>${v.link ? ` <a href="${escapeHtml(v.link)}" target="_blank" title="Reference (e.g. NIST NVD)">↗</a>` : ''}${v.title ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(v.title.slice(0, 100))}</div>` : ''}${v.notes ? `<div style="color:var(--hh-text-light);font-style:italic;">📝 ${escapeHtml(v.notes.slice(0, 80))}</div>` : ''}</td>
           <td>${vulnSevBadge(v.severity)}</td>
           <td>${v.cvssScore != null ? v.cvssScore : '—'}</td>
           <td>${v.affectedHostCount}${v.sampleHosts && v.sampleHosts.length ? `<div style="color:var(--hh-text-light);" title="${escapeHtml(v.sampleHosts.join(', '))}">e.g. ${escapeHtml(v.sampleHosts.slice(0, 2).join(', '))}</div>` : ''}</td>
@@ -4416,6 +4416,7 @@
           ${flag(cfg.hasBaseUrl, 'Base URL')} ${flag(cfg.hasToken, 'API token')} ${cfg.usingDefaultQuery ? '<span class="hh-badge hh-badge-warning" style="font-size:11px;">default query</span>' : '<span class="hh-badge hh-badge-info" style="font-size:11px;">custom query</span>'}
           ${r.httpStatus != null ? `<span class="hh-badge ${r.httpStatus === 200 ? 'hh-badge-success' : 'hh-badge-danger'}" style="font-size:11px;">HTTP ${r.httpStatus}</span>` : ''}
           ${r.rowCount != null ? `<span class="hh-badge hh-badge-neutral" style="font-size:11px;">${r.rowCount} row(s) · ${r.distinctCves} CVE(s)</span>` : ''}
+          ${r.hasNextPage ? `<span class="hh-badge hh-badge-info" style="font-size:11px;" title="More pages exist; the full sync follows pagination automatically">more pages →</span>` : ''}
         </div>
         ${r.endpoint ? `<div style="font-size:11px;color:var(--hh-text-light);margin-top:6px;">Endpoint: <code>${escapeHtml(r.endpoint)}</code></div>` : ''}
         ${r.parseError ? `<div style="font-size:12px;color:var(--hh-danger);margin-top:6px;">${escapeHtml(r.parseError)}</div>` : ''}
