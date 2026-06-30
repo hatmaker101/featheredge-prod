@@ -110,6 +110,26 @@ function curlPostJson(url, jsonBody, authHeader, maxTimeSec = 30) {
   });
 }
 
+// POST JSON with arbitrary headers (e.g. Tanium's 'session' API-token header,
+// which isn't an Authorization bearer). execFile passes args directly (no shell)
+// so header/body values need no escaping.
+function curlPostJsonHeaders(url, jsonBody, headers, maxTimeSec = 30) {
+  return new Promise((resolve, reject) => {
+    const args = ['-s', '-S', '-w', '\n%{http_code}', '--max-time', String(maxTimeSec), '-X', 'POST', '--data', jsonBody];
+    const h = { 'Content-Type': 'application/json', 'Accept': 'application/json', ...(headers || {}) };
+    for (const [k, v] of Object.entries(h)) { args.push('-H', k + ': ' + v); }
+    args.push(url);
+    execFile('curl', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && !stdout) { reject(new Error('curl exec failed: ' + (stderr || err.message))); return; }
+      const lines = (stdout || '').trim().split('\n');
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      if (!statusCode || isNaN(statusCode)) { resolve({ status: 0, body: 'curl status invalid (stderr=' + (stderr || '') + ')' }); return; }
+      resolve({ status: statusCode, body: lines.join('\n') });
+    });
+  });
+}
+
 // Multipart file upload — used for posting evidence CSVs to Vanta documents.
 function curlUploadFile(url, filePath, mimeType, authHeader, maxTimeSec = 30) {
   return new Promise((resolve, reject) => {
@@ -2641,6 +2661,238 @@ async function handleCompanionCandidates(context) {
   }
 }
 
+/* ============================================================
+   TANIUM COMPLY — vulnerability sync (aggregated per CVE)
+   Pulls from the Tanium API Gateway (GraphQL). Configurable so the
+   query can match a given tenant's Comply schema without code changes:
+     TANIUM_BASE_URL    e.g. https://acme-api.cloud.tanium.com
+     TANIUM_API_TOKEN   API token (token- prefix), sent in the 'session' header
+     TANIUM_VULN_QUERY  optional GraphQL query override (default below)
+   Stored in the 'vulnerability-data' Cosmos blob, one record per CVE.
+   ============================================================ */
+
+// Best-effort default. The exact Comply schema varies by Tanium version, so this
+// is expected to be overridden via TANIUM_VULN_QUERY with the tenant's working
+// query. The normalizer below is tolerant of differing field names/shapes.
+const TANIUM_DEFAULT_VULN_QUERY = `query FeatherEdgeComply {
+  vulnerabilities(first: 5000) {
+    edges { node { id cveId title severity cvssScore firstFound lastFound affectedCount } }
+  }
+}`;
+
+// SLA matrix per the security policy. business=true → skip weekends + holidays.
+const TANIUM_SLA = {
+  Critical: { days: 7, business: true },
+  High: { days: 15, business: true },
+  Medium: { days: 30, business: false },
+  Low: { days: 60, business: false },
+  Informational: { days: null, business: false }
+};
+
+function taniumNormalizeSeverity(s, cvss) {
+  const t = String(s == null ? '' : s).toLowerCase();
+  if (t.includes('crit')) return 'Critical';
+  if (t.includes('high')) return 'High';
+  if (t.includes('med')) return 'Medium';
+  if (t.includes('low')) return 'Low';
+  if (t.includes('info') || t.includes('none')) return 'Informational';
+  const n = parseFloat(cvss != null ? cvss : s);
+  if (!isNaN(n)) { if (n >= 9) return 'Critical'; if (n >= 7) return 'High'; if (n >= 4) return 'Medium'; if (n > 0) return 'Low'; }
+  return 'Informational';
+}
+
+// Walk a GraphQL response and return the most-populated array of objects found
+// (handles {data:{vulnerabilities:{edges:[{node}]}}}, {…:{nodes:[]}}, plain []).
+function taniumExtractRows(payload) {
+  const root = (payload && payload.data) || payload || {};
+  let best = [];
+  const visit = (v, depth) => {
+    if (!v || depth > 6) return;
+    if (Array.isArray(v)) {
+      const objs = v.map(x => (x && x.node) ? x.node : x).filter(x => x && typeof x === 'object');
+      if (objs.length > best.length) best = objs;
+      for (const x of v) visit(x, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') for (const k of Object.keys(v)) visit(v[k], depth + 1);
+  };
+  visit(root, 0);
+  return best;
+}
+
+function normalizeTaniumVuln(row) {
+  const g = (...keys) => { for (const k of keys) if (row[k] != null && row[k] !== '') return row[k]; return undefined; };
+  const cveId = String(g('cveId', 'cve', 'cveID', 'name', 'id', 'uniqueId') || '').trim();
+  const cvssScore = g('cvssScore', 'cvss', 'cvssV3Score', 'baseScore', 'score');
+  const hosts = g('affectedCount', 'affectedHostCount', 'computerCount', 'endpointCount', 'count');
+  const sample = g('affectedHosts', 'hosts', 'computers', 'endpoints');
+  return {
+    cveId,
+    title: String(g('title', 'name', 'description', 'synopsis') || cveId || '').slice(0, 300),
+    severity: taniumNormalizeSeverity(g('severity', 'risk', 'severityLevel'), cvssScore),
+    cvssScore: cvssScore != null ? Number(cvssScore) : null,
+    affectedHostCount: hosts != null ? (parseInt(hosts, 10) || 0) : (Array.isArray(sample) ? sample.length : 0),
+    sampleHosts: Array.isArray(sample) ? sample.slice(0, 10).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : [],
+    firstDetected: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created'),
+    lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated')
+  };
+}
+
+async function fetchTaniumVulnerabilities() {
+  const base = (process.env.TANIUM_BASE_URL || '').replace(/\/+$/, '');
+  const token = process.env.TANIUM_API_TOKEN;
+  if (!base || !token) throw new Error('Tanium not configured — set TANIUM_BASE_URL and TANIUM_API_TOKEN');
+  const url = /graphql$/.test(base) ? base : base + '/plugin/products/gateway/graphql';
+  const query = process.env.TANIUM_VULN_QUERY || TANIUM_DEFAULT_VULN_QUERY;
+  const errors = [];
+  const res = await curlPostJsonHeaders(url, JSON.stringify({ query }), { 'session': token }, 90);
+  if (res.status !== 200) throw new Error('Tanium ' + res.status + ': ' + (res.body || '').slice(0, 300));
+  let payload;
+  try { payload = JSON.parse(res.body); } catch (e) { throw new Error('Tanium response not JSON'); }
+  if (payload.errors && payload.errors.length) for (const e of payload.errors) errors.push({ error: e.message || JSON.stringify(e) });
+  // Aggregate per CVE (a query may return one row per host×CVE).
+  const byCve = new Map();
+  for (const r of taniumExtractRows(payload)) {
+    const v = normalizeTaniumVuln(r);
+    if (!v.cveId) continue;
+    const ex = byCve.get(v.cveId);
+    if (ex) {
+      ex.affectedHostCount += v.affectedHostCount || 0;
+      ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, 10);
+      if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
+      if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
+      if (v.cvssScore != null && (ex.cvssScore == null || v.cvssScore > ex.cvssScore)) { ex.cvssScore = v.cvssScore; ex.severity = v.severity; }
+    } else byCve.set(v.cveId, v);
+  }
+  return { vulns: [...byCve.values()], errors };
+}
+
+// --- SLA math (server twin of the client engine; shares config from the blob) ---
+function _vulnIsWeekend(d) { const g = d.getUTCDay(); return g === 0 || g === 6; }
+function vulnAddBusinessDays(startMs, n, holidays) {
+  const hs = new Set(holidays || []);
+  const d = new Date(startMs); let added = 0;
+  while (added < n) { d.setUTCDate(d.getUTCDate() + 1); if (!_vulnIsWeekend(d) && !hs.has(d.toISOString().slice(0, 10))) added++; }
+  return d.getTime();
+}
+function vulnSlaDueMs(v, config) {
+  const sla = TANIUM_SLA[v.severity] || TANIUM_SLA.Low;
+  if (sla.days == null) return null;
+  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt) || Date.now();
+  return sla.business ? vulnAddBusinessDays(start, sla.days, (config && config.holidays) || []) : start + sla.days * 86400000;
+}
+function vulnSlaState(v, config) {
+  if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive') return { state: 'closed' };
+  const due = vulnSlaDueMs(v, config);
+  if (due == null) return { state: 'none' };
+  const now = Date.now();
+  if (now > due) return { state: 'breach', due };
+  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt) || now;
+  const warnPct = (config && config.warnThreshold) || 0.75;
+  if (due > start && (now - start) >= (due - start) * warnPct) return { state: 'warning', due };
+  return { state: 'ok', due };
+}
+
+// Merge incoming CVEs into the store, preserving tracking fields. Uses the same
+// partial-fetch tolerance as the identity syncs: on an incomplete run we never
+// drop CVEs or auto-resolve them.
+function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
+  const fetchErrors = errors || [];
+  const prev = store.vulns || [];
+  const prevCount = prev.length;
+  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
+  const byId = new Map(prev.map(v => [v.cveId, v]));
+  const incIds = new Set(incoming.map(v => v.cveId));
+  let added = 0, updated = 0, remediated = 0;
+  for (const inc of incoming) {
+    const ex = byId.get(inc.cveId);
+    if (ex) {
+      ex.title = inc.title || ex.title;
+      ex.severity = inc.severity || ex.severity;
+      ex.cvssScore = inc.cvssScore != null ? inc.cvssScore : ex.cvssScore;
+      ex.affectedHostCount = inc.affectedHostCount;
+      ex.sampleHosts = inc.sampleHosts && inc.sampleHosts.length ? inc.sampleHosts : ex.sampleHosts;
+      if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
+      ex.lastSeen = inc.lastSeen || now;
+      ex.lastSyncedAt = now;
+      // A CVE that had been auto-remediated but reappeared is reopened.
+      if (ex.status === 'Remediated' && !ex.manualStatus) { ex.status = 'Open'; ex.reopenedAt = now; }
+      updated++;
+    } else {
+      byId.set(inc.cveId, {
+        ...inc, status: 'Open', assigned: '', notes: '',
+        slaStart: inc.firstDetected || now, firstDetected: inc.firstDetected || now,
+        lastSeen: inc.lastSeen || now, createdAt: now, lastSyncedAt: now
+      });
+      added++;
+    }
+  }
+  // Auto-remediate CVEs no longer reported — only on a verified-complete run.
+  if (!incomplete) {
+    for (const v of byId.values()) {
+      if (!incIds.has(v.cveId) && v.status !== 'Remediated' && v.status !== 'Risk Accepted' && v.status !== 'False Positive') {
+        v.status = 'Remediated'; v.remediatedAt = now; v.autoRemediated = true; remediated++;
+      }
+    }
+  }
+  store.vulns = [...byId.values()];
+  store.syncHistory = store.syncHistory || [];
+  store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, errors: fetchErrors.length, deferred: incomplete || undefined });
+  if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);
+  return { added, updated, remediated, incomplete };
+}
+
+// New SLA breaches/warnings since last sync (dedup via *AlertedAt stamps).
+function computeVulnSlaAlerts(store, now) {
+  const config = store.config || {};
+  const breaches = [], warnings = [];
+  for (const v of (store.vulns || [])) {
+    const s = vulnSlaState(v, config);
+    if (s.state === 'breach') {
+      if (!v.breachAlertedAt) { v.breachAlertedAt = now; breaches.push({ cveId: v.cveId, severity: v.severity, affectedHostCount: v.affectedHostCount, overdue: 'SLA breached', assigned: v.assigned }); }
+    } else if (s.state === 'warning') {
+      if (!v.warnAlertedAt && !v.breachAlertedAt) { v.warnAlertedAt = now; warnings.push({ cveId: v.cveId, severity: v.severity, dueStr: new Date(s.due).toISOString().slice(0, 10), assigned: v.assigned }); }
+    } else {
+      // back in OK/closed → clear stamps so a future re-breach re-alerts
+      if (v.breachAlertedAt) v.breachAlertedAt = null;
+      if (v.warnAlertedAt) v.warnAlertedAt = null;
+    }
+  }
+  return { breaches, warnings };
+}
+
+async function handleTaniumSync(context, req) {
+  const { container, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  try {
+    const triggeredBy = req.headers['x-ms-client-principal'] ? 'sso-user' : 'cron';
+    let store = await loadStore(container, 'vulnerability-data');
+    if (!store) store = { id: 'vulnerability-data' };
+    store.id = 'vulnerability-data';
+    store.vulns = store.vulns || []; store.syncHistory = store.syncHistory || []; store.config = store.config || {};
+    const { vulns: incoming, errors } = await fetchTaniumVulnerabilities();
+    const now = new Date().toISOString();
+    const r = mergeTaniumVulns(store, incoming, errors, now, triggeredBy);
+    const alerts = computeVulnSlaAlerts(store, now);
+    if (alerts.breaches.length) {
+      await _sendEntityAlert(`${alerts.breaches.length} vulnerability SLA breach(es)`,
+        'Open vulnerabilities past their remediation SLA:',
+        alerts.breaches.slice(0, 25).map(v => `${v.cveId} · ${v.severity} · ${v.affectedHostCount} host(s)${v.assigned ? ' · ' + v.assigned : ' · unassigned'}`));
+    }
+    if (alerts.warnings.length) {
+      await _sendEntityAlert(`${alerts.warnings.length} vulnerability SLA warning(s)`,
+        'Open vulnerabilities approaching their remediation SLA:',
+        alerts.warnings.slice(0, 25).map(v => `${v.cveId} · ${v.severity} · due ${v.dueStr}${v.assigned ? ' · ' + v.assigned : ''}`));
+    }
+    if (r.incomplete) await logSyncIncompleteServer(container, 'Vulnerabilities', `Tanium vulns (got ${incoming.length} of ~${store.vulns.length})`, errors && errors.length ? errors : [{ error: 'Result count dropped — treated as truncated' }]);
+    await container.items.upsert(store);
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fetched: incoming.length, ...r, breaches: alerts.breaches.length, warnings: alerts.warnings.length, errors: (errors || []).length, syncedAt: now }) };
+  } catch (e) {
+    context.log.error('tanium-sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 // Pure merge — mirrors the client's mergeRules() in index.html.
 // Mutates store in place; returns counts.
 function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
@@ -3673,7 +3925,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -3751,6 +4003,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'pim-companion-candidates') {
         await handleCompanionCandidates(context);
+        return;
+      }
+      if (action === 'tanium-sync') {
+        await handleTaniumSync(context, req);
         return;
       }
       if (action === 'graph-apps') {
