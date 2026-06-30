@@ -234,13 +234,33 @@ async function getGraphToken() {
      owners[], members[]
    ============================================================ */
 
+const _sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// GET with bounded retry for transient failures — Graph throttling (429),
+// gateway/5xx (500/502/503/504), and curl timeout/network (status 0). These are
+// the conditions that previously caused a single hiccup to abort a whole list
+// call and return partial data. Non-transient statuses (401/403/400/404) return
+// immediately so the caller can throw a meaningful error.
+async function curlGetRetry(url, headers, maxTimeSec = 40, attempts = 4) {
+  let res;
+  for (let i = 0; i < attempts; i++) {
+    try { res = await curlGet(url, headers, maxTimeSec); }
+    catch (e) { res = { status: 0, body: 'curl error: ' + (e && e.message || e) }; }
+    const transient = res.status === 0 || res.status === 429 || res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
+    if (!transient || i === attempts - 1) return res;
+    // Exponential backoff with jitter (0.5s, 1s, 2s, …, capped at 8s).
+    await _sleep(Math.min(8000, 500 * Math.pow(2, i)) + Math.floor(Math.random() * 250));
+  }
+  return res;
+}
+
 async function graphGetAllPages(token, url) {
   const results = [];
   let nextUrl = url;
   let pages = 0;
-  const maxPages = 50;
+  const maxPages = 200;
   while (nextUrl && pages < maxPages) {
-    const res = await curlGet(nextUrl, {
+    const res = await curlGetRetry(nextUrl, {
       'Authorization': 'Bearer ' + token,
       'Accept': 'application/json',
       'ConsistencyLevel': 'eventual'
@@ -256,6 +276,9 @@ async function graphGetAllPages(token, url) {
     nextUrl = payload['@odata.nextLink'] || null;
     pages++;
   }
+  // Don't silently truncate: if there's still a nextLink, the result is partial.
+  // Throwing here routes the run through the caller's incomplete-sync handling.
+  if (nextUrl) throw new Error('Graph pagination exceeded ' + maxPages + ' pages — result truncated, treating as incomplete');
   return results;
 }
 
@@ -2922,6 +2945,23 @@ async function recordDriftServer(container, product, entityType, events) {
     await container.items.upsert(log);
   } catch (e) { /* non-fatal */ }
 }
+// Record an incomplete-sync notice to the activity log so a deferred run is
+// observable (and so the UI can surface why removals/alerts were held back).
+async function logSyncIncompleteServer(container, product, label, errors) {
+  try {
+    const log = (await loadStore(container, 'activity-log')) || { id: 'activity-log', events: [] };
+    log.id = 'activity-log'; log.events = log.events || [];
+    const now = new Date().toISOString();
+    log.events.push({
+      id: now + '-' + Math.random().toString(36).slice(2, 7), ts: now, actor: 'cron', product,
+      action: 'Sync incomplete — destructive changes deferred', severity: 'medium', entityType: 'Sync', entityId: '', entityName: label,
+      detail: (errors || []).slice(0, 5).map(e => (e && e.error) ? e.error : String(e)).join(' | ')
+    });
+    if (log.events.length > 2000) log.events = log.events.slice(-2000);
+    await container.items.upsert(log);
+  } catch (e) { /* non-fatal */ }
+}
+
 // Added/removed diff by key (server twin of the client detectDrift).
 function diffServer(prevList, incList, keyFn, nameFn, sevFn) {
   const events = [];
@@ -2933,8 +2973,10 @@ function diffServer(prevList, incList, keyFn, nameFn, sevFn) {
 }
 
 async function autoSyncGuests(store, now, container) {
-  const { accounts: incoming } = await fetchGraphGuests();
+  const { accounts: incoming, errors } = await fetchGraphGuests();
+  const fetchErrors = errors || [];
   const had = store.externalAccounts.length;
+  const incomplete = fetchErrors.length > 0 || (had > 0 && incoming.length < Math.ceil(had * 0.8));
   const prevSnap = store.externalAccounts.map(a => ({ accountId: a.accountId, accountEnabled: a.accountEnabled }));
   const newGuests = []; let added = 0, updated = 0;
   const ids = new Set(incoming.map(a => a.accountId));
@@ -2952,15 +2994,16 @@ async function autoSyncGuests(store, now, container) {
       updated++;
     } else { store.externalAccounts.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now }); added++; newGuests.push(inc); }
   }
-  for (const a of store.externalAccounts) if (!ids.has(a.accountId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
-  store.syncHistory.push({ id: now + '-g', runAt: now, triggeredBy: 'cron', kind: 'external', total: incoming.length, added, updated, errors: 0 });
+  if (!incomplete) for (const a of store.externalAccounts) if (!ids.has(a.accountId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
+  if (incomplete) await logSyncIncompleteServer(container, 'Identity', `Guest accounts (got ${incoming.length} of ~${had})`, fetchErrors.length ? fetchErrors : [{ error: `Guest count dropped ${had}→${incoming.length}` }]);
+  store.syncHistory.push({ id: now + '-g', runAt: now, triggeredBy: 'cron', kind: 'external', total: incoming.length, added, updated, errors: fetchErrors.length, deferred: incomplete || undefined });
   // Drift → activity log (added/removed + enable/disable changes)
   const gDrift = diffServer(prevSnap, incoming, a => a.accountId, a => a.displayName || a.mail || a.accountId, k => k === 'removed' ? 'warning' : 'info');
   const prevEnabledMap = new Map(prevSnap.map(p => [p.accountId, p.accountEnabled]));
   for (const inc of incoming) { if (prevEnabledMap.has(inc.accountId) && prevEnabledMap.get(inc.accountId) !== inc.accountEnabled) gDrift.push({ kind: 'modified', name: inc.displayName || inc.accountId, severity: 'medium', detail: 'Enabled: ' + (prevEnabledMap.get(inc.accountId) === false ? 'false' : 'true') + ' → ' + (inc.accountEnabled === false ? 'false' : 'true') }); }
   await recordDriftServer(container, 'Identity', 'Guest', gDrift);
   let alerted = false;
-  if (newGuests.length && had) {
+  if (newGuests.length && had && !incomplete) {
     await _sendEntityAlert(`${newGuests.length} new external guest account(s)`, 'New B2B guest account(s) appeared on the daily sync — review external access.', newGuests.slice(0, 50).map(g => `${g.displayName} (${g.mail || g.userPrincipalName || '—'})${g.companyName ? ' · ' + g.companyName : ''}`));
     alerted = true;
   }
@@ -2968,7 +3011,10 @@ async function autoSyncGuests(store, now, container) {
 }
 
 async function autoSyncGroups(store, now, container) {
-  const { groups: incoming } = await fetchGraphGroups();
+  const { groups: incoming, errors } = await fetchGraphGroups();
+  const fetchErrors = errors || [];
+  const prevCount = store.groups.length;
+  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
   const prevSnap = store.groups.map(g => ({ groupId: g.groupId, displayName: g.displayName }));
   let added = 0, updated = 0; const ids = new Set(incoming.map(g => g.groupId));
   for (const inc of incoming) {
@@ -2976,15 +3022,19 @@ async function autoSyncGroups(store, now, container) {
     if (ex) { Object.assign(ex, { displayName: inc.displayName, description: inc.description, mailNickname: inc.mailNickname, securityEnabled: inc.securityEnabled, isM365: inc.isM365, isDynamic: inc.isDynamic, membershipRule: inc.membershipRule, lastSyncedAt: now }); if (ex.compliance === 'Stale') ex.compliance = 'Needs Review'; updated++; }
     else { store.groups.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now }); added++; }
   }
-  for (const g of store.groups) if (!ids.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
-  store.syncHistory.push({ id: now + '-grp', runAt: now, triggeredBy: 'cron', total: incoming.length, added, updated, errors: 0 });
+  if (!incomplete) for (const g of store.groups) if (!ids.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
+  if (incomplete) await logSyncIncompleteServer(container, 'Identity', `Security groups (got ${incoming.length} of ~${prevCount})`, fetchErrors.length ? fetchErrors : [{ error: `Group count dropped ${prevCount}→${incoming.length}` }]);
+  store.syncHistory.push({ id: now + '-grp', runAt: now, triggeredBy: 'cron', total: incoming.length, added, updated, errors: fetchErrors.length, deferred: incomplete || undefined });
   await recordDriftServer(container, 'Identity', 'Group', diffServer(prevSnap, incoming, g => g.groupId, g => g.displayName || g.groupId));
   return { total: incoming.length, added, updated };
 }
 
 async function autoSyncArmRoles(store, now, container) {
-  const { assignments: incoming } = await fetchAzureRoles();
+  const { assignments: incoming, errors } = await fetchAzureRoles();
   if (!incoming.length && store.roles.length) return { skipped: '0 returned — kept existing', total: 0 };
+  const fetchErrors = errors || [];
+  const prevCount = store.roles.length;
+  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
   const prevSnap = store.roles.map(r => ({ assignmentId: r.assignmentId, principalName: r.principalName, roleName: r.roleName }));
   let added = 0, updated = 0; const ids = new Set(incoming.map(a => a.assignmentId));
   for (const inc of incoming) {
@@ -2992,27 +3042,56 @@ async function autoSyncArmRoles(store, now, container) {
     if (ex) { Object.assign(ex, { principalName: inc.principalName, principalEmail: inc.principalEmail, principalType: inc.principalType, principalId: inc.principalId, roleName: inc.roleName, roleId: inc.roleId, scope: inc.scope, scopeLevel: inc.scopeLevel, resourceGroup: inc.resourceGroup, resource: inc.resource, subscriptionId: inc.subscriptionId, lastSyncedAt: now }); if (ex.compliance === 'Stale') ex.compliance = 'Needs Review'; updated++; }
     else { store.roles.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now }); added++; }
   }
-  for (const r of store.roles) if (!ids.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
-  store.rolesyncHistory.push({ id: now + '-arm', runAt: now, triggeredBy: 'cron', kind: 'arm', armTotal: incoming.length, armAdded: added, armUpdated: updated, errors: 0 });
+  // Defer Stale-marking on an incomplete run so transiently-missing assignments
+  // don't flap to Stale and back.
+  if (!incomplete) for (const r of store.roles) if (!ids.has(r.assignmentId) && r.compliance !== 'Stale') { r.compliance = 'Stale'; r.staleSince = now; }
+  if (incomplete) await logSyncIncompleteServer(container, 'Identity', `Azure RBAC roles (got ${incoming.length} of ~${prevCount})`, fetchErrors.length ? fetchErrors : [{ error: `Assignment count dropped ${prevCount}→${incoming.length}` }]);
+  store.rolesyncHistory.push({ id: now + '-arm', runAt: now, triggeredBy: 'cron', kind: 'arm', armTotal: incoming.length, armAdded: added, armUpdated: updated, errors: fetchErrors.length, deferred: incomplete || undefined });
   const _priv = r => /owner|admin|contributor|user access administrator|global/i.test(String((r && r.roleName) || ''));
   await recordDriftServer(container, 'Identity', 'Role', diffServer(prevSnap, incoming, a => a.assignmentId, a => `${a.principalName} → ${a.roleName}`, (k, e) => k === 'added' ? (_priv(e) ? 'high' : 'info') : 'info'));
   return { total: incoming.length, added, updated };
 }
 
 async function autoSyncDirRoles(store, now, container) {
-  const { roles: incoming } = await fetchDirectoryRoles();
+  const { roles: incoming, errors } = await fetchDirectoryRoles();
   const membersMap = (await loadStore(container, 'identity-roles-members')) || {};
-  const prevByTmpl = new Map((store.directoryRoles || []).map(r => [r.roleTemplateId || r.roleId, r]));
+  const prevRoles = store.directoryRoles || [];
+  const prevByTmpl = new Map(prevRoles.map(r => [r.roleTemplateId || r.roleId, r]));
+  const incTmpls = new Set(incoming.map(inc => inc.roleTemplateId || inc.roleId));
+  const membersOf = r => (r && r.roleId && Array.isArray(membersMap[r.roleId])) ? membersMap[r.roleId] : ((r && r.members) || []);
+
+  // A run is "incomplete" if any Graph call/page/group-expansion failed, or if
+  // the role count cratered vs the prior snapshot (catches silent truncation
+  // that didn't surface as an error). On an incomplete run we DEFER all
+  // destructive work — no removals, no review-state resets, no alerts, and the
+  // members snapshot/baseline is preserved exactly — so a transiently-missing
+  // role/member is never recorded as removed (which is what made it look "added"
+  // on the next clean sync and fired false alerts).
+  const fetchErrors = errors || [];
+  const prevCount = prevRoles.length;
+  const suspectTruncation = prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8);
+  const deferDestructive = fetchErrors.length > 0 || suspectTruncation;
+
   const privAdditions = []; let dxAdded = 0, dxRemoved = 0; const drift = [];
-  store.directoryRoles = incoming.map(inc => {
-    const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId) || {};
-    const prevMembers = (prev.roleId && Array.isArray(membersMap[prev.roleId])) ? membersMap[prev.roleId] : (prev.members || []);
-    const hadPrior = Object.keys(prev).length > 0 && prevMembers.length > 0;
+  const merged = [];
+
+  for (const inc of incoming) {
+    const prev = prevByTmpl.get(inc.roleTemplateId || inc.roleId);
+    // Existing role on a deferred run: refresh only safe metadata, keep the
+    // prior members + review state + baseline untouched.
+    if (deferDestructive && prev && Object.keys(prev).length) {
+      merged.push({ ...prev, roleName: inc.roleName, description: inc.description, isPrivileged: inc.isPrivileged, members: membersOf(prev), lastSyncedAt: now });
+      continue;
+    }
+    // Clean run (full diff) OR a brand-new role (hadPrior=false → no diff/alert).
+    const prevObj = prev || {};
+    const prevMembers = membersOf(prevObj);
+    const hadPrior = Object.keys(prevObj).length > 0 && prevMembers.length > 0;
     const prevIds = new Set(prevMembers.map(m => m.id));
     const incIds = new Set((inc.members || []).map(m => m.id));
     const addedM = (inc.members || []).filter(m => !prevIds.has(m.id));
     const removedM = prevMembers.filter(m => !incIds.has(m.id));
-    let changes = prev.changes || null;
+    let changes = prevObj.changes || null;
     if (hadPrior && (addedM.length || removedM.length)) {
       changes = { at: now, added: addedM.map(m => m.displayName || m.upn || m.id), removed: removedM.map(m => m.displayName || m.upn || m.id) };
       dxAdded += addedM.length; dxRemoved += removedM.length;
@@ -3020,28 +3099,46 @@ async function autoSyncDirRoles(store, now, container) {
       for (const m of removedM) drift.push({ kind: 'removed', name: `${inc.roleName}: ${m.displayName || m.upn || m.id}`, severity: inc.isPrivileged ? 'medium' : 'info' });
       if (inc.isPrivileged) for (const m of addedM) privAdditions.push({ role: inc.roleName, member: m.displayName || m.upn || m.id, via: m.via || 'Direct' });
     }
-    let compliance = prev.compliance || 'Needs Review';
+    let compliance = prevObj.compliance || 'Needs Review';
     if (hadPrior && (addedM.length || removedM.length) && inc.isPrivileged && compliance === 'Compliant') compliance = 'Needs Review';
-    return { ...inc, compliance, lastReviewedAt: prev.lastReviewedAt, lastReviewedBy: prev.lastReviewedBy, memberStates: prev.memberStates || {}, changes, createdAt: prev.createdAt || now, lastSyncedAt: now };
-  });
+    merged.push({ ...inc, compliance, lastReviewedAt: prevObj.lastReviewedAt, lastReviewedBy: prevObj.lastReviewedBy, memberStates: prevObj.memberStates || {}, changes, createdAt: prevObj.createdAt || now, lastSyncedAt: now });
+  }
+
+  // On a deferred run, retain prior roles that are missing from this run (a real
+  // removal will drop them on the next clean run). On a clean run, a genuinely
+  // removed role legitimately disappears here.
+  if (deferDestructive) {
+    for (const prev of prevRoles) {
+      if (!incTmpls.has(prev.roleTemplateId || prev.roleId)) merged.push({ ...prev, members: membersOf(prev), lastSyncedAt: prev.lastSyncedAt || now });
+    }
+  }
+
+  store.directoryRoles = merged;
   // Persist members to the separate blob; strip from identity-data to stay under 2MB
   const newMembersMap = { id: 'identity-roles-members' };
   for (const r of store.directoryRoles) { if (r.members && r.members.length) newMembersMap[r.roleId] = r.members; }
   for (const r of store.directoryRoles) { r.memberCount = r.memberCount ?? (r.members || []).length; delete r.members; }
   await container.items.upsert(newMembersMap);
-  store.rolesyncHistory.push({ id: now + '-dir', runAt: now, triggeredBy: 'cron', kind: 'directory', dirRolesTotal: incoming.length, errors: 0 });
+  store.rolesyncHistory.push({ id: now + '-dir', runAt: now, triggeredBy: 'cron', kind: 'directory', dirRolesTotal: incoming.length, errors: fetchErrors.length, deferred: deferDestructive || undefined });
   await recordDriftServer(container, 'Identity', 'Directory Role', drift);
-  if (privAdditions.length) {
+  if (deferDestructive) {
+    await logSyncIncompleteServer(container, 'Identity', `Directory roles (got ${incoming.length} of ~${prevCount})`,
+      fetchErrors.length ? fetchErrors : [{ error: `Role count dropped ${prevCount}→${incoming.length} — treated as truncated` }]);
+  }
+  if (!deferDestructive && privAdditions.length) {
     const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
     try { if (process.env.TEAMS_WORKFLOW_URL) await postTeams(process.env.TEAMS_WORKFLOW_URL, buildPrivAlertCard(privAdditions, 'daily sync', baseUrl)); } catch (e) {}
     try { if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) await graphSendMail(`🚨 FeatherEdge: ${privAdditions.length} new privileged role assignment(s)`, buildPrivAlertHtml(privAdditions, 'daily sync', baseUrl)); } catch (e) {}
   }
-  return { dirRolesTotal: incoming.length, added: dxAdded, removed: dxRemoved, privAdditions: privAdditions.length };
+  return { dirRolesTotal: incoming.length, added: dxAdded, removed: dxRemoved, privAdditions: privAdditions.length, deferred: deferDestructive };
 }
 
 async function autoSyncApps(store, now, container) {
-  const { apps: incoming } = await fetchAppRegistrations();
+  const { apps: incoming, errors } = await fetchAppRegistrations();
   store.apps = store.apps || [];
+  const fetchErrors = errors || [];
+  const prevCount = store.apps.length;
+  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
   const prevSnap = store.apps.map(a => ({ appObjectId: a.appObjectId, displayName: a.displayName }));
   let added = 0, updated = 0; const ids = new Set(incoming.map(a => a.appObjectId));
   for (const inc of incoming) {
@@ -3049,8 +3146,9 @@ async function autoSyncApps(store, now, container) {
     if (ex) { Object.assign(ex, inc, { compliance: ex.compliance === 'Stale' ? 'Needs Review' : ex.compliance, lastSyncedAt: now }); updated++; }
     else { store.apps.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now }); added++; }
   }
-  for (const a of store.apps) if (!ids.has(a.appObjectId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
-  store.syncHistory.push({ id: now + '-apps', runAt: now, triggeredBy: 'cron', kind: 'apps', total: incoming.length, added, updated, errors: 0 });
+  if (!incomplete) for (const a of store.apps) if (!ids.has(a.appObjectId) && a.compliance !== 'Stale') { a.compliance = 'Stale'; a.staleSince = now; }
+  if (incomplete) await logSyncIncompleteServer(container, 'Identity', `App registrations (got ${incoming.length} of ~${prevCount})`, fetchErrors.length ? fetchErrors : [{ error: `App count dropped ${prevCount}→${incoming.length}` }]);
+  store.syncHistory.push({ id: now + '-apps', runAt: now, triggeredBy: 'cron', kind: 'apps', total: incoming.length, added, updated, errors: fetchErrors.length, deferred: incomplete || undefined });
   await recordDriftServer(container, 'Identity', 'App', diffServer(prevSnap, incoming, a => a.appObjectId, a => a.displayName, (k, e) => k === 'added' ? ((e.highRiskPerms && e.highRiskPerms.length) ? 'high' : 'medium') : 'info'));
   return { total: incoming.length, added, updated };
 }
