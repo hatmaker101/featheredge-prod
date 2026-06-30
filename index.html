@@ -4052,6 +4052,7 @@
     let vulnData = { vulns: [], syncHistory: [], config: { team: [], holidays: [], warnThreshold: 0.75 } };
     let currentVulnPage = 'vuln-dashboard';
     let vulnFilter = { search: '', severity: '', status: 'open', sla: '', assignee: '' };
+    let vulnTrendRange = 'month'; // current | week | month | quarter | year
 
     const VulnStorage = {
       async load() { try { const r = await fetch(`/api/db?blob=${VULN_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
@@ -4261,30 +4262,53 @@
         ${renderVulnTrends()}`;
     }
 
+    const VULN_TREND_RANGES = [['current', 'Current', 3], ['week', 'Week', 7], ['month', 'Month', 31], ['quarter', 'Quarter', 92], ['year', 'Year', 366]];
+    function _vulnRangeDays(r) { const m = VULN_TREND_RANGES.find(x => x[0] === r); return m ? m[2] : 31; }
+    // Decimating bar chart — caps at ~60 bars (taking the last point per bucket,
+    // which is correct for both counts and cumulative metrics) so a year of daily
+    // points stays readable.
+    function _vulnTrendBars(snaps, field, color) {
+      if (!snaps.length) return '<span style="color:var(--hh-text-light);font-size:12px;">No snapshots in this range.</span>';
+      let pts = snaps; const MAX = 60;
+      if (pts.length > MAX) { const b = Math.ceil(pts.length / MAX); const out = []; for (let i = 0; i < pts.length; i += b) out.push(pts[Math.min(pts.length - 1, i + b - 1)]); pts = out; }
+      const vals = pts.map(s => s[field] || 0); const max = Math.max(1, ...vals);
+      return `<div style="display:flex;align-items:flex-end;gap:1px;height:48px;">${pts.map(s => {
+        const v = s[field] || 0; const h = Math.round((v / max) * 44) + 2;
+        return `<div title="${s.date}: ${v}${field === 'slaCompliancePct' ? '%' : ''}" style="flex:1;min-width:2px;height:${h}px;background:${color || 'var(--hh-primary,#2563eb)'};opacity:0.8;border-radius:1px;"></div>`;
+      }).join('')}</div>`;
+    }
+
     // Historical mitigation-health trends from the daily-sync snapshots
-    // (vulnData.history, recorded server-side in tanium-sync).
+    // (vulnData.history, recorded server-side in tanium-sync). Range-selectable.
     function renderVulnTrends() {
-      const hist = vulnData.history || [];
-      if (hist.length < 2) return `<div class="hh-card" style="margin-top:16px;"><div style="font-weight:600;margin-bottom:4px;">📈 Mitigation trends</div><div style="font-size:13px;color:var(--hh-text-light);">Building history — a snapshot is recorded on each daily sync. Trends appear once there are at least two.</div></div>`;
+      const all = vulnData.history || [];
+      if (all.length < 2) return `<div class="hh-card" style="margin-top:16px;"><div style="font-weight:600;margin-bottom:4px;">📈 Mitigation trends</div><div style="font-size:13px;color:var(--hh-text-light);">Building history — a snapshot is recorded on each daily sync (retained for one year). Trends appear once there are at least two.</div></div>`;
+      const cutoff = new Date(Date.now() - _vulnRangeDays(vulnTrendRange) * 86400000).toISOString().slice(0, 10);
+      let hist = all.filter(s => s.date >= cutoff);
+      if (hist.length < 2) hist = all.slice(-2); // range too narrow for current data — show the most recent points
       const first = hist[0], last = hist[hist.length - 1];
       const delta = (a, b) => { const d = (b || 0) - (a || 0); return d === 0 ? '±0' : (d > 0 ? '+' + d : '' + d); };
-      const arrow = (a, b, goodDown = true) => { const d = (b || 0) - (a || 0); if (d === 0) return '<span style="color:var(--hh-text-light);">→</span>'; const good = goodDown ? d < 0 : d > 0; return `<span style="color:${good ? '#15803d' : 'var(--hh-danger)'};">${d < 0 ? '▼' : '▲'}</span>`; };
-      const window = hist.length;
-      const row = (label, field, goodDown) => `
+      const arrow = (a, b, goodDown) => { const d = (b || 0) - (a || 0); if (d === 0) return '<span style="color:var(--hh-text-light);">→</span>'; const good = goodDown ? d < 0 : d > 0; return `<span style="color:${good ? '#15803d' : 'var(--hh-danger)'};">${d < 0 ? '▼' : '▲'}</span>`; };
+      const selector = VULN_TREND_RANGES.map(([k, lbl]) => `<button class="hh-btn hh-btn-sm ${vulnTrendRange === k ? 'hh-btn-primary' : ''}" onclick="vulnTrendRange='${k}'; renderVulnDashboard(document.getElementById('vulnPageContent'))">${lbl}</button>`).join(' ');
+      const row = (label, field, goodDown, color) => `
         <div style="margin-bottom:10px;">
           <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;">
             <span style="font-weight:600;">${label}</span>
-            <span style="color:var(--hh-text-light);">now ${last[field] != null ? last[field] : 0}${field === 'slaCompliancePct' ? '%' : ''} · ${arrow(first[field], last[field], goodDown)} ${delta(first[field], last[field])} over ${window} pts</span>
+            <span style="color:var(--hh-text-light);">now ${last[field] != null ? last[field] : 0}${field === 'slaCompliancePct' ? '%' : ''} · ${arrow(first[field], last[field], goodDown)} ${delta(first[field], last[field])}</span>
           </div>
-          ${_trendBars(hist, field)}
+          ${_vulnTrendBars(hist, field, color)}
         </div>`;
       return `
         <div class="hh-card" style="margin-top:16px;">
-          <div style="font-weight:600;margin-bottom:10px;">📈 Mitigation trends <span style="font-weight:400;font-size:12px;color:var(--hh-text-light);">— last ${Math.min(30, window)} daily snapshots</span></div>
-          ${row('Open vulnerabilities', 'totalOpen', true)}
-          ${row('SLA breaches', 'breaches', true)}
-          ${row('SLA compliance %', 'slaCompliancePct', false)}
-          ${row('Remediated (cumulative)', 'remediated', false)}
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <span style="font-weight:600;">📈 Mitigation trends</span>
+            <span class="hh-btn-group">${selector}</span>
+          </div>
+          <div style="font-size:11px;color:var(--hh-text-light);margin-bottom:10px;">${hist.length} snapshot${hist.length !== 1 ? 's' : ''} · ${fmtDate(first.date)} → ${fmtDate(last.date)}</div>
+          ${row('Open vulnerabilities', 'totalOpen', true, '#2563eb')}
+          ${row('SLA breaches', 'breaches', true, 'var(--hh-danger,#dc2626)')}
+          ${row('SLA compliance %', 'slaCompliancePct', false, '#15803d')}
+          ${row('Remediated (cumulative)', 'remediated', false, '#0891b2')}
         </div>`;
     }
 
