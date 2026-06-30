@@ -2930,6 +2930,30 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
   return { added, updated, remediated, incomplete };
 }
 
+// Record one daily snapshot of vulnerability posture for trend tracking. Keyed
+// by UTC date so re-syncs on the same day update (not duplicate) the point.
+function recordVulnSnapshot(store, now) {
+  const cfg = store.config || {};
+  const vulns = store.vulns || [];
+  const open = vulns.filter(v => v.status === 'Open' || v.status === 'In Progress');
+  const bySev = s => open.filter(v => v.severity === s).length;
+  const breaches = open.filter(v => vulnSlaState(v, cfg).state === 'breach').length;
+  const warnings = open.filter(v => vulnSlaState(v, cfg).state === 'warning').length;
+  const totalOpen = open.length;
+  const snap = {
+    date: now.slice(0, 10),
+    totalOpen, critical: bySev('Critical'), high: bySev('High'), medium: bySev('Medium'), low: bySev('Low'),
+    breaches, warnings,
+    remediated: vulns.filter(v => v.status === 'Remediated').length,
+    slaCompliancePct: totalOpen ? Math.round(((totalOpen - breaches) / totalOpen) * 100) : 100
+  };
+  store.history = store.history || [];
+  const last = store.history[store.history.length - 1];
+  if (last && last.date === snap.date) store.history[store.history.length - 1] = snap;
+  else store.history.push(snap);
+  if (store.history.length > 365) store.history = store.history.slice(-365);
+}
+
 // New SLA breaches/warnings since last sync (dedup via *AlertedAt stamps).
 function computeVulnSlaAlerts(store, now) {
   const config = store.config || {};
@@ -2957,11 +2981,12 @@ async function handleTaniumSync(context, req) {
     let store = await loadStore(container, 'vulnerability-data');
     if (!store) store = { id: 'vulnerability-data' };
     store.id = 'vulnerability-data';
-    store.vulns = store.vulns || []; store.syncHistory = store.syncHistory || []; store.config = store.config || {};
+    store.vulns = store.vulns || []; store.syncHistory = store.syncHistory || []; store.config = store.config || {}; store.history = store.history || [];
     const { vulns: incoming, errors } = await fetchTaniumVulnerabilities();
     const now = new Date().toISOString();
     const r = mergeTaniumVulns(store, incoming, errors, now, triggeredBy);
     const alerts = computeVulnSlaAlerts(store, now);
+    recordVulnSnapshot(store, now);
     if (alerts.breaches.length) {
       await _sendEntityAlert(`${alerts.breaches.length} vulnerability SLA breach(es)`,
         'Open vulnerabilities past their remediation SLA:',

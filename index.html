@@ -4060,6 +4060,7 @@
     function _vulnNormalizeStore() {
       vulnData.vulns = vulnData.vulns || [];
       vulnData.syncHistory = vulnData.syncHistory || [];
+      vulnData.history = vulnData.history || [];
       vulnData.config = vulnData.config || {};
       vulnData.config.team = vulnData.config.team || [];
       vulnData.config.holidays = vulnData.config.holidays || [];
@@ -4256,6 +4257,34 @@
           ${topBreaches.length === 0 ? `<div style="font-size:13px;color:var(--hh-text-light);">No SLA breaches. 🎉</div>` :
             `<table class="hh-table" style="font-size:12px;"><thead><tr><th>CVE</th><th>Severity</th><th>Hosts</th><th>SLA</th><th>Assignee</th></tr></thead><tbody>${topBreaches.map(v => `<tr>
               <td><strong>${escapeHtml(v.cveId)}</strong></td><td>${vulnSevBadge(v.severity)}</td><td>${v.affectedHostCount}</td><td>${vulnSlaBadge(v)}</td><td>${escapeHtml(vulnAssigneeLabel(v.assigned) || '—')}</td></tr>`).join('')}</tbody></table>`}
+        </div>
+        ${renderVulnTrends()}`;
+    }
+
+    // Historical mitigation-health trends from the daily-sync snapshots
+    // (vulnData.history, recorded server-side in tanium-sync).
+    function renderVulnTrends() {
+      const hist = vulnData.history || [];
+      if (hist.length < 2) return `<div class="hh-card" style="margin-top:16px;"><div style="font-weight:600;margin-bottom:4px;">📈 Mitigation trends</div><div style="font-size:13px;color:var(--hh-text-light);">Building history — a snapshot is recorded on each daily sync. Trends appear once there are at least two.</div></div>`;
+      const first = hist[0], last = hist[hist.length - 1];
+      const delta = (a, b) => { const d = (b || 0) - (a || 0); return d === 0 ? '±0' : (d > 0 ? '+' + d : '' + d); };
+      const arrow = (a, b, goodDown = true) => { const d = (b || 0) - (a || 0); if (d === 0) return '<span style="color:var(--hh-text-light);">→</span>'; const good = goodDown ? d < 0 : d > 0; return `<span style="color:${good ? '#15803d' : 'var(--hh-danger)'};">${d < 0 ? '▼' : '▲'}</span>`; };
+      const window = hist.length;
+      const row = (label, field, goodDown) => `
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;">
+            <span style="font-weight:600;">${label}</span>
+            <span style="color:var(--hh-text-light);">now ${last[field] != null ? last[field] : 0}${field === 'slaCompliancePct' ? '%' : ''} · ${arrow(first[field], last[field], goodDown)} ${delta(first[field], last[field])} over ${window} pts</span>
+          </div>
+          ${_trendBars(hist, field)}
+        </div>`;
+      return `
+        <div class="hh-card" style="margin-top:16px;">
+          <div style="font-weight:600;margin-bottom:10px;">📈 Mitigation trends <span style="font-weight:400;font-size:12px;color:var(--hh-text-light);">— last ${Math.min(30, window)} daily snapshots</span></div>
+          ${row('Open vulnerabilities', 'totalOpen', true)}
+          ${row('SLA breaches', 'breaches', true)}
+          ${row('SLA compliance %', 'slaCompliancePct', false)}
+          ${row('Remediated (cumulative)', 'remediated', false)}
         </div>`;
     }
 
