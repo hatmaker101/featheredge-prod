@@ -4052,7 +4052,13 @@
     let vulnData = { vulns: [], syncHistory: [], config: { team: [], holidays: [], warnThreshold: 0.75 } };
     let currentVulnPage = 'vuln-dashboard';
     let vulnFilter = { search: '', severity: '', status: 'open', sla: '', assignee: '' };
-    let vulnTrendRange = 'month'; // current | week | month | quarter | year
+    let vulnTrendRange = (['current', 'week', 'month', 'quarter', 'year'].includes(localStorage.getItem('fe_vuln_trend_range')) ? localStorage.getItem('fe_vuln_trend_range') : 'month');
+    function setVulnTrendRange(k) {
+      vulnTrendRange = k;
+      try { localStorage.setItem('fe_vuln_trend_range', k); } catch (e) {}
+      if (currentProduct === 'exec') renderExecDashboard();
+      else renderVulnDashboard(document.getElementById('vulnPageContent'));
+    }
 
     const VulnStorage = {
       async load() { try { const r = await fetch(`/api/db?blob=${VULN_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
@@ -4289,7 +4295,7 @@
       const first = hist[0], last = hist[hist.length - 1];
       const delta = (a, b) => { const d = (b || 0) - (a || 0); return d === 0 ? '±0' : (d > 0 ? '+' + d : '' + d); };
       const arrow = (a, b, goodDown) => { const d = (b || 0) - (a || 0); if (d === 0) return '<span style="color:var(--hh-text-light);">→</span>'; const good = goodDown ? d < 0 : d > 0; return `<span style="color:${good ? '#15803d' : 'var(--hh-danger)'};">${d < 0 ? '▼' : '▲'}</span>`; };
-      const selector = VULN_TREND_RANGES.map(([k, lbl]) => `<button class="hh-btn hh-btn-sm ${vulnTrendRange === k ? 'hh-btn-primary' : ''}" onclick="vulnTrendRange='${k}'; renderVulnDashboard(document.getElementById('vulnPageContent'))">${lbl}</button>`).join(' ');
+      const selector = VULN_TREND_RANGES.map(([k, lbl]) => `<button class="hh-btn hh-btn-sm ${vulnTrendRange === k ? 'hh-btn-primary' : ''}" onclick="setVulnTrendRange('${k}')">${lbl}</button>`).join(' ');
       const row = (label, field, goodDown, color) => `
         <div style="margin-bottom:10px;">
           <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;">
@@ -5680,6 +5686,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div style="font-size:12px;color:var(--hh-text-light);margin:12px 0 4px;">Open findings</div>
           ${_trendBars(postureHistory.snapshots, 'openFindings')}
         </div>` },
+
+      { id: 'vuln-trends', name: 'Vulnerability Mitigation Trends', desc: 'Tanium open/breaches/compliance/remediated over time', size: 'full', defaultOn: true, render: () => renderVulnTrends() },
 
       { id: 'activity', name: 'Recent Critical Activity', desc: 'Latest high/critical events (off by default)', size: 'half', defaultOn: false, render: ctx => {
         const rows = buildActivityFeed().filter(r => { const s = (r.severity || '').toLowerCase(); return s === 'critical' || s === 'high'; }).slice(0, 8);
