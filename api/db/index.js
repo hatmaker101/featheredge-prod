@@ -4122,7 +4122,9 @@ module.exports = async function (context, req) {
         await handlePimDeviceAssignments(context, req);
         return;
       }
-      if (action === 'pim-companion-candidates') {
+      if (action === 'pim-companion-candidates' || action === 'entra-users') {
+        // Enabled directory users (id, displayName, upn, mail) — used by the PIM
+        // companion picker and the Vulnerabilities assignee picker.
         await handleCompanionCandidates(context);
         return;
       }
