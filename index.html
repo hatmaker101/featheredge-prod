@@ -488,6 +488,9 @@
     <main class="hh-sidebar-content" id="vulnPageContent">
       <!-- Vulnerability pages render here -->
     </main>
+    <div id="vulnNotesModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;align-items:center;justify-content:center;" onclick="if(event.target===this)closeVulnNotes()">
+      <div id="vulnNotesModalBody" class="hh-card" style="max-width:560px;width:90%;max-height:82vh;overflow:auto;"></div>
+    </div>
   </div>
 
   <!-- ========================================================
@@ -4052,6 +4055,7 @@
     let vulnData = { vulns: [], syncHistory: [], config: { team: [], holidays: [], warnThreshold: 0.75 } };
     let currentVulnPage = 'vuln-dashboard';
     let vulnFilter = { search: '', severity: '', status: 'open', sla: '', assignee: '' };
+    let vulnSort = { col: 'sla', dir: 1 }; // dir 1 = asc; for 'sla' asc = most urgent first
     let vulnTrendRange = (['current', 'week', 'month', 'quarter', 'year'].includes(localStorage.getItem('fe_vuln_trend_range')) ? localStorage.getItem('fe_vuln_trend_range') : 'month');
     function setVulnTrendRange(k) {
       vulnTrendRange = k;
@@ -4118,10 +4122,56 @@
       v.reviewedAt = new Date().toISOString(); v.reviewedBy = currentUser ? currentUser.email : '';
       saveVulnData().then(() => { showToast('Reviewed ' + cveId); showVulnPage(currentVulnPage); });
     }
-    function editVulnNote(cveId) {
-      const v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
-      const note = prompt('Note for ' + cveId + ':', v.notes || ''); if (note === null) return;
-      v.notes = note; saveVulnData().then(() => showVulnPage(currentVulnPage));
+    // Threaded, auto-signed notes. Migrates a legacy single `notes` string into
+    // the thread on read so old data isn't lost.
+    function vulnNoteThread(v) {
+      if (Array.isArray(v.noteThread)) return v.noteThread;
+      if (v.notes) return [{ id: 'legacy', at: v.updatedAt || v.createdAt || new Date().toISOString(), by: v.updatedBy || '', byName: v.updatedBy || 'legacy note', text: v.notes }];
+      return [];
+    }
+    function vulnNoteCount(v) { return vulnNoteThread(v).length; }
+    let vulnNotesCve = null;
+    function openVulnNotes(cveId) { vulnNotesCve = cveId; renderVulnNotesModal(); const m = document.getElementById('vulnNotesModal'); if (m) m.style.display = 'flex'; }
+    function closeVulnNotes() { vulnNotesCve = null; const m = document.getElementById('vulnNotesModal'); if (m) m.style.display = 'none'; }
+    function renderVulnNotesModal() {
+      const body = document.getElementById('vulnNotesModalBody'); if (!body) return;
+      const v = (vulnData.vulns || []).find(x => x.cveId === vulnNotesCve);
+      if (!v) { body.innerHTML = ''; return; }
+      const thread = vulnNoteThread(v);
+      const me = currentUser ? (currentUser.name || currentUser.email) : 'you';
+      const threadHtml = thread.length
+        ? thread.map(n => `<div style="border-left:3px solid var(--hh-border-light,#e5e7eb);padding:6px 10px;margin-bottom:8px;background:var(--hh-bg-subtle,#f6f8fa);border-radius:4px;">
+            <div style="font-size:11px;color:var(--hh-text-light);margin-bottom:2px;"><strong>${escapeHtml(n.byName || n.by || 'unknown')}</strong> · ${fmtDateTime(n.at)}</div>
+            <div style="white-space:pre-wrap;font-size:13px;">${escapeHtml(n.text)}</div>
+          </div>`).join('')
+        : '<div style="font-size:13px;color:var(--hh-text-light);margin-bottom:8px;">No notes yet — start the thread below.</div>';
+      body.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div><div style="font-weight:600;font-size:15px;">💬 Notes — ${escapeHtml(v.cveId)}</div>
+            ${v.title ? `<div style="font-size:12px;color:var(--hh-text-light);">${escapeHtml(v.title.slice(0, 120))}</div>` : ''}</div>
+          <button class="hh-btn hh-btn-sm" onclick="closeVulnNotes()">✕</button>
+        </div>
+        <div style="margin:12px 0;max-height:40vh;overflow:auto;">${threadHtml}</div>
+        <textarea id="vulnNoteInput" class="hh-input" style="width:100%;min-height:72px;font-size:13px;" placeholder="Add a note…"></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+          <span style="font-size:11px;color:var(--hh-text-light);">Signed as <strong>${escapeHtml(me)}</strong></span>
+          <button class="hh-btn hh-btn-primary hh-btn-sm" onclick="addVulnNote()">➕ Add note</button>
+        </div>`;
+      const ta = document.getElementById('vulnNoteInput'); if (ta) ta.focus();
+    }
+    // Reload before appending so concurrent notes from other users aren't lost.
+    async function addVulnNote() {
+      const ta = document.getElementById('vulnNoteInput'); if (!ta) return;
+      const text = ta.value.trim(); if (!text) return;
+      const cveId = vulnNotesCve;
+      await reloadVuln();
+      const v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) { showToast('Vulnerability no longer present'); return; }
+      v.noteThread = vulnNoteThread(v); delete v.notes; // fold legacy string in, then drop it
+      v.noteThread.push({ id: idGenId(), at: new Date().toISOString(), by: currentUser ? currentUser.email : '', byName: currentUser ? (currentUser.name || currentUser.email) : 'unknown', text });
+      v.updatedAt = new Date().toISOString();
+      await saveVulnData();
+      renderVulnNotesModal();
+      if (currentVulnPage === 'vuln-list' || currentVulnPage === 'vuln-sla') showVulnPage(currentVulnPage);
     }
     async function createVulnTicket(cveId) {
       const v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
@@ -4318,9 +4368,29 @@
         </div>`;
     }
 
+    // Sort value per column. 'sla' returns urgency-ordered ms (breached/soonest
+    // first, closed last) so asc = most urgent.
+    function _vulnSortVal(v, col) {
+      switch (col) {
+        case 'cveId': return (v.cveId || '').toLowerCase();
+        case 'severity': return VULN_SEV_ORDER[v.severity] || 0;
+        case 'cvssScore': return v.cvssScore != null ? v.cvssScore : -1;
+        case 'affectedHostCount': return v.affectedHostCount || 0;
+        case 'firstDetected': return Date.parse(v.firstDetected) || 0;
+        case 'status': return v.status || '';
+        case 'assigned': return (vulnAssigneeLabel(v.assigned) || '~').toLowerCase(); // unassigned sorts last
+        case 'notes': return vulnNoteCount(v);
+        case 'sla': { const s = vulnSla(v); return s.due != null ? s.due : (s.state === 'closed' ? 9e15 : 8e15); }
+        default: return 0;
+      }
+    }
+    function setVulnSort(col) {
+      if (vulnSort.col === col) vulnSort.dir *= -1; else { vulnSort.col = col; vulnSort.dir = (col === 'severity' || col === 'cvssScore' || col === 'affectedHostCount' || col === 'notes') ? -1 : 1; }
+      renderVulnList(document.getElementById('vulnPageContent'));
+    }
     function _vulnFiltered() {
       const f = vulnFilter; const s = (f.search || '').toLowerCase();
-      return (vulnData.vulns || []).filter(v => {
+      const rows = (vulnData.vulns || []).filter(v => {
         if (f.status === 'open' && !vulnIsOpen(v)) return false;
         if (f.status && f.status !== 'open' && v.status !== f.status) return false;
         if (f.severity && v.severity !== f.severity) return false;
@@ -4329,18 +4399,27 @@
         if (f.sla && vulnSla(v).state !== f.sla) return false;
         if (s && !(`${v.cveId} ${v.title}`.toLowerCase().includes(s))) return false;
         return true;
-      }).sort((a, b) => {
-        const sa = vulnSla(a), sb = vulnSla(b); const rank = st => st === 'breach' ? 0 : st === 'warning' ? 1 : st === 'ok' ? 2 : 3;
-        return rank(sa.state) - rank(sb.state) || (VULN_SEV_ORDER[b.severity] || 0) - (VULN_SEV_ORDER[a.severity] || 0) || (b.affectedHostCount || 0) - (a.affectedHostCount || 0);
       });
+      const { col, dir } = vulnSort;
+      rows.sort((a, b) => {
+        const av = _vulnSortVal(a, col), bv = _vulnSortVal(b, col);
+        if (av < bv) return -dir; if (av > bv) return dir;
+        // tiebreak by severity then host count so equal keys stay meaningful
+        return (VULN_SEV_ORDER[b.severity] || 0) - (VULN_SEV_ORDER[a.severity] || 0) || (b.affectedHostCount || 0) - (a.affectedHostCount || 0);
+      });
+      return rows;
     }
 
-    function _vulnTable(rows) {
+    function _vulnTable(rows, sortable) {
       if (!rows.length) return `<div class="hh-card" style="margin-top:12px;">No vulnerabilities match the current filter.</div>`;
+      const arrow = c => vulnSort.col === c ? (vulnSort.dir === 1 ? ' ▲' : ' ▼') : '';
+      const th = (label, col) => sortable && col
+        ? `<th style="cursor:pointer;user-select:none;" title="Sort by ${label}" onclick="setVulnSort('${col}')">${label}${arrow(col)}</th>`
+        : `<th>${label}</th>`;
       return `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
-        <thead><tr><th>CVE</th><th>Severity</th><th>CVSS</th><th>Hosts</th><th>First Detected</th><th>SLA</th><th>Status</th><th>Assignee</th><th>Ticket</th><th>Actions</th></tr></thead>
-        <tbody>${rows.map(v => `<tr>
-          <td><strong>${escapeHtml(v.cveId)}</strong>${v.link ? ` <a href="${escapeHtml(v.link)}" target="_blank" title="Reference (e.g. NIST NVD)">↗</a>` : ''}${v.title ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(v.title.slice(0, 100))}</div>` : ''}${v.notes ? `<div style="color:var(--hh-text-light);font-style:italic;">📝 ${escapeHtml(v.notes.slice(0, 80))}</div>` : ''}</td>
+        <thead><tr>${th('CVE', 'cveId')}${th('Severity', 'severity')}${th('CVSS', 'cvssScore')}${th('Hosts', 'affectedHostCount')}${th('First Detected', 'firstDetected')}${th('SLA', 'sla')}${th('Status', 'status')}${th('Assignee', 'assigned')}${th('Notes', 'notes')}${th('Ticket', null)}${th('Actions', null)}</tr></thead>
+        <tbody>${rows.map(v => { const nc = vulnNoteCount(v); return `<tr>
+          <td><strong>${escapeHtml(v.cveId)}</strong>${v.link ? ` <a href="${escapeHtml(v.link)}" target="_blank" title="Reference (e.g. NIST NVD)">↗</a>` : ''}${v.title ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(v.title.slice(0, 100))}</div>` : ''}</td>
           <td>${vulnSevBadge(v.severity)}</td>
           <td>${v.cvssScore != null ? v.cvssScore : '—'}</td>
           <td>${v.affectedHostCount}${v.sampleHosts && v.sampleHosts.length ? `<div style="color:var(--hh-text-light);font-size:11px;max-width:260px;word-break:break-word;">${escapeHtml(v.sampleHosts.slice(0, 10).join(', '))}${v.affectedHostCount > Math.min(10, v.sampleHosts.length) ? ' …' : ''}</div>` : ''}</td>
@@ -4348,9 +4427,10 @@
           <td>${vulnSlaBadge(v)}</td>
           <td>${vulnStatusSelect(v)}${v.autoRemediated && v.status === 'Remediated' ? '<div style="font-size:10px;color:var(--hh-text-light);">auto (gone from Tanium)</div>' : ''}</td>
           <td>${vulnAssigneeSelect(v)}</td>
+          <td><button class="hh-btn hh-btn-sm" title="View / add notes" onclick="openVulnNotes('${escapeHtml(v.cveId)}')">💬 ${nc}</button></td>
           <td>${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank">🎫 #${escapeHtml(String(v.ticketId))}</a>` : `<button class="hh-btn hh-btn-sm" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">🎫 Ticket</button>`}</td>
-          <td style="white-space:nowrap;"><button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">✓</button> <button class="hh-btn hh-btn-sm" title="Note" onclick="editVulnNote('${escapeHtml(v.cveId)}')">📝</button></td>
-        </tr>`).join('')}</tbody></table></div>`;
+          <td style="white-space:nowrap;"><button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">✓</button></td>
+        </tr>`; }).join('')}</tbody></table></div>`;
     }
 
     function renderVulnList(c) {
@@ -4387,7 +4467,7 @@
             </select>
           </div>
         </div>
-        ${(vulnData.vulns || []).length === 0 ? `<div class="hh-card" style="margin-top:12px;">No vulnerability data yet. Click <strong>Sync Tanium</strong> (requires the Tanium connection in Settings).</div>` : _vulnTable(rows)}`;
+        ${(vulnData.vulns || []).length === 0 ? `<div class="hh-card" style="margin-top:12px;">No vulnerability data yet. Click <strong>Sync Tanium</strong> (requires the Tanium connection in Settings).</div>` : _vulnTable(rows, true)}`;
     }
 
     function renderVulnSla(c) {
@@ -4537,7 +4617,8 @@
       const rows = (vulnData.vulns || []).map(v => {
         const s = vulnSla(v);
         const hostList = (v.sampleHosts || []).slice(0, 10).join('; ') + (v.affectedHostCount > Math.min(10, (v.sampleHosts || []).length) ? ' …' : '');
-        return [v.cveId, v.title, v.severity, v.cvssScore != null ? v.cvssScore : '', v.affectedHostCount, hostList, fmtDate(v.firstDetected), v.status, vulnAssigneeLabel(v.assigned), s.due ? fmtDate(new Date(s.due).toISOString()) : '', s.state, v.ticketId || '', v.link || '', (v.notes || '')];
+        const notes = vulnNoteThread(v).map(n => `[${n.byName || n.by} ${fmtDate(n.at)}] ${n.text}`).join(' | ');
+        return [v.cveId, v.title, v.severity, v.cvssScore != null ? v.cvssScore : '', v.affectedHostCount, hostList, fmtDate(v.firstDetected), v.status, vulnAssigneeLabel(v.assigned), s.due ? fmtDate(new Date(s.due).toISOString()) : '', s.state, v.ticketId || '', v.link || '', notes];
       });
       downloadCsv('vulnerabilities-' + _csvDate() + '.csv', ['CVE', 'Title', 'Severity', 'CVSS', 'Affected Hosts', 'Host List', 'First Detected', 'Status', 'Assignee', 'SLA Due', 'SLA State', 'Ticket', 'Reference', 'Notes'], rows);
     }
