@@ -2077,6 +2077,15 @@ async function handleFreshServiceTicket(context, req) {
   if (f.risk) descParts.push(`<b>Risk:</b> ${escapeHtml(f.risk)}`);
   if (f.description) descParts.push(`<br>${escapeHtml(f.description)}`);
   if (f.recommendation) descParts.push(`<br><b>Recommendation:</b> ${escapeHtml(f.recommendation)}`);
+  if (f.reference) descParts.push(`<br><b>Reference:</b> <a href="${escapeHtml(String(f.reference))}">${escapeHtml(String(f.reference))}</a>`);
+  if (Array.isArray(f.hosts) && f.hosts.length) {
+    const total = f.hostsTotal || f.hosts.length;
+    const label = total > f.hosts.length ? `showing ${f.hosts.length} of ${total}` : String(total);
+    descParts.push(`<br><b>Affected endpoints (${label}):</b><br>${f.hosts.map(h => escapeHtml(String(h))).join('<br>')}`);
+  }
+  if (Array.isArray(f.notes) && f.notes.length) {
+    descParts.push(`<br><b>Notes:</b><br>${f.notes.map(n => `<i>${escapeHtml(String(n.by || 'unknown'))} · ${escapeHtml(String(n.at || ''))}</i>: ${escapeHtml(String(n.text || ''))}`).join('<br>')}`);
+  }
   descParts.push('<br><br><i>Raised from FeatherEdge security audit.</i>');
 
   const ticket = {
@@ -2700,6 +2709,9 @@ const TANIUM_DEFAULT_VULN_QUERY = `query CvesByEndpoint($first: Int = 100, $afte
 }`;
 
 // SLA matrix per the security policy. business=true → skip weekends + holidays.
+// Cap on affected hostnames retained per CVE (UI shows 10; tickets list all
+// stored). Bounded to protect the ~2MB Cosmos blob.
+const VULN_MAX_HOSTS = 200;
 const TANIUM_SLA = {
   Critical: { days: 7, business: true },
   High: { days: 15, business: true },
@@ -2793,7 +2805,7 @@ function normalizeTaniumVuln(row) {
     severity: taniumNormalizeSeverity(g('severity', 'severityV3', 'risk', 'severityLevel'), cvssScore),
     cvssScore: cvssScore != null ? Number(cvssScore) : null,
     affectedHostCount: hosts != null ? (parseInt(hosts, 10) || 0) : (host ? 1 : (Array.isArray(sample) ? sample.length : 0)),
-    sampleHosts: host ? [String(host)] : (Array.isArray(sample) ? sample.slice(0, 10).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : []),
+    sampleHosts: host ? [String(host)] : (Array.isArray(sample) ? sample.slice(0, VULN_MAX_HOSTS).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : []),
     firstDetected: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created'),
     lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated'),
     link: g('nistLink', 'referenceUrl', 'link', 'url') || ''
@@ -2810,7 +2822,7 @@ function _aggregateTaniumRow(byCve, r) {
   const ex = byCve.get(v.cveId);
   if (ex) {
     ex.affectedHostCount += v.affectedHostCount || 0;
-    ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, 10);
+    ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, VULN_MAX_HOSTS);
     if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
     if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
     if (v.cvssScore != null && (ex.cvssScore == null || v.cvssScore > ex.cvssScore)) { ex.cvssScore = v.cvssScore; ex.severity = v.severity; }

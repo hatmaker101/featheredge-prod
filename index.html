@@ -4174,18 +4174,26 @@
       if (currentVulnPage === 'vuln-list' || currentVulnPage === 'vuln-sla') showVulnPage(currentVulnPage);
     }
     async function createVulnTicket(cveId) {
-      const v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
+      let v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
       if (v.ticketId) { if (v.ticketUrl) window.open(v.ticketUrl, '_blank'); return; }
       if (!confirm('Create a Freshservice ticket for ' + cveId + '?')) return;
       showToast('Creating Freshservice ticket…');
       try {
+        // Reload so the ticket captures all notes/hosts up to this moment.
+        await reloadVuln();
+        v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) throw new Error('Vulnerability no longer present');
+        const notes = vulnNoteThread(v).map(n => ({ by: n.byName || n.by || 'unknown', at: fmtDateTime(n.at), text: n.text }));
         const res = await fetch('/api/db?action=freshservice-ticket', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             findingId: cveId,
             subject: `[Vulnerability] ${cveId} ${(v.title || '').slice(0, 80)}`.trim(),
-            description: `${cveId} — ${v.title || ''}\nSeverity: ${v.severity}${v.cvssScore != null ? ' (CVSS ' + v.cvssScore + ')' : ''}\nAffected hosts: ${v.affectedHostCount}\nFirst detected: ${fmtDate(v.firstDetected)}`,
+            description: `${cveId} — ${v.title || ''}\nSeverity: ${v.severity}${v.cvssScore != null ? ' (CVSS ' + v.cvssScore + ')' : ''}\nFirst detected: ${fmtDate(v.firstDetected)}`,
             recommendation: 'Remediate per Tanium Comply guidance and the org vulnerability SLA.',
+            reference: v.link || '',
+            hosts: v.sampleHosts || [],
+            hostsTotal: v.affectedHostCount,
+            notes,
             risk: v.severity, product: 'Vulnerabilities', entity: cveId, requesterEmail: currentUser.email
           })
         });
