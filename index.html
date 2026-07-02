@@ -6364,12 +6364,25 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const expiringApps = (idData.apps || []).filter(a => a.expiredCount > 0 || a.expiringCount > 0)
         .sort((a, b) => (a.soonestExpiry ? new Date(a.soonestExpiry) : Infinity) - (b.soonestExpiry ? new Date(b.soonestExpiry) : Infinity)).slice(0, 12);
 
-      // Storage headroom (Cosmos 2 MB / doc)
+      // Storage headroom (Cosmos 2 MB / doc). Role members live in a separate
+      // blob and are stripped from identity-data on save, so measure each doc as
+      // it's actually stored (avoid double-counting members).
+      const _roleMembersBlob = {};
+      for (const r of (idData.directoryRoles || [])) if (r.members && r.members.length) _roleMembersBlob[r.roleId] = r.members;
+      const _idDataStored = {
+        ...idData,
+        groups: (idData.groups || []).map(g => { const { members, owners, ...rest } = g; return rest; }),
+        directoryRoles: (idData.directoryRoles || []).map(r => { const { members, ...rest } = r; return rest; })
+      };
       const blobs = [
         { name: 'firewall-data', kb: _blobSizeKb(data) },
-        { name: 'identity-data', kb: _blobSizeKb(idData) },
+        { name: 'identity-data', kb: _blobSizeKb(_idDataStored) },
+        { name: 'identity-roles-members', kb: _blobSizeKb(_roleMembersBlob) },
         { name: 'dlp-data', kb: _blobSizeKb(dlpData) },
         { name: 'vulnerability-data', kb: _blobSizeKb(vulnData) },
+        { name: 'purview-labels', kb: _blobSizeKb(typeof ipData !== 'undefined' ? ipData : {}) },
+        { name: 'genai-audit-queue', kb: _blobSizeKb(typeof gqData !== 'undefined' ? gqData : {}) },
+        { name: 'genai-manual-import', kb: _blobSizeKb(typeof paData !== 'undefined' ? paData : {}) },
         { name: 'activity-log', kb: _blobSizeKb(activityData) },
         { name: 'posture-history', kb: _blobSizeKb(postureHistory) }
       ];
