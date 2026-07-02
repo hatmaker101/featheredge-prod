@@ -4662,6 +4662,12 @@
             </div>
           </div>
         </div>
+        <div class="hh-card" style="margin-bottom:12px;">
+          <div style="font-weight:600;margin-bottom:6px;">Alert channel test</div>
+          <div style="font-size:12px;color:var(--hh-text-light);margin-bottom:8px;">Sends a sample alert through the live Teams workflow + email path (using the deep-link) so you can confirm delivery during testing.</div>
+          <button class="hh-btn" onclick="sendTestAlert()">📣 Send test Teams/email alert</button>
+          <div id="vulnTestAlertResult" style="margin-top:8px;"></div>
+        </div>
         <div style="display:flex;gap:8px;">
           <button class="hh-btn hh-btn-primary" onclick="saveVulnSettings()">💾 Save settings</button>
           <button class="hh-btn hh-btn-danger" onclick="clearVulnData()">🗑️ Clear vulnerability data</button>
@@ -4712,6 +4718,16 @@
       </div>`;
     }
 
+    async function sendTestAlert() {
+      const out = document.getElementById('vulnTestAlertResult');
+      if (out) out.innerHTML = '<span style="font-size:12px;color:var(--hh-text-light);">⏳ Sending…</span>';
+      try {
+        const r = await (await fetch('/api/db?action=test-alert')).json();
+        const line = (k, o) => !o.configured ? `${k}: <span style="color:var(--hh-text-light);">not configured</span>` : (o.sent ? `${k}: <span style="color:#15803d;">✓ sent</span>` : `${k}: <span style="color:var(--hh-danger);">✗ ${escapeHtml(o.error || 'failed')}</span>`);
+        if (out) out.innerHTML = `<div style="font-size:13px;">${line('Teams', r.teams || {})}<br>${line('Email', r.email || {})}</div>`;
+        showToast('Test alert attempted — check Teams');
+      } catch (e) { if (out) out.innerHTML = `<span style="color:var(--hh-danger);">Failed — ${escapeHtml(e.message)}</span>`; }
+    }
     function exportVulnCsv() {
       const rows = (vulnData.vulns || []).map(v => {
         const s = vulnSla(v);

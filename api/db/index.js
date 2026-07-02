@@ -3451,6 +3451,26 @@ async function _sendEntityAlert(title, lead, lines, route) {
   try { if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, route)); } catch (e) { /* non-fatal */ }
 }
 
+// Fire a sample alert through the real Teams + email path and report per-channel
+// success/failure (unlike _sendEntityAlert, errors are surfaced). Testing aid.
+async function handleTestAlert(context) {
+  const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+  const route = 'vulnerabilities/vuln-sla';
+  const title = '✅ FeatherEdge test alert';
+  const lead = 'This is a test of the FeatherEdge alert channel — no action needed.';
+  const lines = ['If you received this in Teams, the workflow URL is configured correctly.', 'Click “Review now” to confirm deep-links land on the right page.'];
+  const result = { teams: {}, email: {} };
+  if (process.env.TEAMS_WORKFLOW_URL) {
+    try { await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, lines, baseUrl, route)); result.teams = { configured: true, sent: true }; }
+    catch (e) { result.teams = { configured: true, error: e.message }; }
+  } else result.teams = { configured: false };
+  if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) {
+    try { await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, route)); result.email = { configured: true, sent: true }; }
+    catch (e) { result.email = { configured: true, error: e.message }; }
+  } else result.email = { configured: false };
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
+}
+
 // Append cron-detected drift to the activity-log blob so the in-app Activity
 // Log + notification bell reflect overnight changes too.
 async function recordDriftServer(container, product, entityType, events) {
@@ -4288,6 +4308,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'vuln-mitigation') {
         await handleVulnMitigation(context, req);
+        return;
+      }
+      if (action === 'test-alert') {
+        await handleTestAlert(context);
         return;
       }
       if (action === 'graph-apps') {
