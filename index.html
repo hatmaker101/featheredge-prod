@@ -342,6 +342,9 @@
     <button class="fe-toptab" data-product="exec" onclick="showProduct('exec')">
       📈 Executive Dashboard
     </button>
+    <button class="fe-toptab" data-product="myqueue" onclick="showProduct('myqueue')">
+      🗂️ My Queue
+    </button>
     <button class="fe-toptab active" data-product="firewall" onclick="showProduct('firewall')">
       🛡️ Firewall Audit
     </button>
@@ -494,6 +497,13 @@
     <div id="vulnMitigationModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;align-items:center;justify-content:center;" onclick="if(event.target===this)closeVulnMitigation()">
       <div id="vulnMitigationModalBody" class="hh-card" style="max-width:680px;width:92%;max-height:85vh;overflow:auto;"></div>
     </div>
+  </div>
+
+  <!-- ========================================================
+       MY QUEUE — cross-product triage, top-level product area
+       ======================================================== -->
+  <div id="myQueueLayout" style="display: none;" data-product-area="myqueue">
+    <div id="myQueueContent"><!-- rendered by renderMyQueue --></div>
   </div>
 
   <!-- ========================================================
@@ -1099,6 +1109,7 @@
       reports: 'reportsLayout',
       dlp: 'dlpLayout',
       vulnerabilities: 'vulnerabilitiesLayout',
+      myqueue: 'myQueueLayout',
       activity: 'activityLayout',
       health: 'healthLayout',
     };
@@ -1140,6 +1151,9 @@
       }
       if (product === 'vulnerabilities') {
         showVulnPage(currentVulnPage || 'vuln-dashboard');
+      }
+      if (product === 'myqueue') {
+        renderMyQueue();
       }
       if (product === 'activity') {
         openActivityLog();
@@ -1865,6 +1879,110 @@
       { id: 'identity',   icon: '👥', title: 'Identity Access Review',         desc: 'Group membership, Azure role assignments, and directory roles.',  frameworks: ['SOC 2 CC6.1','HIPAA §164.312(a)(2)'],                  dateRange: true  },
       { id: 'exceptions', icon: '⚠️', title: 'Exception & Non-Compliant Rules','desc': 'All rules with exceptions or open non-compliant findings.',      frameworks: ['SOC 2 CC6.6','HIPAA §164.312(a)(1)'],                  dateRange: false }
     ];
+
+    /* ============================================================
+       MY QUEUE — cross-product triage (findings + vulnerabilities),
+       sorted by SLA urgency; plus bi-directional Freshservice status.
+       ============================================================ */
+    let mqFilter = { mine: false, product: '', sla: '' };
+    function _mqSlaRank(s) { return (s === 'breach' || s === 'overdue') ? 0 : (s === 'warning' || s === 'due-soon') ? 1 : (s === 'ok') ? 2 : 3; }
+    function buildMyQueue() {
+      const items = [];
+      const pushF = (arr, product, route) => (arr || []).forEach(f => {
+        if (!(f.status === 'Open' || f.status === 'In Progress')) return;
+        const s = findingSlaStatus(f);
+        items.push({ kind: 'Finding', product, label: (f.findingId ? f.findingId + ' — ' : '') + (f.description || '').slice(0, 90), sev: f.risk || 'Low', status: f.status, assigned: f.assigned || '', slaState: s.state, slaDays: (s.overdueDays != null ? s.overdueDays : s.days), due: s.dueDate, ticketId: f.ticketId, ticketUrl: f.ticketUrl, ticketStatus: f.ticketStatus, route });
+      });
+      pushF(data.findings, 'Firewall', 'firewall/findings');
+      pushF(idData.findings, 'Identity', 'identity/id-findings');
+      pushF(dlpData.findings, 'DLP', 'dlp/dlp-findings');
+      (vulnData.vulns || []).forEach(v => {
+        if (!vulnIsOpen(v)) return; const s = vulnSla(v);
+        items.push({ kind: 'Vulnerability', product: 'Vulnerabilities', label: v.cveId + (v.title ? ' — ' + v.title.slice(0, 80) : ''), sev: v.severity || 'Low', status: v.status, assigned: v.assigned || '', slaState: s.state, slaDays: s.days, due: s.due ? new Date(s.due).toISOString() : '', ticketId: v.ticketId, ticketUrl: v.ticketUrl, ticketStatus: v.ticketStatus, route: 'vulnerabilities/vuln-list' });
+      });
+      return items.sort((a, b) => _mqSlaRank(a.slaState) - _mqSlaRank(b.slaState) || (VULN_SEV_ORDER[b.sev] || 0) - (VULN_SEV_ORDER[a.sev] || 0));
+    }
+    function _mqSlaBadge(it) {
+      const s = it.slaState;
+      if (s === 'breach' || s === 'overdue') return `<span class="hh-badge hh-badge-danger">${it.slaDays != null ? 'SLA ' + it.slaDays + 'd over' : 'Breach'}</span>`;
+      if (s === 'warning' || s === 'due-soon') return `<span class="hh-badge hh-badge-warning">${it.slaDays != null ? 'Due in ' + it.slaDays + 'd' : 'Due soon'}</span>`;
+      if (s === 'ok') return `<span class="hh-badge hh-badge-success">${it.slaDays != null ? it.slaDays + 'd left' : 'OK'}</span>`;
+      return '<span class="hh-badge hh-badge-neutral">—</span>';
+    }
+    function renderMyQueue() {
+      const c = document.getElementById('myQueueContent'); if (!c) return;
+      const me = (currentUser && currentUser.email || '').toLowerCase();
+      const items = buildMyQueue();
+      const breaching = items.filter(i => i.slaState === 'breach' || i.slaState === 'overdue').length;
+      const dueSoon = items.filter(i => i.slaState === 'warning' || i.slaState === 'due-soon').length;
+      const mineCount = items.filter(i => (i.assigned || '').toLowerCase() === me).length;
+      const shown = items.filter(i => {
+        if (mqFilter.mine && (i.assigned || '').toLowerCase() !== me) return false;
+        if (mqFilter.product && i.product !== mqFilter.product) return false;
+        if (mqFilter.sla === 'breach' && !(i.slaState === 'breach' || i.slaState === 'overdue')) return false;
+        if (mqFilter.sla === 'due' && !(i.slaState === 'warning' || i.slaState === 'due-soon')) return false;
+        return true;
+      });
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">My Queue</span>
+            <span class="hh-badge ${breaching ? 'hh-badge-danger' : 'hh-badge-neutral'}">${breaching} breaching</span>
+            <span class="hh-badge ${dueSoon ? 'hh-badge-warning' : 'hh-badge-neutral'}">${dueSoon} due soon</span>
+            <span class="hh-badge hh-badge-neutral">${mineCount} assigned to me</span></div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="mqTicketBtn" onclick="syncTicketStatuses()" title="Pull current status from Freshservice; auto-resolves closed tickets and clears deleted ones">🔄 Sync ticket statuses</button>
+            <button class="hh-btn" onclick="renderMyQueue()">↻ Refresh</button>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" ${mqFilter.mine ? 'checked' : ''} onchange="mqFilter.mine=this.checked; renderMyQueue()"> Assigned to me</label>
+            <select class="hh-select" onchange="mqFilter.product=this.value; renderMyQueue()"><option value="">All products</option>${['Firewall', 'Identity', 'DLP', 'Vulnerabilities'].map(p => `<option value="${p}" ${mqFilter.product === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+            <select class="hh-select" onchange="mqFilter.sla=this.value; renderMyQueue()"><option value="">Any SLA</option><option value="breach" ${mqFilter.sla === 'breach' ? 'selected' : ''}>Breaching</option><option value="due" ${mqFilter.sla === 'due' ? 'selected' : ''}>Due soon</option></select>
+          </div>
+        </div>
+        <div class="section-sub">Everything open across Firewall, Identity, DLP and Vulnerabilities — sorted by SLA urgency then severity. Triage in one place and jump straight to the item.</div>
+        ${shown.length === 0 ? `<div class="hh-card">Nothing matches — ${items.length ? 'adjust the filters' : 'queue is clear 🎉'}.</div>` : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
+          <thead><tr><th>Product</th><th>Item</th><th>Severity</th><th>SLA</th><th>Status</th><th>Assignee</th><th>Ticket</th><th></th></tr></thead>
+          <tbody>${shown.map(i => `<tr>
+            <td><span class="hh-badge hh-badge-neutral">${escapeHtml(i.product)}</span></td>
+            <td>${escapeHtml(i.label)}</td>
+            <td>${vulnSevBadge(i.sev)}</td>
+            <td>${_mqSlaBadge(i)}${i.due ? `<div style="font-size:10px;color:var(--hh-text-light);">${fmtDate(i.due)}</div>` : ''}</td>
+            <td>${escapeHtml(i.status)}</td>
+            <td>${escapeHtml(i.assigned || '—')}</td>
+            <td>${i.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(i.ticketUrl || '#')}" target="_blank">🎫 #${escapeHtml(String(i.ticketId))}</a>${i.ticketStatus ? `<div style="font-size:10px;color:var(--hh-text-light);">${escapeHtml(i.ticketStatus)}</div>` : ''}` : '—'}</td>
+            <td><button class="hh-btn hh-btn-sm" onclick="navigateTo('${i.route}')">Open →</button></td>
+          </tr>`).join('')}</tbody></table></div>`}`;
+    }
+    // Bi-directional Freshservice status: pull each ticketed item's status; a
+    // Resolved/Closed ticket auto-resolves the finding/vuln; a deleted ticket
+    // clears the stale link. Objects are references into their store arrays, so
+    // mutating in place + saving all stores persists everything.
+    async function syncTicketStatuses() {
+      const btn = document.getElementById('mqTicketBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      const targets = [];
+      const addF = (arr) => (arr || []).forEach(f => { if (f.ticketId) targets.push({ t: 'f', o: f }); });
+      addF(data.findings); addF(idData.findings); addF(dlpData.findings);
+      (vulnData.vulns || []).forEach(v => { if (v.ticketId) targets.push({ t: 'v', o: v }); });
+      let updated = 0, resolved = 0, cleared = 0;
+      try {
+        if (!targets.length) { showToast('No tickets to sync'); return; }
+        showToast(`Refreshing ${targets.length} ticket status(es)…`);
+        for (const { t, o } of targets) {
+          try {
+            const r = await (await fetch('/api/db?action=fs-ticket-status&id=' + encodeURIComponent(o.ticketId))).json();
+            if (r.deleted) { delete o.ticketId; delete o.ticketUrl; delete o.ticketStatus; cleared++; continue; }
+            if (r.statusLabel) {
+              if (o.ticketStatus !== r.statusLabel) { o.ticketStatus = r.statusLabel; updated++; }
+              if (r.closed) {
+                const now = new Date().toISOString();
+                if (t === 'v') { if (vulnIsOpen(o)) { o.status = 'Remediated'; o.manualStatus = true; o.remediatedAt = now; resolved++; } }
+                else if (o.status === 'Open' || o.status === 'In Progress') { o.status = 'Resolved'; o.resolvedAt = now; o.updatedAt = now; resolved++; }
+              }
+            }
+          } catch (e) { /* skip this ticket */ }
+        }
+        await Promise.allSettled([saveData(), saveIdData(), saveDlpData(), saveVulnData()]);
+        showToast(`Tickets: ${updated} updated · ${resolved} resolved · ${cleared} cleared`);
+      } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync ticket statuses'; } renderMyQueue(); }
+    }
 
     function renderReportsPage(c, params) {
       const now = new Date();

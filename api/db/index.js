@@ -3888,6 +3888,24 @@ async function handleAutoSync(context, req) {
    Returns days remaining and an alert level. No secrets returned.
    ============================================================ */
 
+// Read a Freshservice ticket's current status (for bi-directional status sync).
+// Returns { id, status, statusLabel, closed } or { deleted:true } on 404.
+async function handleFsTicketStatus(context, req) {
+  const domain = process.env.FRESHSERVICE_DOMAIN, apiKey = process.env.FRESHSERVICE_API_KEY;
+  if (!domain || !apiKey) { context.res = { status: 500, body: JSON.stringify({ error: 'FreshService not configured' }) }; return; }
+  const id = String(req.query.id || '').replace(/[^0-9]/g, '');
+  if (!id) { context.res = { status: 400, body: JSON.stringify({ error: 'id required' }) }; return; }
+  try {
+    const basic = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+    const res = await curlGet(`https://${domain}/api/v2/tickets/${id}`, { 'Authorization': basic, 'Accept': 'application/json' }, 30);
+    if (res.status === 404) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, deleted: true }) }; return; }
+    if (res.status < 200 || res.status >= 300) throw new Error('FreshService ' + res.status + ': ' + (res.body || '').slice(0, 200));
+    const t = (JSON.parse(res.body).ticket) || {};
+    const map = { 2: 'Open', 3: 'Pending', 4: 'Resolved', 5: 'Closed' };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, status: t.status, statusLabel: map[t.status] || String(t.status || ''), closed: t.status >= 4 }) };
+  } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
+}
+
 function handleTokenStatus(context) {
   const out = { sentinelone: null, azure: null };
 
@@ -4399,6 +4417,10 @@ module.exports = async function (context, req) {
       if (action === 'ai-assist') {
         if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'ai-assist requires POST' } }; return; }
         await handleAiAssist(context, req);
+        return;
+      }
+      if (action === 'fs-ticket-status') {
+        await handleFsTicketStatus(context, req);
         return;
       }
       if (action === 'graph-apps') {
