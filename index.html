@@ -4187,6 +4187,7 @@
             description: `${cveId} — ${v.title || ''}\nSeverity: ${v.severity}${v.cvssScore != null ? ' (CVSS ' + v.cvssScore + ')' : ''}\nFirst detected: ${fmtDate(v.firstDetected)}`,
             recommendation: 'Remediate per Tanium Comply guidance and the org vulnerability SLA.',
             reference: v.link || '',
+            products: v.products || [],
             hosts: v.sampleHosts || [],
             hostsTotal: v.affectedHostCount,
             notes,
@@ -4382,6 +4383,7 @@
         case 'affectedHostCount': return v.affectedHostCount || 0;
         case 'firstDetected': return Date.parse(v.firstDetected) || 0;
         case 'status': return v.status || '';
+        case 'products': return ((v.products || []).join(', ') || '~').toLowerCase();
         case 'assigned': return (vulnAssigneeLabel(v.assigned) || '~').toLowerCase(); // unassigned sorts last
         case 'notes': return vulnNoteCount(v);
         case 'sla': { const s = vulnSla(v); return s.due != null ? s.due : (s.state === 'closed' ? 9e15 : 8e15); }
@@ -4421,9 +4423,10 @@
         ? `<th style="cursor:pointer;user-select:none;" title="Sort by ${label}" onclick="setVulnSort('${col}')">${label}${arrow(col)}</th>`
         : `<th>${label}</th>`;
       return `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
-        <thead><tr>${th('CVE', 'cveId')}${th('Severity', 'severity')}${th('CVSS', 'cvssScore')}${th('Hosts', 'affectedHostCount')}${th('First Detected', 'firstDetected')}${th('SLA', 'sla')}${th('Status', 'status')}${th('Assignee', 'assigned')}${th('Notes', 'notes')}${th('Ticket', null)}${th('Actions', null)}</tr></thead>
-        <tbody>${rows.map(v => { const nc = vulnNoteCount(v); return `<tr>
+        <thead><tr>${th('CVE', 'cveId')}${th('Product', 'products')}${th('Severity', 'severity')}${th('CVSS', 'cvssScore')}${th('Hosts', 'affectedHostCount')}${th('First Detected', 'firstDetected')}${th('SLA', 'sla')}${th('Status', 'status')}${th('Assignee', 'assigned')}${th('Notes', 'notes')}${th('Ticket', null)}${th('Actions', null)}</tr></thead>
+        <tbody>${rows.map(v => { const nc = vulnNoteCount(v); const prods = v.products || []; return `<tr>
           <td><strong>${escapeHtml(v.cveId)}</strong>${v.link ? ` <a href="${escapeHtml(v.link)}" target="_blank" title="Reference (e.g. NIST NVD)">↗</a>` : ''}${v.title ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(v.title.slice(0, 100))}</div>` : ''}</td>
+          <td style="max-width:180px;">${prods.length ? escapeHtml(prods.slice(0, 3).join(', ')) + (prods.length > 3 ? ` <span style="color:var(--hh-text-light);">+${prods.length - 3}</span>` : '') : '<span style="color:var(--hh-text-light);">—</span>'}</td>
           <td>${vulnSevBadge(v.severity)}</td>
           <td>${v.cvssScore != null ? v.cvssScore : '—'}</td>
           <td>${v.affectedHostCount}${v.sampleHosts && v.sampleHosts.length ? `<div style="color:var(--hh-text-light);font-size:11px;max-width:260px;word-break:break-word;">${escapeHtml(v.sampleHosts.slice(0, 10).join(', '))}${v.affectedHostCount > Math.min(10, v.sampleHosts.length) ? ' …' : ''}</div>` : ''}</td>
@@ -4622,9 +4625,9 @@
         const s = vulnSla(v);
         const hostList = (v.sampleHosts || []).slice(0, 10).join('; ') + (v.affectedHostCount > Math.min(10, (v.sampleHosts || []).length) ? ' …' : '');
         const notes = vulnNoteThread(v).map(n => `[${n.byName || n.by} ${fmtDate(n.at)}] ${n.text}`).join(' | ');
-        return [v.cveId, v.title, v.severity, v.cvssScore != null ? v.cvssScore : '', v.affectedHostCount, hostList, fmtDate(v.firstDetected), v.status, vulnAssigneeLabel(v.assigned), s.due ? fmtDate(new Date(s.due).toISOString()) : '', s.state, v.ticketId || '', v.link || '', notes];
+        return [v.cveId, v.title, (v.products || []).join('; '), v.severity, v.cvssScore != null ? v.cvssScore : '', v.affectedHostCount, hostList, fmtDate(v.firstDetected), v.status, vulnAssigneeLabel(v.assigned), s.due ? fmtDate(new Date(s.due).toISOString()) : '', s.state, v.ticketId || '', v.link || '', notes];
       });
-      downloadCsv('vulnerabilities-' + _csvDate() + '.csv', ['CVE', 'Title', 'Severity', 'CVSS', 'Affected Hosts', 'Host List', 'First Detected', 'Status', 'Assignee', 'SLA Due', 'SLA State', 'Ticket', 'Reference', 'Notes'], rows);
+      downloadCsv('vulnerabilities-' + _csvDate() + '.csv', ['CVE', 'Title', 'Product', 'Severity', 'CVSS', 'Affected Hosts', 'Host List', 'First Detected', 'Status', 'Assignee', 'SLA Due', 'SLA State', 'Ticket', 'Reference', 'Notes'], rows);
     }
 
     /* ---- Purview Information Protection (sensitivity labels) ---- */

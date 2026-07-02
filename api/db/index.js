@@ -2077,6 +2077,7 @@ async function handleFreshServiceTicket(context, req) {
   if (f.risk) descParts.push(`<b>Risk:</b> ${escapeHtml(f.risk)}`);
   if (f.description) descParts.push(`<br>${escapeHtml(f.description)}`);
   if (f.recommendation) descParts.push(`<br><b>Recommendation:</b> ${escapeHtml(f.recommendation)}`);
+  if (Array.isArray(f.products) && f.products.length) descParts.push(`<br><b>Detected product(s):</b> ${f.products.map(p => escapeHtml(String(p))).join(', ')}`);
   if (f.reference) descParts.push(`<br><b>Reference:</b> <a href="${escapeHtml(String(f.reference))}">${escapeHtml(String(f.reference))}</a>`);
   if (Array.isArray(f.hosts) && f.hosts.length) {
     const total = f.hostsTotal || f.hosts.length;
@@ -2697,6 +2698,7 @@ const TANIUM_DEFAULT_VULN_QUERY = `query CvesByEndpoint($first: Int = 100, $afte
             title:     summary
             severity:  severityV3
             cvssScore: cvssScoreV3
+            product:   detectedProduct
             firstFound
             lastFound
             nistLink
@@ -2799,6 +2801,7 @@ function normalizeTaniumVuln(row) {
   const hosts = g('affectedCount', 'affectedHostCount', 'computerCount', 'endpointCount', 'count');
   const sample = g('affectedHosts', 'hosts', 'computers', 'endpoints');
   const host = g('host', 'hostname', 'computerName', 'endpointName'); // per-(endpoint,CVE) row
+  const prod = g('product', 'detectedProduct', 'productName', 'application', 'applicationName', 'softwareName', 'sourceName', 'source');
   return {
     cveId,
     title: String(g('title', 'summary', 'name', 'description', 'synopsis') || cveId || '').slice(0, 300),
@@ -2806,6 +2809,7 @@ function normalizeTaniumVuln(row) {
     cvssScore: cvssScore != null ? Number(cvssScore) : null,
     affectedHostCount: hosts != null ? (parseInt(hosts, 10) || 0) : (host ? 1 : (Array.isArray(sample) ? sample.length : 0)),
     sampleHosts: host ? [String(host)] : (Array.isArray(sample) ? sample.slice(0, VULN_MAX_HOSTS).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : []),
+    products: prod ? [String(prod)] : [],
     firstDetected: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created'),
     lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated'),
     link: g('nistLink', 'referenceUrl', 'link', 'url') || ''
@@ -2823,6 +2827,7 @@ function _aggregateTaniumRow(byCve, r) {
   if (ex) {
     ex.affectedHostCount += v.affectedHostCount || 0;
     ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, VULN_MAX_HOSTS);
+    ex.products = [...new Set([...(ex.products || []), ...(v.products || [])])].slice(0, 25);
     if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
     if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
     if (v.cvssScore != null && (ex.cvssScore == null || v.cvssScore > ex.cvssScore)) { ex.cvssScore = v.cvssScore; ex.severity = v.severity; }
@@ -2911,6 +2916,7 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       ex.cvssScore = inc.cvssScore != null ? inc.cvssScore : ex.cvssScore;
       ex.affectedHostCount = inc.affectedHostCount;
       ex.sampleHosts = inc.sampleHosts && inc.sampleHosts.length ? inc.sampleHosts : ex.sampleHosts;
+      if (inc.products && inc.products.length) ex.products = inc.products;
       if (inc.link) ex.link = inc.link;
       if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
       ex.lastSeen = inc.lastSeen || now;
