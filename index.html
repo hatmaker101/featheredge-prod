@@ -4420,15 +4420,23 @@
     // Decimating bar chart — caps at ~60 bars (taking the last point per bucket,
     // which is correct for both counts and cumulative metrics) so a year of daily
     // points stays readable.
-    function _vulnTrendBars(snaps, field, color) {
-      if (!snaps.length) return '<span style="color:var(--hh-text-light);font-size:12px;">No snapshots in this range.</span>';
-      let pts = snaps; const MAX = 60;
-      if (pts.length > MAX) { const b = Math.ceil(pts.length / MAX); const out = []; for (let i = 0; i < pts.length; i += b) out.push(pts[Math.min(pts.length - 1, i + b - 1)]); pts = out; }
-      const vals = pts.map(s => s[field] || 0); const max = Math.max(1, ...vals);
-      return `<div style="display:flex;align-items:flex-end;gap:1px;height:48px;">${pts.map(s => {
-        const v = s[field] || 0; const h = Math.round((v / max) * 44) + 2;
-        return `<div title="${s.date}: ${v}${field === 'slaCompliancePct' ? '%' : ''}" style="flex:1;min-width:2px;height:${h}px;background:${color || 'var(--hh-primary,#2563eb)'};opacity:0.8;border-radius:1px;"></div>`;
-      }).join('')}</div>`;
+    // Multi-line SVG chart over daily snapshots. series: [{key,label,color}].
+    // Shared count axis; scales to container width (uniform, no distortion).
+    function _vulnLineChart(points, series) {
+      if (!points || points.length < 2) return '<div style="font-size:12px;color:var(--hh-text-light);">Not enough data points to plot yet.</div>';
+      const W = 640, H = 190, padL = 34, padR = 12, padT = 10, padB = 24;
+      const innerW = W - padL - padR, innerH = H - padT - padB, n = points.length;
+      let max = 1; for (const p of points) for (const s of series) max = Math.max(max, p[s.key] || 0);
+      const xat = i => padL + (n === 1 ? innerW / 2 : i * (innerW / (n - 1)));
+      const yat = v => padT + innerH - (v / max) * innerH;
+      const grid = [0, max / 2, max].map(g => `<line x1="${padL}" y1="${yat(g).toFixed(1)}" x2="${W - padR}" y2="${yat(g).toFixed(1)}" stroke="var(--hh-border-light,#eee)" stroke-width="1"/><text x="${padL - 5}" y="${(yat(g) + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="var(--hh-text-light,#888)">${Math.round(g)}</text>`).join('');
+      const lines = series.map(s => {
+        const pts = points.map((p, i) => `${xat(i).toFixed(1)},${yat(p[s.key] || 0).toFixed(1)}`).join(' ');
+        const dots = points.map((p, i) => `<circle cx="${xat(i).toFixed(1)}" cy="${yat(p[s.key] || 0).toFixed(1)}" r="1.7" fill="${s.color}"><title>${p.date} — ${s.label}: ${p[s.key] || 0}</title></circle>`).join('');
+        return `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts}"/>${dots}`;
+      }).join('');
+      const xlabels = `<text x="${padL}" y="${H - 7}" font-size="9" fill="var(--hh-text-light,#888)">${fmtDate(points[0].date)}</text><text x="${W - padR}" y="${H - 7}" text-anchor="end" font-size="9" fill="var(--hh-text-light,#888)">${fmtDate(points[n - 1].date)}</text>`;
+      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">${grid}${lines}${xlabels}</svg>`;
     }
 
     // Historical mitigation-health trends from the daily-sync snapshots
@@ -4439,29 +4447,29 @@
       const cutoff = new Date(Date.now() - _vulnRangeDays(vulnTrendRange) * 86400000).toISOString().slice(0, 10);
       let hist = all.filter(s => s.date >= cutoff);
       if (hist.length < 2) hist = all.slice(-2); // range too narrow for current data — show the most recent points
+      // Decimate to ~60 points so a year of dailies stays readable.
+      let pts = hist; const MAX = 60;
+      if (pts.length > MAX) { const b = Math.ceil(pts.length / MAX); const o = []; for (let i = 0; i < pts.length; i += b) o.push(pts[Math.min(pts.length - 1, i + b - 1)]); pts = o; }
       const first = hist[0], last = hist[hist.length - 1];
       const delta = (a, b) => { const d = (b || 0) - (a || 0); return d === 0 ? '±0' : (d > 0 ? '+' + d : '' + d); };
       const arrow = (a, b, goodDown) => { const d = (b || 0) - (a || 0); if (d === 0) return '<span style="color:var(--hh-text-light);">→</span>'; const good = goodDown ? d < 0 : d > 0; return `<span style="color:${good ? '#15803d' : 'var(--hh-danger)'};">${d < 0 ? '▼' : '▲'}</span>`; };
       const selector = VULN_TREND_RANGES.map(([k, lbl]) => `<button class="hh-btn hh-btn-sm ${vulnTrendRange === k ? 'hh-btn-primary' : ''}" onclick="setVulnTrendRange('${k}')">${lbl}</button>`).join(' ');
-      const row = (label, field, goodDown, color) => `
-        <div style="margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:2px;">
-            <span style="font-weight:600;">${label}</span>
-            <span style="color:var(--hh-text-light);">now ${last[field] != null ? last[field] : 0}${field === 'slaCompliancePct' ? '%' : ''} · ${arrow(first[field], last[field], goodDown)} ${delta(first[field], last[field])}</span>
-          </div>
-          ${_vulnTrendBars(hist, field, color)}
-        </div>`;
+      const series = [
+        { key: 'totalOpen', label: 'Open', color: '#2563eb', goodDown: true },
+        { key: 'breaches', label: 'SLA breaches', color: '#dc2626', goodDown: true },
+        { key: 'remediated', label: 'Remediated', color: '#0891b2', goodDown: false }
+      ];
+      const legend = series.map(s => `<span style="display:inline-flex;align-items:center;gap:5px;margin-right:16px;font-size:12px;">
+        <span style="width:14px;height:3px;background:${s.color};display:inline-block;border-radius:2px;"></span>${s.label}: <strong>${last[s.key] != null ? last[s.key] : 0}</strong> ${arrow(first[s.key], last[s.key], s.goodDown)} ${delta(first[s.key], last[s.key])}</span>`).join('');
       return `
         <div class="hh-card" style="margin-top:16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
             <span style="font-weight:600;">📈 Mitigation trends</span>
             <span class="hh-btn-group">${selector}</span>
           </div>
-          <div style="font-size:11px;color:var(--hh-text-light);margin-bottom:10px;">${hist.length} snapshot${hist.length !== 1 ? 's' : ''} · ${fmtDate(first.date)} → ${fmtDate(last.date)}</div>
-          ${row('Open vulnerabilities', 'totalOpen', true, '#2563eb')}
-          ${row('SLA breaches', 'breaches', true, 'var(--hh-danger,#dc2626)')}
-          ${row('SLA compliance %', 'slaCompliancePct', false, '#15803d')}
-          ${row('Remediated (cumulative)', 'remediated', false, '#0891b2')}
+          <div style="font-size:11px;color:var(--hh-text-light);margin-bottom:8px;">${hist.length} snapshot${hist.length !== 1 ? 's' : ''} · ${fmtDate(first.date)} → ${fmtDate(last.date)} · SLA compliance now <strong>${last.slaCompliancePct != null ? last.slaCompliancePct : 100}%</strong> ${arrow(first.slaCompliancePct, last.slaCompliancePct, false)}</div>
+          ${_vulnLineChart(pts, series)}
+          <div style="margin-top:8px;">${legend}</div>
         </div>`;
     }
 
