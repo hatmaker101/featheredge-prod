@@ -343,7 +343,7 @@
       📈 Executive Dashboard
     </button>
     <button class="fe-toptab" data-product="myqueue" onclick="showProduct('myqueue')">
-      🗂️ My Queue
+      🗂️ Work Queue
     </button>
     <button class="fe-toptab active" data-product="firewall" onclick="showProduct('firewall')">
       🛡️ Firewall Audit
@@ -1884,7 +1884,7 @@
        MY QUEUE — cross-product triage (findings + vulnerabilities),
        sorted by SLA urgency; plus bi-directional Freshservice status.
        ============================================================ */
-    let mqFilter = { mine: false, product: '', sla: '' };
+    let mqFilter = { scope: 'smart', product: '', sla: '' }; // scope: smart | mine | all
     function _mqSlaRank(s) { return (s === 'breach' || s === 'overdue') ? 0 : (s === 'warning' || s === 'due-soon') ? 1 : (s === 'ok') ? 2 : 3; }
     function buildMyQueue() {
       const items = [];
@@ -1916,28 +1916,36 @@
       const breaching = items.filter(i => i.slaState === 'breach' || i.slaState === 'overdue').length;
       const dueSoon = items.filter(i => i.slaState === 'warning' || i.slaState === 'due-soon').length;
       const mineCount = items.filter(i => (i.assigned || '').toLowerCase() === me).length;
+      const inScope = i => {
+        const mine = (i.assigned || '').toLowerCase() === me;
+        if (mqFilter.scope === 'mine') return mine;
+        if (mqFilter.scope === 'all') return true;
+        // smart: my items + anything unassigned that's already breaching/overdue
+        return mine || (!i.assigned && (i.slaState === 'breach' || i.slaState === 'overdue'));
+      };
       const shown = items.filter(i => {
-        if (mqFilter.mine && (i.assigned || '').toLowerCase() !== me) return false;
+        if (!inScope(i)) return false;
         if (mqFilter.product && i.product !== mqFilter.product) return false;
         if (mqFilter.sla === 'breach' && !(i.slaState === 'breach' || i.slaState === 'overdue')) return false;
         if (mqFilter.sla === 'due' && !(i.slaState === 'warning' || i.slaState === 'due-soon')) return false;
         return true;
       });
+      const scopeOpts = [['smart', 'Smart (mine + unassigned breaching)'], ['mine', 'Assigned to me'], ['all', 'All open']];
       c.innerHTML = `
         <div class="hh-toolbar">
-          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">My Queue</span>
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Work Queue</span>
             <span class="hh-badge ${breaching ? 'hh-badge-danger' : 'hh-badge-neutral'}">${breaching} breaching</span>
             <span class="hh-badge ${dueSoon ? 'hh-badge-warning' : 'hh-badge-neutral'}">${dueSoon} due soon</span>
             <span class="hh-badge hh-badge-neutral">${mineCount} assigned to me</span></div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="mqTicketBtn" onclick="syncTicketStatuses()" title="Pull current status from Freshservice; auto-resolves closed tickets and clears deleted ones">🔄 Sync ticket statuses</button>
             <button class="hh-btn" onclick="renderMyQueue()">↻ Refresh</button>
-            <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" ${mqFilter.mine ? 'checked' : ''} onchange="mqFilter.mine=this.checked; renderMyQueue()"> Assigned to me</label>
+            <select class="hh-select" title="Scope" onchange="mqFilter.scope=this.value; renderMyQueue()">${scopeOpts.map(([v, l]) => `<option value="${v}" ${mqFilter.scope === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
             <select class="hh-select" onchange="mqFilter.product=this.value; renderMyQueue()"><option value="">All products</option>${['Firewall', 'Identity', 'DLP', 'Vulnerabilities'].map(p => `<option value="${p}" ${mqFilter.product === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
             <select class="hh-select" onchange="mqFilter.sla=this.value; renderMyQueue()"><option value="">Any SLA</option><option value="breach" ${mqFilter.sla === 'breach' ? 'selected' : ''}>Breaching</option><option value="due" ${mqFilter.sla === 'due' ? 'selected' : ''}>Due soon</option></select>
           </div>
         </div>
-        <div class="section-sub">Everything open across Firewall, Identity, DLP and Vulnerabilities — sorted by SLA urgency then severity. Triage in one place and jump straight to the item.</div>
+        <div class="section-sub">Open work across Firewall, Identity, DLP and Vulnerabilities, sorted by SLA urgency then severity. <strong>Smart</strong> (default) shows items assigned to you plus any <em>unassigned</em> item already breaching its SLA — switch scope to see just yours or everything.</div>
         ${shown.length === 0 ? `<div class="hh-card">Nothing matches — ${items.length ? 'adjust the filters' : 'queue is clear 🎉'}.</div>` : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
           <thead><tr><th>Product</th><th>Item</th><th>Severity</th><th>SLA</th><th>Status</th><th>Assignee</th><th>Ticket</th><th></th></tr></thead>
           <tbody>${shown.map(i => `<tr>
