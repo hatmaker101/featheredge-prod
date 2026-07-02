@@ -6369,6 +6369,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { name: 'firewall-data', kb: _blobSizeKb(data) },
         { name: 'identity-data', kb: _blobSizeKb(idData) },
         { name: 'dlp-data', kb: _blobSizeKb(dlpData) },
+        { name: 'vulnerability-data', kb: _blobSizeKb(vulnData) },
         { name: 'activity-log', kb: _blobSizeKb(activityData) },
         { name: 'posture-history', kb: _blobSizeKb(postureHistory) }
       ];
