@@ -2801,7 +2801,10 @@ function normalizeTaniumVuln(row) {
   const hosts = g('affectedCount', 'affectedHostCount', 'computerCount', 'endpointCount', 'count');
   const sample = g('affectedHosts', 'hosts', 'computers', 'endpoints');
   const host = g('host', 'hostname', 'computerName', 'endpointName'); // per-(endpoint,CVE) row
-  const prod = g('product', 'detectedProduct', 'productName', 'application', 'applicationName', 'softwareName', 'sourceName', 'source');
+  const prodRaw = g('product', 'affectedProducts', 'affectedProduct', 'detectedProduct', 'productName', 'application', 'applicationName', 'softwareName', 'sourceName', 'source');
+  const products = Array.isArray(prodRaw)
+    ? prodRaw.map(p => (typeof p === 'string' ? p : (p && (p.name || p.product || p.title || p.displayName)) || '')).filter(Boolean).slice(0, 25)
+    : (prodRaw ? [String(prodRaw)] : []);
   return {
     cveId,
     title: String(g('title', 'summary', 'name', 'description', 'synopsis') || cveId || '').slice(0, 300),
@@ -2809,7 +2812,7 @@ function normalizeTaniumVuln(row) {
     cvssScore: cvssScore != null ? Number(cvssScore) : null,
     affectedHostCount: hosts != null ? (parseInt(hosts, 10) || 0) : (host ? 1 : (Array.isArray(sample) ? sample.length : 0)),
     sampleHosts: host ? [String(host)] : (Array.isArray(sample) ? sample.slice(0, VULN_MAX_HOSTS).map(h => (typeof h === 'string' ? h : (h && (h.name || h.hostname || h.computerName || h.id)) || '')).filter(Boolean) : []),
-    products: prod ? [String(prod)] : [],
+    products,
     firstDetected: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created'),
     lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated'),
     link: g('nistLink', 'referenceUrl', 'link', 'url') || ''
@@ -3055,6 +3058,100 @@ async function handleTaniumTest(context) {
       bodySnippet: (!payload && res.body) ? String(res.body).slice(0, 600) : undefined
     });
   } catch (e) { send({ ok: false, config, error: e.message }); }
+}
+
+/* ============================================================
+   VULNERABILITY MITIGATION LOOKUP — per-CVE remediation guidance from
+   NVD (NIST) + CISA KEV, with an optional Claude-synthesized summary.
+     NVD_API_KEY        optional — raises NVD rate limit (header 'apiKey')
+     ANTHROPIC_API_KEY  optional — enables the AI remediation summary
+     VULN_AI_MODEL      optional — default claude-haiku-4-5-20251001
+   ============================================================ */
+let _cisaKevCache = null, _cisaKevAt = 0;
+async function getCisaKev() {
+  if (_cisaKevCache && (Date.now() - _cisaKevAt) < 6 * 3600 * 1000) return _cisaKevCache;
+  try {
+    const res = await curlGetRetry('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { 'Accept': 'application/json' }, 60);
+    if (res.status === 200) { const j = JSON.parse(res.body); const map = {}; for (const v of (j.vulnerabilities || [])) map[(v.cveID || '').toUpperCase()] = v; _cisaKevCache = map; _cisaKevAt = Date.now(); }
+  } catch (e) { /* keep any prior cache */ }
+  return _cisaKevCache || {};
+}
+async function fetchNvdCve(cve) {
+  const headers = { 'Accept': 'application/json' };
+  if (process.env.NVD_API_KEY) headers['apiKey'] = process.env.NVD_API_KEY;
+  const res = await curlGetRetry('https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=' + encodeURIComponent(cve), headers, 40);
+  if (res.status !== 200) throw new Error('NVD ' + res.status + ': ' + (res.body || '').slice(0, 200));
+  const j = JSON.parse(res.body);
+  const item = (j.vulnerabilities || [])[0];
+  if (!item || !item.cve) return null;
+  const c = item.cve;
+  const desc = (c.descriptions || []).find(d => d.lang === 'en');
+  const m = c.metrics || {};
+  const metric = ((m.cvssMetricV31 || m.cvssMetricV30 || m.cvssMetricV2) || [])[0];
+  const cvss = metric && metric.cvssData;
+  const cwes = [];
+  for (const w of (c.weaknesses || [])) for (const d of (w.description || [])) if (d.value && d.value !== 'NVD-CWE-Other' && d.value !== 'NVD-CWE-noinfo') cwes.push(d.value);
+  return {
+    cveId: c.id, published: c.published, lastModified: c.lastModified,
+    description: desc ? desc.value : '',
+    cvss: cvss ? { score: cvss.baseScore, severity: cvss.baseSeverity || (metric && metric.baseSeverity) || '', vector: cvss.vectorString || '' } : null,
+    cwes: [...new Set(cwes)],
+    references: (c.references || []).map(r => ({ url: r.url, tags: r.tags || [] }))
+  };
+}
+function categorizeRefs(refs) {
+  const cat = { patch: [], vendor: [], mitigation: [], exploit: [], other: [] };
+  for (const r of (refs || [])) {
+    const t = (r.tags || []).map(x => String(x).toLowerCase());
+    if (t.includes('patch')) cat.patch.push(r);
+    else if (t.includes('mitigation')) cat.mitigation.push(r);
+    else if (t.includes('vendor advisory')) cat.vendor.push(r);
+    else if (t.includes('exploit')) cat.exploit.push(r);
+    else cat.other.push(r);
+  }
+  return cat;
+}
+async function claudeRemediationSummary(cve, nvd, kev) {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) return { skipped: 'ANTHROPIC_API_KEY not set' };
+  const model = process.env.VULN_AI_MODEL || 'claude-haiku-4-5-20251001';
+  const refLines = ((nvd && nvd.references) || []).slice(0, 15).map(r => `- ${r.url} [${(r.tags || []).join(', ')}]`).join('\n');
+  const prompt = `You are a security remediation assistant. Using only the data below, give concise, actionable remediation steps for ${cve} — specific patch versions, configuration changes, or workarounds where possible. Respond as 4-6 short bullet points, no preamble.
+
+Description: ${(nvd && nvd.description) || 'n/a'}
+CVSS: ${(nvd && nvd.cvss) ? `${nvd.cvss.severity} ${nvd.cvss.score} (${nvd.cvss.vector})` : 'n/a'}
+CWE: ${((nvd && nvd.cwes) || []).join(', ') || 'n/a'}
+CISA required action: ${(kev && kev.requiredAction) || 'not in CISA KEV'}${kev && kev.dueDate ? ` (due ${kev.dueDate})` : ''}
+References:
+${refLines || 'none'}`;
+  try {
+    const res = await curlPostJsonHeaders('https://api.anthropic.com/v1/messages', JSON.stringify({ model, max_tokens: 700, messages: [{ role: 'user', content: prompt }] }), { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, 60);
+    if (res.status !== 200) return { error: 'Claude ' + res.status + ': ' + (res.body || '').slice(0, 200) };
+    const j = JSON.parse(res.body);
+    return { model, text: (j.content || []).map(b => b.text || '').join('\n').trim() };
+  } catch (e) { return { error: e.message }; }
+}
+async function handleVulnMitigation(context, req) {
+  const cve = (req.query.cve || '').trim();
+  if (!/^CVE-\d{4}-\d+$/i.test(cve)) { context.res = { status: 400, body: JSON.stringify({ error: 'Valid cve query param required' }) }; return; }
+  try {
+    const [nvdRes, kevMap] = await Promise.all([fetchNvdCve(cve).catch(e => ({ _error: e.message })), getCisaKev()]);
+    const nvdErr = nvdRes && nvdRes._error;
+    const nvd = nvdErr ? null : nvdRes;
+    const kev = kevMap[cve.toUpperCase()] || null;
+    const summary = (req.query.ai !== '0') ? await claudeRemediationSummary(cve, nvd, kev) : null;
+    context.res = {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cve,
+        nvd: nvd ? { description: nvd.description, cvss: nvd.cvss, cwes: nvd.cwes, published: nvd.published, lastModified: nvd.lastModified } : null,
+        nvdError: nvdErr || null,
+        references: categorizeRefs(nvd ? nvd.references : []),
+        kev: kev ? { exploited: true, requiredAction: kev.requiredAction, dueDate: kev.dueDate, dateAdded: kev.dateAdded, ransomware: kev.knownRansomwareCampaignUse, shortDescription: kev.shortDescription } : { exploited: false },
+        summary
+      })
+    };
+  } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
 }
 
 // Pure merge — mirrors the client's mergeRules() in index.html.
@@ -4177,6 +4274,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'tanium-test') {
         await handleTaniumTest(context);
+        return;
+      }
+      if (action === 'vuln-mitigation') {
+        await handleVulnMitigation(context, req);
         return;
       }
       if (action === 'graph-apps') {

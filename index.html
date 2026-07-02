@@ -491,6 +491,9 @@
     <div id="vulnNotesModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;align-items:center;justify-content:center;" onclick="if(event.target===this)closeVulnNotes()">
       <div id="vulnNotesModalBody" class="hh-card" style="max-width:560px;width:90%;max-height:82vh;overflow:auto;"></div>
     </div>
+    <div id="vulnMitigationModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;align-items:center;justify-content:center;" onclick="if(event.target===this)closeVulnMitigation()">
+      <div id="vulnMitigationModalBody" class="hh-card" style="max-width:680px;width:92%;max-height:85vh;overflow:auto;"></div>
+    </div>
   </div>
 
   <!-- ========================================================
@@ -4169,6 +4172,73 @@
       renderVulnNotesModal();
       if (currentVulnPage === 'vuln-list' || currentVulnPage === 'vuln-sla') showVulnPage(currentVulnPage);
     }
+    // --- Mitigation research (NVD + CISA KEV + optional Claude summary) ---
+    const vulnMitigationCache = {};
+    function closeVulnMitigation() { const m = document.getElementById('vulnMitigationModal'); if (m) m.style.display = 'none'; }
+    async function openVulnMitigation(cveId) {
+      const m = document.getElementById('vulnMitigationModal'); if (m) m.style.display = 'flex';
+      if (vulnMitigationCache[cveId]) { renderVulnMitigation(cveId, vulnMitigationCache[cveId]); return; }
+      renderVulnMitigation(cveId, null); // loading
+      try {
+        const res = await fetch('/api/db?action=vuln-mitigation&cve=' + encodeURIComponent(cveId));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+        vulnMitigationCache[cveId] = data;
+        renderVulnMitigation(cveId, data);
+      } catch (e) {
+        const b = document.getElementById('vulnMitigationModalBody');
+        if (b) b.innerHTML = `<div style="display:flex;justify-content:space-between;"><div style="font-weight:600;">🔎 ${escapeHtml(cveId)}</div><button class="hh-btn hh-btn-sm" onclick="closeVulnMitigation()">✕</button></div><div style="margin-top:10px;color:var(--hh-danger);">Lookup failed — ${escapeHtml(e.message)}</div>`;
+      }
+    }
+    function _mitRefList(title, arr) {
+      if (!arr || !arr.length) return '';
+      return `<div style="margin-top:8px;"><div style="font-size:12px;font-weight:600;">${title} (${arr.length})</div>${arr.slice(0, 15).map(r => `<div style="font-size:12px;word-break:break-all;"><a href="${escapeHtml(r.url)}" target="_blank">${escapeHtml(r.url)}</a></div>`).join('')}</div>`;
+    }
+    function renderVulnMitigation(cveId, d) {
+      const b = document.getElementById('vulnMitigationModalBody'); if (!b) return;
+      const head = `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;"><div style="font-weight:600;font-size:15px;">🔎 Mitigation — ${escapeHtml(cveId)}</div><button class="hh-btn hh-btn-sm" onclick="closeVulnMitigation()">✕</button></div>`;
+      if (!d) { b.innerHTML = head + `<div style="margin-top:12px;color:var(--hh-text-light);">⏳ Looking up NVD + CISA KEV${'' /* ai */}…</div>`; return; }
+      const kev = d.kev || {};
+      const kevBanner = kev.exploited
+        ? `<div style="margin-top:10px;padding:8px 10px;background:rgba(220,38,38,0.10);border:1px solid var(--hh-danger);border-radius:6px;font-size:13px;">
+             <strong>🚨 In CISA KEV — actively exploited${kev.ransomware && kev.ransomware.toLowerCase() === 'known' ? ' · known ransomware use' : ''}.</strong>
+             ${kev.requiredAction ? `<div style="margin-top:4px;"><strong>Required action:</strong> ${escapeHtml(kev.requiredAction)}</div>` : ''}
+             ${kev.dueDate ? `<div><strong>Due:</strong> ${escapeHtml(kev.dueDate)}</div>` : ''}</div>`
+        : `<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">Not in the CISA Known-Exploited-Vulnerabilities catalog.</div>`;
+      const nvd = d.nvd;
+      const nvdBlock = nvd
+        ? `<div style="margin-top:10px;font-size:13px;">${nvd.cvss ? `<span class="hh-badge hh-badge-neutral">CVSS ${nvd.cvss.score ?? '—'} ${escapeHtml(nvd.cvss.severity || '')}</span> ` : ''}${(nvd.cwes || []).map(w => `<span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(w)}</span>`).join(' ')}
+             ${nvd.description ? `<div style="margin-top:6px;color:var(--hh-text-light);">${escapeHtml(nvd.description)}</div>` : ''}</div>`
+        : `<div style="margin-top:10px;font-size:12px;color:var(--hh-danger);">NVD lookup unavailable${d.nvdError ? ' — ' + escapeHtml(d.nvdError) : ''}.</div>`;
+      const s = d.summary;
+      const aiBlock = s
+        ? (s.text
+            ? `<div style="margin-top:12px;padding:10px;background:var(--hh-bg-subtle,#f6f8fa);border-radius:6px;">
+                 <div style="font-size:12px;font-weight:600;margin-bottom:4px;">🤖 Recommended remediation <span style="font-weight:400;color:var(--hh-text-light);">(${escapeHtml(s.model || 'AI')})</span></div>
+                 <div style="white-space:pre-wrap;font-size:13px;">${escapeHtml(s.text)}</div>
+                 <button class="hh-btn hh-btn-sm" style="margin-top:8px;" onclick="addMitigationToNotes('${escapeHtml(cveId)}')">➕ Add to notes</button></div>`
+            : (s.skipped ? `<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">AI summary off — set <code>ANTHROPIC_API_KEY</code> to enable.</div>` : `<div style="margin-top:10px;font-size:12px;color:var(--hh-danger);">AI summary failed — ${escapeHtml(s.error || 'unknown')}.</div>`))
+        : '';
+      const refs = d.references || {};
+      const refsBlock = _mitRefList('🩹 Patches', refs.patch) + _mitRefList('🏢 Vendor advisories', refs.vendor) + _mitRefList('🛡️ Mitigations', refs.mitigation) + _mitRefList('🔗 Other references', refs.other) + _mitRefList('💥 Exploits', refs.exploit);
+      b.innerHTML = head + kevBanner + nvdBlock + aiBlock + (refsBlock || '<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">No reference links from NVD.</div>');
+    }
+    async function addMitigationToNotes(cveId) {
+      const d = vulnMitigationCache[cveId]; if (!d) return;
+      const parts = [];
+      if (d.summary && d.summary.text) parts.push('Recommended remediation:\n' + d.summary.text);
+      if (d.kev && d.kev.exploited && d.kev.requiredAction) parts.push('CISA required action: ' + d.kev.requiredAction + (d.kev.dueDate ? ' (due ' + d.kev.dueDate + ')' : ''));
+      const patch = (d.references && d.references.patch) || [];
+      if (patch.length) parts.push('Patch refs:\n' + patch.slice(0, 5).map(r => r.url).join('\n'));
+      const text = parts.join('\n\n'); if (!text) { showToast('Nothing to add'); return; }
+      await reloadVuln();
+      const v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
+      v.noteThread = vulnNoteThread(v); delete v.notes;
+      v.noteThread.push({ id: idGenId(), at: new Date().toISOString(), by: currentUser ? currentUser.email : '', byName: (currentUser ? (currentUser.name || currentUser.email) : 'unknown') + ' (mitigation research)', text });
+      await saveVulnData();
+      showToast('Added mitigation notes to ' + cveId);
+      if (currentVulnPage === 'vuln-list' || currentVulnPage === 'vuln-sla') showVulnPage(currentVulnPage);
+    }
     async function createVulnTicket(cveId) {
       let v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
       if (v.ticketId) { if (v.ticketUrl) window.open(v.ticketUrl, '_blank'); return; }
@@ -4436,7 +4506,7 @@
           <td>${vulnAssigneeSelect(v)}</td>
           <td><button class="hh-btn hh-btn-sm" title="View / add notes" onclick="openVulnNotes('${escapeHtml(v.cveId)}')">💬 ${nc}</button></td>
           <td>${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank">🎫 #${escapeHtml(String(v.ticketId))}</a>` : `<button class="hh-btn hh-btn-sm" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">🎫 Ticket</button>`}</td>
-          <td style="white-space:nowrap;"><button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">✓</button></td>
+          <td style="white-space:nowrap;"><button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">✓</button> <button class="hh-btn hh-btn-sm" title="Mitigation research (NVD + CISA KEV)" onclick="openVulnMitigation('${escapeHtml(v.cveId)}')">🔎</button></td>
         </tr>`; }).join('')}</tbody></table></div>`;
     }
 
