@@ -1059,17 +1059,13 @@
       document.getElementById('loadingState').style.display = 'none';
       // Restore last-used product + page from localStorage (UI state only — no PHI/data)
       const lastProduct = localStorage.getItem('fe_product') || 'firewall';
-      const lastPage    = localStorage.getItem('fe_page')    || 'dashboard';
-      const lastIdPage  = localStorage.getItem('fe_idpage')  || 'id-dashboard';
-      if (lastProduct === 'identity') {
-        currentIdPage = lastIdPage;
-        showProduct('identity');
-      } else if (lastProduct === 'reports') {
-        showProduct('reports');
-      } else {
-        currentPage = lastPage;
-        showProduct('firewall');
-      }
+      currentPage   = localStorage.getItem('fe_page')   || 'dashboard';
+      currentIdPage = localStorage.getItem('fe_idpage') || 'id-dashboard';
+      // Restore whatever product the user was on — showProduct dispatches all of
+      // them (and each restores its own sub-page). Fall back to firewall only if
+      // the saved product isn't a real tab.
+      const validProduct = document.querySelector(`.fe-toptab[data-product="${lastProduct}"]`) ? lastProduct : 'firewall';
+      showProduct(validProduct);
     }
     init();
 
@@ -4012,7 +4008,7 @@
     const DLP_DOC_NAME = 'dlp-data';
 
     let dlpData = { policies: [], findings: [], reviews: [], syncHistory: [], config: { nextFindingNumber: 1 } };
-    let currentDlpPage = 'dlp-dashboard';
+    let currentDlpPage = localStorage.getItem('fe_dlppage') || 'dlp-dashboard';
 
     const DlpStorage = {
       async load() {
@@ -4053,7 +4049,7 @@
        ============================================================ */
     const VULN_DOC_NAME = 'vulnerability-data';
     let vulnData = { vulns: [], syncHistory: [], config: { team: [], holidays: [], warnThreshold: 0.75 } };
-    let currentVulnPage = 'vuln-dashboard';
+    let currentVulnPage = localStorage.getItem('fe_vulnpage') || 'vuln-dashboard';
     let vulnFilter = { search: '', severity: '', status: 'open', sla: '', assignee: '' };
     let vulnSort = { col: 'sla', dir: 1 }; // dir 1 = asc; for 'sla' asc = most urgent first
     let vulnTrendRange = (['current', 'week', 'month', 'quarter', 'year'].includes(localStorage.getItem('fe_vuln_trend_range')) ? localStorage.getItem('fe_vuln_trend_range') : 'month');
@@ -9017,6 +9013,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
     function showDlpPage(page) {
       currentDlpPage = page;
+      localStorage.setItem('fe_dlppage', page);
       document.querySelectorAll('[data-dlppage]').forEach(l => l.classList.remove('active'));
       const link = document.querySelector(`[data-dlppage="${page}"]`);
       if (link) link.classList.add('active');
