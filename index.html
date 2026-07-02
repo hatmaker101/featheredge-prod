@@ -990,7 +990,7 @@
     // Live integration status from the server (token-status endpoint).
     // Refreshed on init + when settings page renders. Source of truth for
     // whether FreshService submit / sync buttons should be enabled.
-    let integrationStatus = { azure: { configured: false }, sentinelone: { configured: false }, zscaler: { configured: false }, freshservice: { configured: false }, graph: { configured: false }, vanta: { configured: false } };
+    let integrationStatus = { azure: { configured: false }, sentinelone: { configured: false }, zscaler: { configured: false }, freshservice: { configured: false }, graph: { configured: false }, vanta: { configured: false }, tanium: { configured: false }, teams: { configured: false }, email: { configured: false }, anthropic: { configured: false }, nvd: { configured: false } };
 
     async function refreshIntegrationStatus() {
       try {
@@ -1003,7 +1003,12 @@
           zscaler: s.zscaler || { configured: false },
           freshservice: s.freshservice || { configured: false },
           graph: s.graph || { configured: false },
-          vanta: s.vanta || { configured: false }
+          vanta: s.vanta || { configured: false },
+          tanium: s.tanium || { configured: false },
+          teams: s.teams || { configured: false },
+          email: s.email || { configured: false },
+          anthropic: s.anthropic || { configured: false },
+          nvd: s.nvd || { configured: false }
         };
       } catch (e) { /* leave stale */ }
     }
@@ -2822,11 +2827,16 @@
         if (!res.ok) throw new Error('status ' + res.status);
         const s = await res.json();
         // Also refresh the global cache so submit buttons etc. update in real time
+        // (merge, so fields this view doesn't map — graph/vanta/tanium/… — survive)
         integrationStatus = {
+          ...integrationStatus,
           azure: s.azure || { configured: false },
           sentinelone: s.sentinelone || { configured: false },
           zscaler: s.zscaler || { configured: false },
-          freshservice: s.freshservice || { configured: false }
+          freshservice: s.freshservice || { configured: false },
+          graph: s.graph || integrationStatus.graph, vanta: s.vanta || integrationStatus.vanta,
+          tanium: s.tanium || integrationStatus.tanium, teams: s.teams || integrationStatus.teams,
+          email: s.email || integrationStatus.email, anthropic: s.anthropic || integrationStatus.anthropic, nvd: s.nvd || integrationStatus.nvd
         };
         const parts = [];
 
@@ -5321,6 +5331,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       lastErr(idData.syncHistory, 'Identity');
       lastErr(dlpData.syncHistory, 'DLP');
       lastErr(vulnData.syncHistory, 'Vulnerabilities');
+      // Storage headroom — any Cosmos doc at/over 1.5 MB (75% of the 2 MB limit)
+      try {
+        for (const b of computeBlobSizes()) {
+          if (b.kb >= BLOB_ALERT_KB) list.push({ id: 'storage:' + b.name, ts: new Date().toISOString(), severity: 'high', product: 'Platform', title: `Storage: ${b.name} near the 2 MB limit`, detail: `${b.kb} KB (${Math.round(b.kb / VULN_BLOB_LIMIT_KB * 100)}% of the Cosmos doc limit) — shard/archive soon`, route: 'health' });
+        }
+      } catch (e) { /* non-fatal */ }
       // Vulnerability SLA breaches / warnings (aggregate, so they don't flood)
       try {
         const openV = (vulnData.vulns || []).filter(vulnIsOpen);
@@ -6319,6 +6335,27 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
        per-source freshness, credential expiry, and blob-size headroom.
        ================================================================ */
     function _blobSizeKb(obj) { try { return Math.round(JSON.stringify(obj).length / 1024); } catch (e) { return 0; } }
+    const VULN_BLOB_LIMIT_KB = 2048, BLOB_ALERT_KB = 1536; // Cosmos 2MB/doc; alert at 1.5MB
+    // Size of every Cosmos doc as actually stored (identity-data excludes members,
+    // which live in the separate identity-roles-members blob). Shared by Sync
+    // Health + notifications so the 1.5MB alert and the UI agree.
+    function computeBlobSizes() {
+      const roleMembers = {};
+      for (const r of (idData.directoryRoles || [])) if (r.members && r.members.length) roleMembers[r.roleId] = r.members;
+      const idStored = { ...idData, groups: (idData.groups || []).map(g => { const { members, owners, ...rest } = g; return rest; }), directoryRoles: (idData.directoryRoles || []).map(r => { const { members, ...rest } = r; return rest; }) };
+      return [
+        { name: 'firewall-data', kb: _blobSizeKb(data) },
+        { name: 'identity-data', kb: _blobSizeKb(idStored) },
+        { name: 'identity-roles-members', kb: _blobSizeKb(roleMembers) },
+        { name: 'dlp-data', kb: _blobSizeKb(dlpData) },
+        { name: 'vulnerability-data', kb: _blobSizeKb(vulnData) },
+        { name: 'purview-labels', kb: _blobSizeKb(typeof ipData !== 'undefined' ? ipData : {}) },
+        { name: 'genai-audit-queue', kb: _blobSizeKb(typeof gqData !== 'undefined' ? gqData : {}) },
+        { name: 'genai-manual-import', kb: _blobSizeKb(typeof paData !== 'undefined' ? paData : {}) },
+        { name: 'activity-log', kb: _blobSizeKb(activityData) },
+        { name: 'posture-history', kb: _blobSizeKb(postureHistory) }
+      ];
+    }
     function _freshness(iso) {
       if (!iso) return { label: 'Never', cls: 'hh-badge-danger' };
       const ageH = (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -6343,8 +6380,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { name: 'Azure / Microsoft Graph', ok: !!(integrationStatus.azure.configured || integrationStatus.graph.configured) },
         { name: 'SentinelOne', ok: !!s1.configured, expiry: s1.level ? { level: s1.level, daysLeft: s1.daysLeft } : null },
         { name: 'Zscaler ZIA', ok: !!integrationStatus.zscaler.configured },
+        { name: 'Tanium (Comply)', ok: !!(integrationStatus.tanium && integrationStatus.tanium.configured) },
         { name: 'Freshservice', ok: !!integrationStatus.freshservice.configured },
-        { name: 'Vanta', ok: !!integrationStatus.vanta.configured }
+        { name: 'Vanta', ok: !!integrationStatus.vanta.configured },
+        { name: 'Teams alerts', ok: !!(integrationStatus.teams && integrationStatus.teams.configured) },
+        { name: 'Email alerts', ok: !!(integrationStatus.email && integrationStatus.email.configured) },
+        { name: 'Claude (AI remediation)', ok: !!(integrationStatus.anthropic && integrationStatus.anthropic.configured) }
       ];
 
       const sources = [
@@ -6356,7 +6397,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { name: 'Identity — External Access', last: _lastSync(idData.syncHistory, s => s.kind === 'external') },
         { name: 'Identity — App Registrations', last: _lastSync(idData.syncHistory, s => s.kind === 'apps') },
         { name: 'Identity — Auth Posture', last: _lastSync(idData.syncHistory, s => s.kind === 'authposture') },
-        { name: 'DLP — Policies', last: _lastSync(dlpData.syncHistory, () => true) }
+        { name: 'DLP — Policies', last: _lastSync(dlpData.syncHistory, () => true) },
+        { name: 'DLP — Information Protection', last: _lastSync((typeof ipData !== 'undefined' && ipData.syncHistory) || [], () => true) },
+        { name: 'Vulnerabilities — Tanium', last: _lastSync(vulnData.syncHistory, () => true) },
+        { name: 'GenAI — Queue', last: _lastSync((typeof gqData !== 'undefined' && gqData.syncHistory) || [], () => true) },
+        { name: 'GenAI — Manual Import', last: _lastSync((typeof paData !== 'undefined' && paData.syncHistory) || [], () => true) }
       ];
       const staleCount = sources.filter(s => _freshness(s.last && s.last.runAt).label === 'Stale').length;
 
@@ -6364,29 +6409,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const expiringApps = (idData.apps || []).filter(a => a.expiredCount > 0 || a.expiringCount > 0)
         .sort((a, b) => (a.soonestExpiry ? new Date(a.soonestExpiry) : Infinity) - (b.soonestExpiry ? new Date(b.soonestExpiry) : Infinity)).slice(0, 12);
 
-      // Storage headroom (Cosmos 2 MB / doc). Role members live in a separate
-      // blob and are stripped from identity-data on save, so measure each doc as
-      // it's actually stored (avoid double-counting members).
-      const _roleMembersBlob = {};
-      for (const r of (idData.directoryRoles || [])) if (r.members && r.members.length) _roleMembersBlob[r.roleId] = r.members;
-      const _idDataStored = {
-        ...idData,
-        groups: (idData.groups || []).map(g => { const { members, owners, ...rest } = g; return rest; }),
-        directoryRoles: (idData.directoryRoles || []).map(r => { const { members, ...rest } = r; return rest; })
-      };
-      const blobs = [
-        { name: 'firewall-data', kb: _blobSizeKb(data) },
-        { name: 'identity-data', kb: _blobSizeKb(_idDataStored) },
-        { name: 'identity-roles-members', kb: _blobSizeKb(_roleMembersBlob) },
-        { name: 'dlp-data', kb: _blobSizeKb(dlpData) },
-        { name: 'vulnerability-data', kb: _blobSizeKb(vulnData) },
-        { name: 'purview-labels', kb: _blobSizeKb(typeof ipData !== 'undefined' ? ipData : {}) },
-        { name: 'genai-audit-queue', kb: _blobSizeKb(typeof gqData !== 'undefined' ? gqData : {}) },
-        { name: 'genai-manual-import', kb: _blobSizeKb(typeof paData !== 'undefined' ? paData : {}) },
-        { name: 'activity-log', kb: _blobSizeKb(activityData) },
-        { name: 'posture-history', kb: _blobSizeKb(postureHistory) }
-      ];
-      const LIMIT_KB = 2048;
+      // Storage headroom (Cosmos 2 MB / doc) — every blob, measured as stored.
+      const blobs = computeBlobSizes();
+      const LIMIT_KB = VULN_BLOB_LIMIT_KB;
 
       c.innerHTML = `
         <div class="hh-toolbar">

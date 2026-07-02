@@ -3881,7 +3881,38 @@ function handleTokenStatus(context) {
   // owning agent has. No auto-expiry tracking here.
   out.freshservice = { configured: !!(process.env.FRESHSERVICE_DOMAIN && process.env.FRESHSERVICE_API_KEY) };
 
+  // Tanium Comply (vulnerabilities) — API-token auth against the Gateway.
+  out.tanium = { configured: !!(process.env.TANIUM_BASE_URL && process.env.TANIUM_API_TOKEN) };
+  // Alert channels.
+  out.teams = { configured: !!process.env.TEAMS_WORKFLOW_URL };
+  out.email = { configured: !!(process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) };
+  // Mitigation-research helpers (optional; NVD/CISA work keyless).
+  out.anthropic = { configured: !!process.env.ANTHROPIC_API_KEY };
+  out.nvd = { configured: !!process.env.NVD_API_KEY };
+
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: out };
+}
+
+// Daily storage-headroom guard — sizes every Cosmos doc and alerts (Teams/email)
+// when any crosses 1.5 MB (75% of the 2 MB limit). Cron-allowlisted.
+async function handleStorageCheck(context) {
+  const { container, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  const ids = ['firewall-data', 'identity-data', 'identity-roles-members', 'dlp-data', 'vulnerability-data', 'purview-labels', 'genai-audit-queue', 'genai-manual-import', 'activity-log', 'posture-history'];
+  const THRESHOLD_KB = 1536; // 1.5 MB
+  const sizes = [];
+  for (const id of ids) {
+    try { const doc = await loadStore(container, id); if (doc) sizes.push({ id, kb: Math.round(JSON.stringify(doc).length / 1024) }); }
+    catch (e) { /* skip unreadable */ }
+  }
+  const over = sizes.filter(s => s.kb >= THRESHOLD_KB).sort((a, b) => b.kb - a.kb);
+  if (over.length) {
+    await _sendEntityAlert(`${over.length} storage blob(s) near the 2 MB limit`,
+      'Cosmos documents at/over 1.5 MB — shard or archive before they hit 2 MB (saves will start failing):',
+      over.map(s => `${s.id} — ${s.kb} KB (${Math.round(s.kb / 2048 * 100)}% of limit)`),
+      'health');
+  }
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sizes, over: over.length, thresholdKb: THRESHOLD_KB }) };
 }
 
 /* ============================================================
@@ -4216,7 +4247,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'storage-check']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -4312,6 +4343,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'test-alert') {
         await handleTestAlert(context);
+        return;
+      }
+      if (action === 'storage-check') {
+        await handleStorageCheck(context);
         return;
       }
       if (action === 'graph-apps') {

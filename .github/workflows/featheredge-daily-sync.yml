@@ -47,4 +47,5 @@ jobs:
           call "identity-auto-sync&which=apps";     sleep $STAGGER
           call "identity-auto-sync&which=authposture"; sleep $STAGGER
           call "labels-auto-sync";                  sleep $STAGGER
-          call "tanium-sync"
+          call "tanium-sync";                       sleep $STAGGER
+          call "storage-check"
