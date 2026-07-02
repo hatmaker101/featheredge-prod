@@ -2068,7 +2068,8 @@ async function handleFreshServiceTicket(context, req) {
     context.res = { status: 400, body: { error: 'requesterEmail required (or set FRESHSERVICE_REQUESTER_EMAIL)' } };
     return;
   }
-  const priority = fsRiskCode(f.risk) >= 4 ? 4 : (fsRiskCode(f.risk) || 1);
+  // KEV-exploited vulns are urgent regardless of base severity.
+  const priority = (f.kev && f.kev.requiredAction) ? 4 : (fsRiskCode(f.risk) >= 4 ? 4 : (fsRiskCode(f.risk) || 1));
   const subject = (f.subject || `${f.product || 'Audit'} finding ${f.findingId || ''}`).slice(0, 240);
   const descParts = [];
   if (f.findingId) descParts.push(`<b>Finding:</b> ${escapeHtml(f.findingId)}`);
@@ -2076,7 +2077,11 @@ async function handleFreshServiceTicket(context, req) {
   if (f.entity) descParts.push(`<b>Subject:</b> ${escapeHtml(f.entity)}`);
   if (f.risk) descParts.push(`<b>Risk:</b> ${escapeHtml(f.risk)}`);
   if (f.description) descParts.push(`<br>${escapeHtml(f.description)}`);
-  if (f.recommendation) descParts.push(`<br><b>Recommendation:</b> ${escapeHtml(f.recommendation)}`);
+  if (f.kev && f.kev.requiredAction) descParts.push(`<br><b>⚠ CISA KEV — actively exploited${f.kev.ransomware && String(f.kev.ransomware).toLowerCase() === 'known' ? ' (known ransomware use)' : ''}.</b> Required action: ${escapeHtml(String(f.kev.requiredAction))}${f.kev.dueDate ? ` (due ${escapeHtml(String(f.kev.dueDate))})` : ''}`);
+  if (f.recommendation) descParts.push(`<br><b>Recommended remediation:</b><br>${escapeHtml(f.recommendation).replace(/\n/g, '<br>')}`);
+  if (Array.isArray(f.mitigationRefs) && f.mitigationRefs.length) {
+    descParts.push(`<br><b>Remediation references:</b><br>${f.mitigationRefs.map(r => `${escapeHtml(String(r.type || 'ref'))}: <a href="${escapeHtml(String(r.url))}">${escapeHtml(String(r.url))}</a>`).join('<br>')}`);
+  }
   if (Array.isArray(f.products) && f.products.length) descParts.push(`<br><b>Detected product(s):</b> ${f.products.map(p => escapeHtml(String(p))).join(', ')}`);
   if (f.reference) descParts.push(`<br><b>Reference:</b> <a href="${escapeHtml(String(f.reference))}">${escapeHtml(String(f.reference))}</a>`);
   if (Array.isArray(f.hosts) && f.hosts.length) {

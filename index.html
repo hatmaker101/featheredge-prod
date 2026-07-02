@@ -4249,13 +4249,23 @@
         await reloadVuln();
         v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) throw new Error('Vulnerability no longer present');
         const notes = vulnNoteThread(v).map(n => ({ by: n.byName || n.by || 'unknown', at: fmtDateTime(n.at), text: n.text }));
+        // Pull mitigation research (cached from a prior 🔎, else fetch) to auto-attach
+        // the recommended remediation, CISA required action, and patch/advisory links.
+        let mit = vulnMitigationCache[cveId];
+        if (!mit) { try { const mr = await fetch('/api/db?action=vuln-mitigation&cve=' + encodeURIComponent(cveId)); if (mr.ok) { mit = await mr.json(); vulnMitigationCache[cveId] = mit; } } catch (e) { /* best-effort */ } }
+        const aiRemediation = (mit && mit.summary && mit.summary.text) ? mit.summary.text : '';
+        const kev = (mit && mit.kev && mit.kev.exploited) ? mit.kev : null;
+        const mitRefs = [];
+        if (mit && mit.references) for (const t of ['patch', 'vendor', 'mitigation']) for (const r of (mit.references[t] || []).slice(0, 8)) mitRefs.push({ type: t, url: r.url });
         const res = await fetch('/api/db?action=freshservice-ticket', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             findingId: cveId,
             subject: `[Vulnerability] ${cveId} ${(v.title || '').slice(0, 80)}`.trim(),
             description: `${cveId} — ${v.title || ''}\nSeverity: ${v.severity}${v.cvssScore != null ? ' (CVSS ' + v.cvssScore + ')' : ''}\nFirst detected: ${fmtDate(v.firstDetected)}`,
-            recommendation: 'Remediate per Tanium Comply guidance and the org vulnerability SLA.',
+            recommendation: aiRemediation || 'Remediate per Tanium Comply guidance and the org vulnerability SLA.',
+            kev: kev ? { requiredAction: kev.requiredAction, dueDate: kev.dueDate, ransomware: kev.ransomware } : null,
+            mitigationRefs: mitRefs,
             reference: v.link || '',
             products: v.products || [],
             hosts: v.sampleHosts || [],
