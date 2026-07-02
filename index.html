@@ -690,6 +690,10 @@
         <div class="hh-field full">
           <label class="hh-label">Description *</label>
           <textarea class="hh-textarea" id="findingDescription"></textarea>
+          <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="hh-btn hh-btn-sm" onclick="aiFindingDraft('findingDescription','findingRisk','Firewall')" title="Draft a proper finding from your note (needs ANTHROPIC_API_KEY)">🤖 Draft</button>
+            <button type="button" class="hh-btn hh-btn-sm" onclick="aiFindingRemediation('findingDescription','findingRecommendation','findingRisk','Firewall')" title="Suggest remediation into the Recommendation field">🤖 Suggest remediation</button>
+          </div>
         </div>
         <div class="hh-field">
           <label class="hh-label">Risk Level *</label>
@@ -3749,6 +3753,32 @@
       openModal('findingModal');
     }
 
+    // Shared Claude assist client (exec summary, finding write-ups, remediation).
+    async function aiAssist(task, ctx) {
+      const res = await fetch('/api/db?action=ai-assist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task, context: ctx }) });
+      let r = {}; try { r = await res.json(); } catch (e) {}
+      if (!res.ok) throw new Error(r.error || 'HTTP ' + res.status);
+      if (r.skipped) throw new Error('AI not configured — set ANTHROPIC_API_KEY');
+      if (r.error) throw new Error(r.error);
+      return r.text || '';
+    }
+    async function aiFindingDraft(descId, riskId, product) {
+      const el = document.getElementById(descId); if (!el) return;
+      const obs = el.value.trim();
+      if (!obs) { showToast('Type a brief note in Description first, then Draft'); return; }
+      const risk = (document.getElementById(riskId) || {}).value || '';
+      showToast('🤖 Drafting finding…');
+      try { el.value = await aiAssist('finding-writeup', { product, risk, observation: obs }); showToast('Draft inserted — review before saving'); }
+      catch (e) { showToast('AI draft failed — ' + e.message); }
+    }
+    async function aiFindingRemediation(descId, recId, riskId, product) {
+      const desc = ((document.getElementById(descId) || {}).value || '').trim();
+      if (!desc) { showToast('Add a Description first'); return; }
+      const risk = (document.getElementById(riskId) || {}).value || '';
+      showToast('🤖 Suggesting remediation…');
+      try { document.getElementById(recId).value = await aiAssist('remediation', { product, risk, description: desc }); showToast('Remediation suggested — review before saving'); }
+      catch (e) { showToast('AI failed — ' + e.message); }
+    }
     async function saveFinding() {
       const desc = document.getElementById('findingDescription').value.trim();
       if (!desc) { showToast('Description is required'); return; }
@@ -5783,6 +5813,26 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
        sections are on, and their order) persists per-browser in localStorage,
        matching the other fe_* prefs. size:'half' cards get packed two-per-row. */
     let execCustomizeOpen = false;
+    let execAiSummary = null, execAiBusy = false;
+    async function generateExecSummary() {
+      if (execAiBusy) return;
+      execAiBusy = true; renderExecDashboard();
+      try {
+        const p = computeExecPosture(); const risk = computeRiskScores();
+        let combos = []; try { combos = computeToxicCombos() || []; } catch (e) {}
+        const openV = (vulnData.vulns || []).filter(vulnIsOpen);
+        const ctx = {
+          orgRisk: risk.org, riskLevel: risk.orgLevel && risk.orgLevel.label,
+          products: (risk.products || []).map(pr => ({ name: pr.name, score: pr.score, level: pr.level && pr.level.label })),
+          compliancePct: p.compliancePct, totalItems: p.totalEntities, openFindings: p.openFindings, findingsByRisk: p.findingsByRisk,
+          reviewsOverdue: p.due && p.due.overdue.length, reviewsDueSoon: p.due && p.due.dueSoon.length, highRiskDrift7d: p.driftHigh,
+          topExposures: combos.slice(0, 6).map(c => ({ severity: c.severity, title: c.title, detail: c.detail })),
+          vulnerabilities: { open: openV.length, slaBreaches: openV.filter(v => vulnSla(v).state === 'breach').length }
+        };
+        execAiSummary = { at: new Date().toISOString(), text: await aiAssist('exec-summary', ctx) };
+      } catch (e) { showToast('AI summary failed — ' + e.message); }
+      finally { execAiBusy = false; renderExecDashboard(); }
+    }
 
     const EXEC_SECTIONS = [
       { id: 'risk', name: 'Organizational Risk', desc: 'Org score + per-product risk bars', size: 'full', defaultOn: true, render: ctx => `
@@ -5801,6 +5851,15 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                 </div>`).join('')}
             </div>
           </div>
+        </div>` },
+
+      { id: 'ai-summary', name: 'AI Posture Summary', desc: 'Claude-generated executive narrative (on demand)', size: 'full', defaultOn: true, render: () => `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">🤖 AI Posture Summary</span>
+            <button class="hh-btn hh-btn-sm" onclick="generateExecSummary()" ${execAiBusy ? 'disabled' : ''}>${execAiBusy ? '⏳ Generating…' : (execAiSummary ? '↻ Regenerate' : 'Generate')}</button></div>
+          ${execAiSummary
+            ? `<div style="white-space:pre-wrap;font-size:13px;">${escapeHtml(execAiSummary.text)}</div><div style="font-size:11px;color:var(--hh-text-light);margin-top:8px;">Generated ${fmtDateTime(execAiSummary.at)} · AI-drafted from current posture data — verify before external/board use.</div>`
+            : '<div style="font-size:13px;color:var(--hh-text-light);">Generate a plain-English executive summary of current posture (org risk, compliance, findings, exposures, vulnerabilities). Needs <code>ANTHROPIC_API_KEY</code>.</div>'}
         </div>` },
 
       { id: 'exposures', name: 'Critical Exposures', desc: 'Toxic combinations across identity data', size: 'full', defaultOn: true, render: ctx => `
@@ -9875,6 +9934,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       <div class="hh-field">
         <label class="hh-label">Description *</label>
         <textarea class="hh-textarea" id="idFindingDescription" placeholder="Describe the finding — what is the issue and why it matters"></textarea>
+        <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="hh-btn hh-btn-sm" onclick="aiFindingDraft('idFindingDescription','idFindingRisk','Identity')" title="Draft a proper finding from your note (needs ANTHROPIC_API_KEY)">🤖 Draft</button>
+          <button type="button" class="hh-btn hh-btn-sm" onclick="aiFindingRemediation('idFindingDescription','idFindingRecommendation','idFindingRisk','Identity')" title="Suggest remediation into the Recommendation field">🤖 Suggest remediation</button>
+        </div>
       </div>
       <div class="hh-field">
         <label class="hh-label">Recommendation</label>
@@ -9962,6 +10025,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       <div class="hh-field">
         <label class="hh-label">Description *</label>
         <textarea class="hh-textarea" id="dlpFindingDescription" placeholder="Describe the finding — what is the issue and why it matters"></textarea>
+        <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="hh-btn hh-btn-sm" onclick="aiFindingDraft('dlpFindingDescription','dlpFindingRisk','DLP')" title="Draft a proper finding from your note (needs ANTHROPIC_API_KEY)">🤖 Draft</button>
+          <button type="button" class="hh-btn hh-btn-sm" onclick="aiFindingRemediation('dlpFindingDescription','dlpFindingRecommendation','dlpFindingRisk','DLP')" title="Suggest remediation into the Recommendation field">🤖 Suggest remediation</button>
+        </div>
       </div>
       <div class="hh-field">
         <label class="hh-label">Recommendation</label>

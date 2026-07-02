@@ -3118,25 +3118,72 @@ function categorizeRefs(refs) {
   }
   return cat;
 }
-async function claudeRemediationSummary(cve, nvd, kev) {
+// Shared Claude call. Returns { model, text } | { error } | { skipped }.
+async function callClaude(prompt, maxTokens) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return { skipped: 'ANTHROPIC_API_KEY not set' };
   const model = process.env.VULN_AI_MODEL || 'claude-haiku-4-5-20251001';
+  try {
+    const res = await curlPostJsonHeaders('https://api.anthropic.com/v1/messages', JSON.stringify({ model, max_tokens: maxTokens || 700, messages: [{ role: 'user', content: prompt }] }), { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, 60);
+    if (res.status !== 200) return { error: 'Claude ' + res.status + ': ' + (res.body || '').slice(0, 200) };
+    const j = JSON.parse(res.body);
+    return { model, text: (j.content || []).map(b => b.text || '').join('\n').trim() };
+  } catch (e) { return { error: e.message }; }
+}
+async function claudeRemediationSummary(cve, nvd, kev) {
   const refLines = ((nvd && nvd.references) || []).slice(0, 15).map(r => `- ${r.url} [${(r.tags || []).join(', ')}]`).join('\n');
-  const prompt = `You are a security remediation assistant. Using only the data below, give concise, actionable remediation steps for ${cve} — specific patch versions, configuration changes, or workarounds where possible. Respond as 4-6 short bullet points, no preamble.
+  return callClaude(`You are a security remediation assistant. Using only the data below, give concise, actionable remediation steps for ${cve} — specific patch versions, configuration changes, or workarounds where possible. Respond as 4-6 short bullet points, no preamble.
 
 Description: ${(nvd && nvd.description) || 'n/a'}
 CVSS: ${(nvd && nvd.cvss) ? `${nvd.cvss.severity} ${nvd.cvss.score} (${nvd.cvss.vector})` : 'n/a'}
 CWE: ${((nvd && nvd.cwes) || []).join(', ') || 'n/a'}
 CISA required action: ${(kev && kev.requiredAction) || 'not in CISA KEV'}${kev && kev.dueDate ? ` (due ${kev.dueDate})` : ''}
 References:
-${refLines || 'none'}`;
-  try {
-    const res = await curlPostJsonHeaders('https://api.anthropic.com/v1/messages', JSON.stringify({ model, max_tokens: 700, messages: [{ role: 'user', content: prompt }] }), { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, 60);
-    if (res.status !== 200) return { error: 'Claude ' + res.status + ': ' + (res.body || '').slice(0, 200) };
-    const j = JSON.parse(res.body);
-    return { model, text: (j.content || []).map(b => b.text || '').join('\n').trim() };
-  } catch (e) { return { error: e.message }; }
+${refLines || 'none'}`, 700);
+}
+
+// Generic AI assist — powers exec summary, finding remediation, and finding/
+// review write-ups. Body: { task, context:{…} }. Prompts are built server-side.
+function _aiPrompt(task, ctx) {
+  ctx = ctx || {};
+  const j = v => (v == null ? 'n/a' : (typeof v === 'string' ? v : JSON.stringify(v)));
+  switch (task) {
+    case 'exec-summary':
+      return `You are a security posture analyst writing for a healthcare company's leadership/board. Using only the metrics below, write a brief executive summary: one short paragraph, then 3-5 bullet points highlighting the top risks, what's improving, and the most important next actions. Be specific with the numbers. No preamble, no markdown headers.
+
+Data:
+${j(ctx)}`;
+    case 'remediation':
+      return `You are a security remediation assistant. Given this ${j(ctx.product)} finding, give concise, actionable remediation steps (specific configuration/least-privilege/policy changes where possible). Respond as 3-6 short bullet points, no preamble.
+
+Entity: ${j(ctx.entity)}
+Risk: ${j(ctx.risk)}
+Finding: ${j(ctx.description)}
+Context: ${j(ctx.detail)}`;
+    case 'finding-writeup':
+      return `You are a SOC 2 auditor. Draft a concise, professional audit finding description (2-4 sentences) for the issue below — state the observation, the risk/impact, and keep it factual. No preamble, no title.
+
+Product: ${j(ctx.product)}
+Entity: ${j(ctx.entity)}
+Risk level: ${j(ctx.risk)}
+Observation / notes: ${j(ctx.observation)}`;
+    case 'review-conclusion':
+      return `You are a security reviewer. Draft a brief (1-3 sentence) review conclusion note for the access/configuration review below — state what was reviewed and the outcome/justification. No preamble.
+
+Item: ${j(ctx.entity)}
+Outcome: ${j(ctx.outcome)}
+Details: ${j(ctx.detail)}`;
+    default:
+      return null;
+  }
+}
+async function handleAiAssist(context, req) {
+  const body = req.body || {};
+  const prompt = _aiPrompt(body.task, body.context);
+  if (!prompt) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing task' }) }; return; }
+  const maxTokens = body.task === 'exec-summary' ? 900 : 600;
+  const r = await callClaude(prompt, maxTokens);
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) };
 }
 async function handleVulnMitigation(context, req) {
   const cve = (req.query.cve || '').trim();
@@ -4347,6 +4394,11 @@ module.exports = async function (context, req) {
       }
       if (action === 'storage-check') {
         await handleStorageCheck(context);
+        return;
+      }
+      if (action === 'ai-assist') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'ai-assist requires POST' } }; return; }
+        await handleAiAssist(context, req);
         return;
       }
       if (action === 'graph-apps') {
