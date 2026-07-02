@@ -4239,6 +4239,15 @@
       showToast('Added mitigation notes to ' + cveId);
       if (currentVulnPage === 'vuln-list' || currentVulnPage === 'vuln-sla') showVulnPage(currentVulnPage);
     }
+    // Temporary (alpha/beta): unlink a ticket reference in FeatherEdge so a
+    // deleted/test Freshservice ticket stops showing. Does NOT delete in FS.
+    function clearVulnTicket(cveId) {
+      const v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
+      if (!confirm(`Remove the ticket link (#${v.ticketId}) from ${cveId} in FeatherEdge?\n\nThis does NOT delete the ticket in Freshservice — it just clears the reference here so you can re-create.`)) return;
+      delete v.ticketId; delete v.ticketUrl; delete v.ticketStatus; delete v.ticketCreatedAt;
+      v.updatedAt = new Date().toISOString();
+      saveVulnData().then(() => { showToast('Ticket link cleared for ' + cveId); showVulnPage(currentVulnPage); });
+    }
     async function createVulnTicket(cveId) {
       let v = (vulnData.vulns || []).find(x => x.cveId === cveId); if (!v) return;
       if (v.ticketId) { if (v.ticketUrl) window.open(v.ticketUrl, '_blank'); return; }
@@ -4515,7 +4524,7 @@
           <td>${vulnStatusSelect(v)}${v.autoRemediated && v.status === 'Remediated' ? '<div style="font-size:10px;color:var(--hh-text-light);">auto (gone from Tanium)</div>' : ''}</td>
           <td>${vulnAssigneeSelect(v)}</td>
           <td><button class="hh-btn hh-btn-sm" title="View / add notes" onclick="openVulnNotes('${escapeHtml(v.cveId)}')">💬 ${nc}</button></td>
-          <td>${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank">🎫 #${escapeHtml(String(v.ticketId))}</a>` : `<button class="hh-btn hh-btn-sm" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">🎫 Ticket</button>`}</td>
+          <td style="white-space:nowrap;">${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank">🎫 #${escapeHtml(String(v.ticketId))}</a> <button class="hh-btn hh-btn-sm" title="Clear ticket link (testing only — does not delete in Freshservice)" onclick="clearVulnTicket('${escapeHtml(v.cveId)}')">✕</button>` : `<button class="hh-btn hh-btn-sm" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">🎫 Ticket</button>`}</td>
           <td style="white-space:nowrap;"><button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">✓</button> <button class="hh-btn hh-btn-sm" title="Mitigation research (NVD + CISA KEV)" onclick="openVulnMitigation('${escapeHtml(v.cveId)}')">🔎</button></td>
         </tr>`; }).join('')}</tbody></table></div>`;
     }
