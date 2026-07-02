@@ -3016,12 +3016,14 @@ async function handleTaniumSync(context, req) {
     if (alerts.breaches.length) {
       await _sendEntityAlert(`${alerts.breaches.length} vulnerability SLA breach(es)`,
         'Open vulnerabilities past their remediation SLA:',
-        alerts.breaches.slice(0, 25).map(v => `${v.cveId} · ${v.severity} · ${v.affectedHostCount} host(s)${v.assigned ? ' · ' + v.assigned : ' · unassigned'}`));
+        alerts.breaches.slice(0, 25).map(v => `${v.cveId} · ${v.severity} · ${v.affectedHostCount} host(s)${v.assigned ? ' · ' + v.assigned : ' · unassigned'}`),
+        'vulnerabilities/vuln-sla');
     }
     if (alerts.warnings.length) {
       await _sendEntityAlert(`${alerts.warnings.length} vulnerability SLA warning(s)`,
         'Open vulnerabilities approaching their remediation SLA:',
-        alerts.warnings.slice(0, 25).map(v => `${v.cveId} · ${v.severity} · due ${v.dueStr}${v.assigned ? ' · ' + v.assigned : ''}`));
+        alerts.warnings.slice(0, 25).map(v => `${v.cveId} · ${v.severity} · due ${v.dueStr}${v.assigned ? ' · ' + v.assigned : ''}`),
+        'vulnerabilities/vuln-sla');
     }
     if (r.incomplete) await logSyncIncompleteServer(container, 'Vulnerabilities', `Tanium vulns (got ${incoming.length} of ~${store.vulns.length})`, errors && errors.length ? errors : [{ error: 'Result count dropped — treated as truncated' }]);
     await container.items.upsert(store);
@@ -3271,6 +3273,9 @@ function computePrivRoleDue(idData) {
   }
   return { overdue, comingDue, cadence };
 }
+// Deep-link into the SPA — the app reads location.hash on load and navigates to
+// the matching "product/sub-page" (see the hash handling + navigateTo in index.html).
+function feDeepLink(baseUrl, route) { if (!baseUrl) return ''; const b = baseUrl.replace(/\/+$/, ''); return route ? `${b}#${route}` : b; }
 function buildDigestCard(overdue, comingDue, baseUrl) {
   const body = [
     { type: 'TextBlock', size: 'Large', weight: 'Bolder', text: '🔔 Privileged Access Reviews' },
@@ -3285,7 +3290,7 @@ function buildDigestCard(overdue, comingDue, baseUrl) {
     body.push({ type: 'TextBlock', wrap: true, text: comingDue.map(o => `• ${o.name} — ${o.label}`).join('\n') });
   }
   const card = { type: 'AdaptiveCard', $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', version: '1.4', body };
-  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Open review', url: baseUrl }];
+  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Open review', url: feDeepLink(baseUrl, 'identity/id-roles') }];
   return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] };
 }
 function buildDigestHtml(overdue, comingDue, baseUrl) {
@@ -3295,7 +3300,7 @@ function buildDigestHtml(overdue, comingDue, baseUrl) {
     <p>${overdue.length} overdue · ${comingDue.length} coming due.</p>
     ${overdue.length ? `<h3 style="color:#b91c1c;">Overdue (${overdue.length})</h3><ul>${li(overdue)}</ul>` : ''}
     ${comingDue.length ? `<h3 style="color:#b45309;">Coming due (${comingDue.length})</h3><ul>${li(comingDue)}</ul>` : ''}
-    ${baseUrl ? `<p><a href="${escapeHtml(baseUrl)}">Open FeatherEdge → Azure Roles</a></p>` : ''}
+    ${baseUrl ? `<p><a href="${escapeHtml(feDeepLink(baseUrl, 'identity/id-roles'))}">Open FeatherEdge → Azure Roles</a></p>` : ''}
     <hr><p style="font-size:12px;color:#888;">Automated weekly digest from FeatherEdge.</p>
   </div>`;
 }
@@ -3336,7 +3341,7 @@ function buildPrivAlertCard(additions, actor, baseUrl) {
       { type: 'TextBlock', wrap: true, text: lines }
     ]
   };
-  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Review now', url: baseUrl }];
+  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Review now', url: feDeepLink(baseUrl, 'identity/id-roles') }];
   return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] };
 }
 function buildPrivAlertHtml(additions, actor, baseUrl) {
@@ -3345,7 +3350,7 @@ function buildPrivAlertHtml(additions, actor, baseUrl) {
     <h2 style="color:#b91c1c;">🚨 New privileged role assignment</h2>
     <p>${additions.length} member(s) newly added to privileged Entra directory role(s)${actor ? ' (detected by ' + escapeHtml(actor) + ')' : ''}:</p>
     <ul>${li}</ul>
-    ${baseUrl ? `<p><a href="${escapeHtml(baseUrl)}">Review now in FeatherEdge → Azure Roles</a></p>` : ''}
+    ${baseUrl ? `<p><a href="${escapeHtml(feDeepLink(baseUrl, 'identity/id-roles'))}">Review now in FeatherEdge → Azure Roles</a></p>` : ''}
     <hr><p style="font-size:12px;color:#888;">Automated alert from FeatherEdge.</p>
   </div>`;
 }
@@ -3372,18 +3377,18 @@ async function handlePrivRoleAlert(context, req) {
 
 // Generic alert — title + lead + bullet lines → Teams card + email. Used for
 // new external guests and reusable for other event-driven alerts.
-function buildEntityAlertCard(title, lead, lines, baseUrl) {
+function buildEntityAlertCard(title, lead, lines, baseUrl, route) {
   const body = [
     { type: 'TextBlock', size: 'Large', weight: 'Bolder', color: 'Attention', text: title },
     { type: 'TextBlock', wrap: true, text: lead }
   ];
   if (lines && lines.length) body.push({ type: 'TextBlock', wrap: true, text: lines.map(l => '• ' + l).join('\n') });
   const card = { type: 'AdaptiveCard', $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', version: '1.4', body };
-  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Review now', url: baseUrl }];
+  if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Review now', url: feDeepLink(baseUrl, route) }];
   return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] };
 }
-function buildEntityAlertHtml(title, lead, lines, baseUrl) {
-  return `<div style="font-family:Segoe UI,Arial,sans-serif;"><h2 style="color:#b91c1c;">${escapeHtml(title)}</h2><p>${escapeHtml(lead)}</p>${lines && lines.length ? `<ul>${lines.map(l => '<li>' + escapeHtml(l) + '</li>').join('')}</ul>` : ''}${baseUrl ? `<p><a href="${escapeHtml(baseUrl)}">Open FeatherEdge</a></p>` : ''}<hr><p style="font-size:12px;color:#888;">Automated alert from FeatherEdge.</p></div>`;
+function buildEntityAlertHtml(title, lead, lines, baseUrl, route) {
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;"><h2 style="color:#b91c1c;">${escapeHtml(title)}</h2><p>${escapeHtml(lead)}</p>${lines && lines.length ? `<ul>${lines.map(l => '<li>' + escapeHtml(l) + '</li>').join('')}</ul>` : ''}${baseUrl ? `<p><a href="${escapeHtml(feDeepLink(baseUrl, route))}">Open FeatherEdge</a></p>` : ''}<hr><p style="font-size:12px;color:#888;">Automated alert from FeatherEdge.</p></div>`;
 }
 async function handleEntityAlert(context, req) {
   try {
@@ -3440,10 +3445,10 @@ async function handleReviewDigest(context, req) {
    ============================================================ */
 const PRIV_DORMANT = 90;
 
-async function _sendEntityAlert(title, lead, lines) {
+async function _sendEntityAlert(title, lead, lines, route) {
   const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
-  try { if (process.env.TEAMS_WORKFLOW_URL) await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, lines, baseUrl)); } catch (e) { /* non-fatal */ }
-  try { if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl)); } catch (e) { /* non-fatal */ }
+  try { if (process.env.TEAMS_WORKFLOW_URL) await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, lines, baseUrl, route)); } catch (e) { /* non-fatal */ }
+  try { if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, route)); } catch (e) { /* non-fatal */ }
 }
 
 // Append cron-detected drift to the activity-log blob so the in-app Activity
@@ -3522,7 +3527,7 @@ async function autoSyncGuests(store, now, container) {
   await recordDriftServer(container, 'Identity', 'Guest', gDrift);
   let alerted = false;
   if (newGuests.length && had && !incomplete) {
-    await _sendEntityAlert(`${newGuests.length} new external guest account(s)`, 'New B2B guest account(s) appeared on the daily sync — review external access.', newGuests.slice(0, 50).map(g => `${g.displayName} (${g.mail || g.userPrincipalName || '—'})${g.companyName ? ' · ' + g.companyName : ''}`));
+    await _sendEntityAlert(`${newGuests.length} new external guest account(s)`, 'New B2B guest account(s) appeared on the daily sync — review external access.', newGuests.slice(0, 50).map(g => `${g.displayName} (${g.mail || g.userPrincipalName || '—'})${g.companyName ? ' · ' + g.companyName : ''}`), 'identity/id-external');
     alerted = true;
   }
   return { total: incoming.length, added, updated, newGuests: newGuests.length, alerted };
