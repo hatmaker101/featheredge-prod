@@ -5392,7 +5392,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
     function recentSyncErrors(sinceMs) {
       const cut = sinceMs ? Date.now() - sinceMs : 0;
-      return (activityData.events || []).filter(e => e.action === 'Sync error' && (!cut || new Date(e.ts).getTime() >= cut))
+      return (activityData.events || []).filter(e => (e.action === 'Sync error' || (e.action || '').startsWith('Sync incomplete')) && (!cut || new Date(e.ts).getTime() >= cut))
         .sort((a, b) => new Date(b.ts) - new Date(a.ts));
     }
     async function clearSyncErrors() {
@@ -6737,6 +6737,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       memberAccounts: [],
       riskyUsers: [],
       riskDetections: [],
+      riskSyncErrors: [],
       pimDevices: null,
       pimDeviceAliases: {},
       syncHistory: [],
@@ -6803,6 +6804,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         idData.memberAccounts = idData.memberAccounts || [];
         idData.riskyUsers = idData.riskyUsers || [];
         idData.riskDetections = idData.riskDetections || [];
+        idData.riskSyncErrors = idData.riskSyncErrors || [];
         idData.pimDevices = idData.pimDevices || null;
         idData.pimDeviceAliases = idData.pimDeviceAliases || {};
         idData.syncHistory = idData.syncHistory || [];
@@ -8145,6 +8147,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
         </div>
         <div class="section-sub">Entra ID Protection — risky users and recent risk detections (impossible travel, leaked credentials, anonymous IP, etc.). Requires Entra ID P2 + <code>IdentityRiskyUser.Read.All</code>/<code>IdentityRiskEvent.Read.All</code>.${last ? ` Last synced ${fmtDateTime(last.runAt)}${last.errors ? ` · ⚠ ${last.errors} error(s)` : ''}.` : ''}</div>
+        ${(idData.riskSyncErrors || []).length ? `<div class="hh-card" style="border-left:4px solid var(--hh-danger,#dc2626);margin-bottom:12px;"><div style="font-weight:600;margin-bottom:4px;">⚠ Last sync error(s)</div><ul style="margin:0;font-size:12px;color:var(--hh-danger,#dc2626);">${idData.riskSyncErrors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}</ul><div style="font-size:11px;color:var(--hh-text-light);margin-top:6px;">A 403 usually means the permission isn't consented (or the tenant lacks Entra ID P2); a partial error keeps the other list's data intact.</div></div>` : ''}
         ${users.length === 0 && det.length === 0
           ? `<div class="hh-card" style="margin-top:12px;">No identity-risk data yet. Click <strong>Sync Identity Risk</strong>. If it reports errors, the app registration needs ID Protection permissions (P2) consented.</div>`
           : `

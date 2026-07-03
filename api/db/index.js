@@ -3771,6 +3771,7 @@ async function autoSyncIdentityRisk(store, now, container) {
   // Only replace a list if its fetch succeeded (don't wipe on a 403/transient).
   if (rawUsers !== null) store.riskyUsers = riskyUsers;
   if (rawDet !== null) store.riskDetections = riskDetections;
+  store.riskSyncErrors = (errors || []).map(e => (e.field ? e.field + ': ' : '') + e.error);
   store.syncHistory.push({ id: now + '-risk', runAt: now, triggeredBy: 'cron', kind: 'risk', total: (store.riskyUsers || []).length, errors: (errors || []).length });
   const active = (store.riskyUsers || []).filter(u => !/remediated|dismissed/i.test(u.riskState));
   const high = active.filter(u => /high/i.test(u.riskLevel));
