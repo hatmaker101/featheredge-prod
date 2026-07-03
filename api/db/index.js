@@ -3759,7 +3759,7 @@ async function fetchIdentityRisk() {
   const errors = [];
   const get = async (field, url) => { try { return await graphGetAllPages(token, url); } catch (e) { errors.push({ field, error: e.message }); return null; } };
   const rawUsers = await get('riskyUsers', 'https://graph.microsoft.com/v1.0/identityProtection/riskyUsers?$select=id,userPrincipalName,userDisplayName,riskLevel,riskState,riskDetail,riskLastUpdatedDateTime&$top=500');
-  const rawDet = await get('riskDetections', 'https://graph.microsoft.com/v1.0/identityProtection/riskDetections?$select=id,userPrincipalName,userDisplayName,riskEventType,riskType,riskLevel,riskState,activity,ipAddress,detectedDateTime,location&$top=200');
+  const rawDet = await get('riskDetections', 'https://graph.microsoft.com/v1.0/identityProtection/riskDetections?$select=id,userPrincipalName,userDisplayName,riskEventType,riskLevel,riskState,activity,ipAddress,detectedDateTime,location&$top=200');
   const loc = l => l ? [l.city, l.state, l.countryOrRegion].filter(Boolean).join(', ') : '';
   const riskyUsers = (rawUsers || []).map(u => ({ id: u.id, upn: u.userPrincipalName || '', name: u.userDisplayName || '', riskLevel: u.riskLevel || 'none', riskState: u.riskState || '', riskDetail: u.riskDetail || '', updatedAt: u.riskLastUpdatedDateTime || '' }));
   const riskDetections = (rawDet || []).map(d => ({ id: d.id, upn: d.userPrincipalName || '', name: d.userDisplayName || '', riskType: d.riskEventType || d.riskType || '', riskLevel: d.riskLevel || 'none', riskState: d.riskState || '', activity: d.activity || '', ip: d.ipAddress || '', at: d.detectedDateTime || '', location: loc(d.location) }))
