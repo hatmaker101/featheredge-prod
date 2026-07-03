@@ -3214,17 +3214,17 @@ async function handleVulnMitigation(context, req) {
    (TANIUM_PATCH_QUERY), tolerant normalizer, cursor pagination.
    Stored in the 'patch-data' Cosmos blob.
    ============================================================ */
-const TANIUM_DEFAULT_PATCH_QUERY = `query PatchesByEndpoint($first: Int = 100, $after: Cursor) {
-  endpoints(first: $first, after: $after) {
+// Patch applicability comes from a Tanium sensor reading (columns/values), scoped
+// to a computer group ($cg). Set the group via TANIUM_PATCH_CG (or TANIUM_PATCH_VARS
+// JSON, e.g. {"cg":"All Computers"}). The flattener zips columns→rows per endpoint.
+const TANIUM_DEFAULT_PATCH_QUERY = `query PatchApplicability($cg: String!, $first: Int = 500, $after: Cursor) {
+  endpoints(filter: {memberOf: {name: $cg}}, first: $first, after: $after) {
     edges {
       node {
-        id
+        computerID
         name
-        patches {
-          title
-          severity
-          status
-          releaseDate
+        sensorReadings(sensors: [{name: "Patch - Patch List Applicability"}]) {
+          columns { name values }
         }
       }
     }
@@ -3232,19 +3232,27 @@ const TANIUM_DEFAULT_PATCH_QUERY = `query PatchesByEndpoint($first: Int = 100, $
   }
 }`;
 
+// Base GraphQL variables for the patch query — the computer group ($cg) plus any
+// extras. TANIUM_PATCH_CG sets cg; TANIUM_PATCH_VARS (JSON) can set/override more.
+function _taniumPatchVars() {
+  let v = {};
+  try { v = JSON.parse(process.env.TANIUM_PATCH_VARS || '{}'); } catch (e) { v = {}; }
+  if (process.env.TANIUM_PATCH_CG && v.cg == null) v.cg = process.env.TANIUM_PATCH_CG;
+  return v;
+}
 function normalizeTaniumPatch(row) {
   const g = (...keys) => { for (const k of keys) if (row[k] != null && row[k] !== '') return row[k]; return undefined; };
-  const title = String(g('title', 'name', 'summary', 'bulletinTitle') || '').slice(0, 300);
-  const patchId = String(g('patchId', 'kbArticle', 'kbArticles', 'bulletinId', 'id', 'name') || title || '').trim();
+  const title = String(g('title', 'name', 'summary', 'bulletinTitle', 'Patch List Name', 'Patch List', 'Title', 'Patch Name', 'Patch') || '').slice(0, 300);
+  const patchId = String(g('patchId', 'kbArticle', 'kbArticles', 'bulletinId', 'id', 'name', 'KB Article', 'Bulletin ID', 'Patch List Name', 'Patch List', 'Patch') || title || '').trim();
   const host = g('host', 'hostname', 'computerName', 'endpointName', 'name');
-  const cveRaw = g('cveIds', 'cves', 'cveId');
+  const cveRaw = g('cveIds', 'cves', 'cveId', 'CVE', 'CVEs');
   return {
     patchId,
     title: title || patchId,
-    severity: taniumNormalizeSeverity(g('severity', 'severityLevel', 'classification'), null),
-    classification: String(g('classification', 'category', 'type', 'msrcSeverity') || ''),
-    status: String(g('status', 'state', 'patchStatus') || '').trim(),
-    releaseDate: g('releaseDate', 'releasedDate', 'datePublished', 'published'),
+    severity: taniumNormalizeSeverity(g('severity', 'severityLevel', 'classification', 'Severity'), null),
+    classification: String(g('classification', 'category', 'type', 'msrcSeverity', 'Classification', 'Category') || ''),
+    status: String(g('status', 'state', 'patchStatus', 'Status', 'Applicability', 'Applicable', 'State') || '').trim(),
+    releaseDate: g('releaseDate', 'releasedDate', 'datePublished', 'published', 'Release Date', 'Released'),
     host: host ? String(host) : '',
     cves: Array.isArray(cveRaw) ? cveRaw.map(String) : (cveRaw ? [String(cveRaw)] : [])
   };
@@ -3258,9 +3266,20 @@ function taniumFlattenPatches(payload) {
   const asList = a => Array.isArray(a) ? a : (a && Array.isArray(a.edges) ? a.edges.map(e => (e && e.node) ? e.node : e) : null);
   const tryNode = n => {
     if (!n || typeof n !== 'object') return false;
+    const host = n.name || n.hostname || n.computerName || n.computerID || n.id || '';
+    // Sensor-reading shape: node.sensorReadings(.columns[{name,values[]}]) — zip
+    // the parallel value arrays into one row per patch, keyed by column name.
+    const sr = n.sensorReadings;
+    const srObj = Array.isArray(sr) ? sr[0] : sr;
+    const cols = srObj && Array.isArray(srObj.columns) ? srObj.columns : null;
+    if (cols) {
+      const nRows = cols.reduce((m, c) => Math.max(m, (c.values || []).length), 0);
+      for (let i = 0; i < nRows; i++) { const row = { host, computerID: n.computerID }; for (const col of cols) row[col.name] = (col.values || [])[i]; rows.push(row); }
+      return true;
+    }
+    // Object-array shape: node.patches / applicablePatches / etc.
     const list = asList(n.patches || n.patchStatus || n.patchListItems || n.missingPatches);
     if (!Array.isArray(list)) return false;
-    const host = n.name || n.hostname || n.computerName || n.id || '';
     for (const p of list) { if (p && typeof p === 'object') rows.push({ ...p, host }); }
     return true;
   };
@@ -3280,12 +3299,14 @@ async function fetchTaniumPatches() {
   const url = taniumEndpoint();
   const query = process.env.TANIUM_PATCH_QUERY || TANIUM_DEFAULT_PATCH_QUERY;
   const PAGE = parseInt(process.env.TANIUM_PAGE_SIZE || '1000', 10);
-  const supportsAfter = /\$after\b/.test(query);
+  const supportsFirst = /\$first\b/.test(query), supportsAfter = /\$after\b/.test(query);
+  const baseVars = _taniumPatchVars();
   const errors = [];
   const byId = new Map();
   let after = null, pages = 0; const maxPages = 50;
   while (pages < maxPages) {
-    const variables = { first: PAGE };
+    const variables = { ...baseVars };
+    if (supportsFirst) variables.first = PAGE;
     if (after && supportsAfter) variables.after = after;
     const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables }), { 'session': token }, 90);
     if (res.status !== 200) throw new Error('Tanium ' + res.status + ': ' + (res.body || '').slice(0, 300));
@@ -3354,7 +3375,8 @@ async function handleTaniumPatchTest(context) {
     if (!base || !token) { send({ ok: false, config, error: 'Set TANIUM_BASE_URL and TANIUM_API_TOKEN in app settings first.' }); return; }
     const url = taniumEndpoint();
     const query = process.env.TANIUM_PATCH_QUERY || TANIUM_DEFAULT_PATCH_QUERY;
-    const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables: { first: 50 } }), { 'session': token }, 60);
+    const vars = _taniumPatchVars(); if (/\$first\b/.test(query)) vars.first = 50;
+    const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables: vars }), { 'session': token }, 60);
     let payload = null, parseError = null;
     try { payload = JSON.parse(res.body); } catch (e) { parseError = 'Tanium response was not JSON'; }
     const graphqlErrors = (payload && payload.errors) ? payload.errors.map(e => e.message || JSON.stringify(e)) : [];
