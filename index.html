@@ -8111,6 +8111,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
     /* ---- Identity Risk (Entra ID Protection) ---- */
     let idRiskFilter = { level: '', activeOnly: true };
+    let idRiskExpanded = new Set(); // group indices expanded to show individual timestamps
+    function _riskSig(d) { return [d.upn, d.riskType, d.riskLevel, d.ip, d.location, d.activity].join('|'); }
+    function toggleIdRiskGroup(i) { if (idRiskExpanded.has(i)) idRiskExpanded.delete(i); else idRiskExpanded.add(i); renderIdRiskPage(document.getElementById('idPageContent')); }
     function _riskBadge(l) { l = (l || '').toLowerCase(); const cls = l === 'high' ? 'hh-badge-danger' : l === 'medium' ? 'hh-badge-warning' : l === 'low' ? 'hh-badge-info' : 'hh-badge-neutral'; return `<span class="hh-badge ${cls}">${escapeHtml(l || 'none')}</span>`; }
     async function syncIdentityRisk() {
       const btn = document.getElementById('idRiskSyncBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
@@ -8125,6 +8128,18 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderIdRiskPage(c) {
       const users = (idData.riskyUsers || []);
       const det = (idData.riskDetections || []);
+      // Collapse repeated detections (same user/type/risk/ip/location/activity)
+      // into one row: latest occurrence + count + first/last-seen span.
+      const _dg = new Map();
+      for (const d of det) { // det is pre-sorted newest-first
+        const sig = _riskSig(d);
+        let g = _dg.get(sig);
+        if (!g) { g = { ...d, sig, count: 0, firstAt: d.at, lastAt: d.at }; _dg.set(sig, g); }
+        g.count++;
+        if (d.at && d.at > g.lastAt) g.lastAt = d.at;
+        if (d.at && (!g.firstAt || d.at < g.firstAt)) g.firstAt = d.at;
+      }
+      const detGroups = [..._dg.values()].sort((a, b) => (b.lastAt || '').localeCompare(a.lastAt || ''));
       const rank = { high: 3, medium: 2, low: 1, none: 0 };
       const shownUsers = users.filter(u => {
         if (idRiskFilter.activeOnly && /remediated|dismissed/i.test(u.riskState)) return false;
@@ -8161,17 +8176,20 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               <td style="font-size:12px;">${escapeHtml((u.riskDetail && u.riskDetail !== 'none') ? u.riskDetail : '—')}</td>
               <td style="font-size:12px;">${u.updatedAt ? fmtDate(u.updatedAt) : '—'}</td>
             </tr>`).join('')}</tbody></table></div>`}
-          <div style="font-weight:600;margin:18px 0 6px;">Recent detections (${Math.min(det.length, 100)})</div>
-          ${det.length === 0 ? '<div class="hh-card">None.</div>' : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
+          <div style="font-weight:600;margin:18px 0 6px;">Recent detections (${detGroups.length} unique${det.length !== detGroups.length ? ` · ${det.length} total` : ''})</div>
+          ${detGroups.length === 0 ? '<div class="hh-card">None.</div>' : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
             <thead><tr><th>User</th><th>Type</th><th>Risk</th><th>Activity</th><th>IP</th><th>Location</th><th>Detected</th></tr></thead>
-            <tbody>${det.slice(0, 100).map(d => `<tr>
-              <td>${escapeHtml(d.name || d.upn || '—')}</td>
-              <td style="font-size:12px;">${escapeHtml(d.riskType || '—')}</td>
-              <td>${_riskBadge(d.riskLevel)}</td>
-              <td style="font-size:12px;">${escapeHtml(d.activity || '—')}</td>
-              <td style="font-size:12px;">${escapeHtml(d.ip || '—')}</td>
-              <td style="font-size:12px;">${escapeHtml(d.location || '—')}</td>
-              <td style="font-size:12px;white-space:nowrap;">${d.at ? fmtDateTime(d.at) : '—'}</td>
+            <tbody>${detGroups.slice(0, 200).map((g, i) => `<tr>
+              <td>${escapeHtml(g.name || g.upn || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml(g.riskType || '—')}</td>
+              <td>${_riskBadge(g.riskLevel)}</td>
+              <td style="font-size:12px;">${escapeHtml(g.activity || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml(g.ip || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml(g.location || '—')}</td>
+              <td style="font-size:12px;white-space:nowrap;">${g.lastAt ? fmtDateTime(g.lastAt) : '—'}${g.count > 1 ? `
+                <button class="hh-btn hh-btn-sm" style="margin-left:4px;" title="Show all ${g.count} occurrences" onclick="toggleIdRiskGroup(${i})">×${g.count} ${idRiskExpanded.has(i) ? '▾' : '▸'}</button>
+                <div style="font-size:10px;color:var(--hh-text-light);">${g.count} events · first ${fmtDate(g.firstAt)}</div>
+                ${idRiskExpanded.has(i) ? `<div style="margin-top:4px;max-height:160px;overflow:auto;border-left:2px solid var(--hh-border-light,#eee);padding-left:6px;">${det.filter(d => _riskSig(d) === g.sig).map(d => `<div>${d.at ? fmtDateTime(d.at) : '—'}</div>`).join('')}</div>` : ''}` : ''}</td>
             </tr>`).join('')}</tbody></table></div>`}`}`;
     }
 
