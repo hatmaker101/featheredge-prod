@@ -4295,8 +4295,8 @@
         ${r.parseError ? `<div style="font-size:12px;color:var(--hh-danger);margin-top:6px;">${escapeHtml(r.parseError)}</div>` : ''}${errs}${norm}${raw}${body}</div>`;
     }
     function exportPatchCsv() {
-      const rows = (patchData.patches || []).map(p => [p.patchId, p.title, p.severity, p.classification, p.status, p.affectedHostCount, (p.sampleHosts || []).slice(0, 10).join('; ') + (p.affectedHostCount > Math.min(10, (p.sampleHosts || []).length) ? ' …' : ''), p.releaseDate ? fmtDate(p.releaseDate) : '', (p.cves || []).join('; ')]);
-      downloadCsv('patch-compliance-' + _csvDate() + '.csv', ['Patch', 'Title', 'Severity', 'Classification', 'Status', 'Missing Hosts', 'Host List', 'Release Date', 'CVEs'], rows);
+      const rows = (patchData.patches || []).map(p => [p.patchId, p.title, p.product || '', p.severity, p.classification, p.status, p.affectedHostCount, (p.sampleHosts || []).slice(0, 10).join('; ') + (p.affectedHostCount > Math.min(10, (p.sampleHosts || []).length) ? ' …' : ''), p.releaseDate ? fmtDate(p.releaseDate) : '', (p.cves || []).join('; ')]);
+      downloadCsv('patch-compliance-' + _csvDate() + '.csv', ['Patch', 'Title', 'Product', 'Severity', 'Classification', 'Status', 'Missing Hosts', 'Host List', 'Release Date', 'CVEs'], rows);
     }
     function setPatchSort(col) { if (patchFilter.sort === col) patchFilter.dir *= -1; else { patchFilter.sort = col; patchFilter.dir = (col === 'title' || col === 'status') ? 1 : -1; } renderVulnPatches(document.getElementById('vulnPageContent')); }
     function renderVulnPatches(c) {
@@ -4330,7 +4330,7 @@
           : rows.length === 0 ? `<div class="hh-card" style="margin-top:12px;">No patches match the filter.</div>` : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
           <thead><tr>${th('Patch', 'title')}${th('Severity', 'severity')}<th>Classification</th>${th('Status', 'status')}${th('Missing on', 'affectedHostCount')}<th>Hosts</th>${th('Released', 'releaseDate')}<th>CVEs</th></tr></thead>
           <tbody>${rows.map(p => `<tr>
-            <td><strong>${escapeHtml(p.patchId || '')}</strong>${p.title && p.title !== p.patchId ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(p.title.slice(0, 110))}</div>` : ''}</td>
+            <td><strong>${escapeHtml(p.patchId || '')}</strong>${p.title && p.title !== p.patchId ? `<div style="color:var(--hh-text-light);max-width:300px;">${escapeHtml(p.title.slice(0, 120))}</div>` : ''}${p.product ? `<div style="font-size:11px;color:var(--hh-text-light);">${escapeHtml(p.product)}</div>` : ''}</td>
             <td>${vulnSevBadge(p.severity)}</td>
             <td style="font-size:12px;">${escapeHtml(p.classification || '—')}</td>
             <td style="font-size:12px;">${escapeHtml(p.status || '—')}</td>

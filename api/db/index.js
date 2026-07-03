@@ -2730,8 +2730,8 @@ const TANIUM_SLA = {
 function taniumNormalizeSeverity(s, cvss) {
   const t = String(s == null ? '' : s).toLowerCase();
   if (t.includes('crit')) return 'Critical';
-  if (t.includes('high')) return 'High';
-  if (t.includes('med')) return 'Medium';
+  if (t.includes('high') || t.includes('important')) return 'High';   // MS: Important ≈ High
+  if (t.includes('med') || t.includes('moderate')) return 'Medium';   // MS: Moderate ≈ Medium
   if (t.includes('low')) return 'Low';
   if (t.includes('info') || t.includes('none')) return 'Informational';
   const n = parseFloat(cvss != null ? cvss : s);
@@ -3242,19 +3242,21 @@ function _taniumPatchVars() {
 }
 function normalizeTaniumPatch(row) {
   const g = (...keys) => { for (const k of keys) if (row[k] != null && row[k] !== '') return row[k]; return undefined; };
-  const title = String(g('title', 'name', 'summary', 'bulletinTitle', 'Patch List Name', 'Patch List', 'Title', 'Patch Name', 'Patch') || '').slice(0, 300);
-  const patchId = String(g('patchId', 'kbArticle', 'kbArticles', 'bulletinId', 'id', 'name', 'KB Article', 'Bulletin ID', 'Patch List Name', 'Patch List', 'Patch') || title || '').trim();
+  const title = String(g('title', 'Title', 'name', 'summary', 'bulletinTitle', 'Patch List Name', 'Patch Name', 'Patch') || '').slice(0, 300);
+  const patchId = String(g('patchId', 'KB Articles', 'kbArticles', 'kbArticle', 'KB Article', 'bulletinId', 'Bulletin ID', 'id', 'name') || title || '').trim();
   const host = g('host', 'hostname', 'computerName', 'endpointName', 'name');
-  const cveRaw = g('cveIds', 'cves', 'cveId', 'CVE', 'CVEs');
+  const cveRaw = g('cveIds', 'cves', 'cveId', 'CVE IDs', 'CVE', 'CVEs');
+  const cves = Array.isArray(cveRaw) ? cveRaw.map(String) : (cveRaw ? String(cveRaw).split(/[,;\s]+/).filter(x => /^cve-/i.test(x)) : []);
   return {
     patchId,
     title: title || patchId,
-    severity: taniumNormalizeSeverity(g('severity', 'severityLevel', 'classification', 'Severity'), null),
-    classification: String(g('classification', 'category', 'type', 'msrcSeverity', 'Classification', 'Category') || ''),
-    status: String(g('status', 'state', 'patchStatus', 'Status', 'Applicability', 'Applicable', 'State') || '').trim(),
-    releaseDate: g('releaseDate', 'releasedDate', 'datePublished', 'published', 'Release Date', 'Released'),
+    severity: taniumNormalizeSeverity(g('severity', 'Severity', 'severityLevel', 'classification'), null),
+    classification: String(g('classification', 'Classification', 'category', 'type', 'msrcSeverity', 'Category') || ''),
+    status: String(g('status', 'Install Status', 'state', 'patchStatus', 'Status', 'Applicability', 'Applicable', 'State') || '').trim(),
+    releaseDate: g('releaseDate', 'Release Date', 'releasedDate', 'datePublished', 'published', 'Released'),
+    product: String(g('product', 'Product', 'OS Type') || ''),
     host: host ? String(host) : '',
-    cves: Array.isArray(cveRaw) ? cveRaw.map(String) : (cveRaw ? [String(cveRaw)] : [])
+    cves
   };
 }
 
@@ -3316,14 +3318,19 @@ async function fetchTaniumPatches() {
     for (const r of taniumFlattenPatches(payload)) {
       const p = normalizeTaniumPatch(r);
       if (!p.patchId) continue;
+      // Compliance = gaps only: skip already-installed and not-applicable rows
+      // (override with TANIUM_PATCH_INCLUDE_ALL=1 to keep everything).
+      const st = (p.status || '').toLowerCase();
+      if (!process.env.TANIUM_PATCH_INCLUDE_ALL && (st === 'installed' || st.includes('not applicable'))) continue;
       const ex = byId.get(p.patchId);
       if (ex) {
         if (p.host) { ex.affectedHostCount++; if (!ex.sampleHosts.includes(p.host) && ex.sampleHosts.length < VULN_MAX_HOSTS) ex.sampleHosts.push(p.host); }
         if (p.cves.length) ex.cves = [...new Set([...ex.cves, ...p.cves])].slice(0, 50);
         if (!ex.releaseDate && p.releaseDate) ex.releaseDate = p.releaseDate;
+        if (!ex.product && p.product) ex.product = p.product;
         if ((!ex.severity || ex.severity === 'Informational') && p.severity) ex.severity = p.severity;
       } else {
-        byId.set(p.patchId, { patchId: p.patchId, title: p.title, severity: p.severity, classification: p.classification, status: p.status, releaseDate: p.releaseDate, cves: p.cves, affectedHostCount: p.host ? 1 : 0, sampleHosts: p.host ? [p.host] : [] });
+        byId.set(p.patchId, { patchId: p.patchId, title: p.title, severity: p.severity, classification: p.classification, status: p.status, releaseDate: p.releaseDate, product: p.product, cves: p.cves, affectedHostCount: p.host ? 1 : 0, sampleHosts: p.host ? [p.host] : [] });
       }
     }
     pages++;
