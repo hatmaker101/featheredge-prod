@@ -49,4 +49,5 @@ jobs:
           call "identity-auto-sync&which=risk";      sleep $STAGGER
           call "labels-auto-sync";                  sleep $STAGGER
           call "tanium-sync";                       sleep $STAGGER
+          call "tanium-patch-sync";                 sleep $STAGGER
           call "storage-check"

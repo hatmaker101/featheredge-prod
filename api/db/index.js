@@ -3208,6 +3208,170 @@ async function handleVulnMitigation(context, req) {
   } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
 }
 
+/* ============================================================
+   TANIUM PATCH COMPLIANCE — missing/applicable patches per endpoint,
+   aggregated per patch. Mirrors the vuln pattern: configurable query
+   (TANIUM_PATCH_QUERY), tolerant normalizer, cursor pagination.
+   Stored in the 'patch-data' Cosmos blob.
+   ============================================================ */
+const TANIUM_DEFAULT_PATCH_QUERY = `query PatchesByEndpoint($first: Int = 100, $after: Cursor) {
+  endpoints(first: $first, after: $after) {
+    edges {
+      node {
+        id
+        name
+        patches {
+          title
+          severity
+          status
+          releaseDate
+        }
+      }
+    }
+    pageInfo { hasNextPage endCursor }
+  }
+}`;
+
+function normalizeTaniumPatch(row) {
+  const g = (...keys) => { for (const k of keys) if (row[k] != null && row[k] !== '') return row[k]; return undefined; };
+  const title = String(g('title', 'name', 'summary', 'bulletinTitle') || '').slice(0, 300);
+  const patchId = String(g('patchId', 'kbArticle', 'kbArticles', 'bulletinId', 'id', 'name') || title || '').trim();
+  const host = g('host', 'hostname', 'computerName', 'endpointName', 'name');
+  const cveRaw = g('cveIds', 'cves', 'cveId');
+  return {
+    patchId,
+    title: title || patchId,
+    severity: taniumNormalizeSeverity(g('severity', 'severityLevel', 'classification'), null),
+    classification: String(g('classification', 'category', 'type', 'msrcSeverity') || ''),
+    status: String(g('status', 'state', 'patchStatus') || '').trim(),
+    releaseDate: g('releaseDate', 'releasedDate', 'datePublished', 'published'),
+    host: host ? String(host) : '',
+    cves: Array.isArray(cveRaw) ? cveRaw.map(String) : (cveRaw ? [String(cveRaw)] : [])
+  };
+}
+
+// Flatten endpoint-centric patch responses to one row per (endpoint, patch),
+// attaching the hostname. Falls back to the generic extractor otherwise.
+function taniumFlattenPatches(payload) {
+  const root = (payload && payload.data) || payload || {};
+  const rows = [];
+  const asList = a => Array.isArray(a) ? a : (a && Array.isArray(a.edges) ? a.edges.map(e => (e && e.node) ? e.node : e) : null);
+  const tryNode = n => {
+    if (!n || typeof n !== 'object') return false;
+    const list = asList(n.patches || n.patchStatus || n.patchListItems || n.missingPatches);
+    if (!Array.isArray(list)) return false;
+    const host = n.name || n.hostname || n.computerName || n.id || '';
+    for (const p of list) { if (p && typeof p === 'object') rows.push({ ...p, host }); }
+    return true;
+  };
+  const visit = (v, d) => {
+    if (!v || d > 8) return;
+    if (Array.isArray(v)) { for (const x of v) visit((x && x.node) ? x.node : x, d + 1); return; }
+    if (typeof v === 'object') { if (!tryNode(v)) for (const k of Object.keys(v)) visit(v[k], d + 1); }
+  };
+  visit(root, 0);
+  return rows.length ? rows : taniumExtractRows(payload);
+}
+
+async function fetchTaniumPatches() {
+  const base = (process.env.TANIUM_BASE_URL || '').replace(/\/+$/, '');
+  const token = process.env.TANIUM_API_TOKEN;
+  if (!base || !token) throw new Error('Tanium not configured — set TANIUM_BASE_URL and TANIUM_API_TOKEN');
+  const url = taniumEndpoint();
+  const query = process.env.TANIUM_PATCH_QUERY || TANIUM_DEFAULT_PATCH_QUERY;
+  const PAGE = parseInt(process.env.TANIUM_PAGE_SIZE || '1000', 10);
+  const supportsAfter = /\$after\b/.test(query);
+  const errors = [];
+  const byId = new Map();
+  let after = null, pages = 0; const maxPages = 50;
+  while (pages < maxPages) {
+    const variables = { first: PAGE };
+    if (after && supportsAfter) variables.after = after;
+    const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables }), { 'session': token }, 90);
+    if (res.status !== 200) throw new Error('Tanium ' + res.status + ': ' + (res.body || '').slice(0, 300));
+    let payload;
+    try { payload = JSON.parse(res.body); } catch (e) { throw new Error('Tanium response not JSON'); }
+    if (payload.errors && payload.errors.length) { for (const e of payload.errors) errors.push({ error: e.message || JSON.stringify(e) }); break; }
+    for (const r of taniumFlattenPatches(payload)) {
+      const p = normalizeTaniumPatch(r);
+      if (!p.patchId) continue;
+      const ex = byId.get(p.patchId);
+      if (ex) {
+        if (p.host) { ex.affectedHostCount++; if (!ex.sampleHosts.includes(p.host) && ex.sampleHosts.length < VULN_MAX_HOSTS) ex.sampleHosts.push(p.host); }
+        if (p.cves.length) ex.cves = [...new Set([...ex.cves, ...p.cves])].slice(0, 50);
+        if (!ex.releaseDate && p.releaseDate) ex.releaseDate = p.releaseDate;
+        if ((!ex.severity || ex.severity === 'Informational') && p.severity) ex.severity = p.severity;
+      } else {
+        byId.set(p.patchId, { patchId: p.patchId, title: p.title, severity: p.severity, classification: p.classification, status: p.status, releaseDate: p.releaseDate, cves: p.cves, affectedHostCount: p.host ? 1 : 0, sampleHosts: p.host ? [p.host] : [] });
+      }
+    }
+    pages++;
+    const pi = taniumFindPageInfo(payload);
+    if (supportsAfter && pi && pi.hasNextPage && pi.endCursor) { after = pi.endCursor; continue; }
+    if (pi && pi.hasNextPage) errors.push({ error: `Only the first page of endpoints was read — the query has no $after, so the rest of the fleet was not pulled. Add $after/after: to paginate.` });
+    break;
+  }
+  if (pages >= maxPages) errors.push({ error: `Pagination cap reached (${maxPages} pages).` });
+  return { patches: [...byId.values()], errors };
+}
+
+// Patch data is inventory (no per-item review state to preserve), so a clean
+// run replaces wholesale; an incomplete run keeps prior data (no wipe).
+function mergeTaniumPatches(store, incoming, errors, now, triggeredBy) {
+  const fetchErrors = errors || [];
+  const prevCount = (store.patches || []).length;
+  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
+  if (!incomplete) store.patches = incoming.map(p => ({ ...p, lastSyncedAt: now }));
+  store.syncHistory = store.syncHistory || [];
+  store.syncHistory.push({ id: now + '-patch', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, errors: fetchErrors.length, deferred: incomplete || undefined });
+  if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);
+  return { total: incoming.length, incomplete };
+}
+
+async function handleTaniumPatchSync(context, req) {
+  const { container, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  try {
+    const triggeredBy = req.headers['x-ms-client-principal'] ? 'sso-user' : 'cron';
+    let store = await loadStore(container, 'patch-data');
+    if (!store) store = { id: 'patch-data' };
+    store.id = 'patch-data'; store.patches = store.patches || []; store.syncHistory = store.syncHistory || [];
+    const { patches, errors } = await fetchTaniumPatches();
+    const now = new Date().toISOString();
+    const r = mergeTaniumPatches(store, patches, errors, now, triggeredBy);
+    if (r.incomplete) await logSyncIncompleteServer(container, 'Patches', `Tanium patches (got ${patches.length} of ~${store.patches.length})`, errors && errors.length ? errors : [{ error: 'Result count dropped — treated as truncated' }]);
+    await container.items.upsert(store);
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fetched: patches.length, ...r, errors: (errors || []).length, syncedAt: now }) };
+  } catch (e) { context.log.error('tanium-patch-sync failed:', e.message); context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
+}
+
+async function handleTaniumPatchTest(context) {
+  const base = (process.env.TANIUM_BASE_URL || '').replace(/\/+$/, '');
+  const token = process.env.TANIUM_API_TOKEN;
+  const config = { hasBaseUrl: !!base, hasToken: !!token, usingDefaultQuery: !process.env.TANIUM_PATCH_QUERY };
+  const send = obj => { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) }; };
+  try {
+    if (!base || !token) { send({ ok: false, config, error: 'Set TANIUM_BASE_URL and TANIUM_API_TOKEN in app settings first.' }); return; }
+    const url = taniumEndpoint();
+    const query = process.env.TANIUM_PATCH_QUERY || TANIUM_DEFAULT_PATCH_QUERY;
+    const res = await curlPostJsonHeaders(url, JSON.stringify({ query, variables: { first: 50 } }), { 'session': token }, 60);
+    let payload = null, parseError = null;
+    try { payload = JSON.parse(res.body); } catch (e) { parseError = 'Tanium response was not JSON'; }
+    const graphqlErrors = (payload && payload.errors) ? payload.errors.map(e => e.message || JSON.stringify(e)) : [];
+    const rows = payload ? taniumFlattenPatches(payload) : [];
+    const ids = new Set();
+    for (const r of rows) { const p = normalizeTaniumPatch(r).patchId; if (p) ids.add(p); }
+    const pi = payload ? taniumFindPageInfo(payload) : null;
+    send({
+      ok: res.status === 200 && graphqlErrors.length === 0 && rows.length > 0 && ids.size > 0,
+      config, endpoint: url, httpStatus: res.status, parseError, graphqlErrors,
+      rowCount: rows.length, distinctPatches: ids.size, hasNextPage: pi ? !!pi.hasNextPage : undefined,
+      sampleRaw: rows.slice(0, 2), normalizedSample: rows.slice(0, 2).map(normalizeTaniumPatch),
+      bodySnippet: (!payload && res.body) ? String(res.body).slice(0, 600) : undefined
+    });
+  } catch (e) { send({ ok: false, config, error: e.message }); }
+}
+
 // Pure merge — mirrors the client's mergeRules() in index.html.
 // Mutates store in place; returns counts.
 function mergeRulesServer(store, platform, incoming, sourceLabel, triggeredBy) {
@@ -3995,7 +4159,7 @@ function handleTokenStatus(context) {
 async function handleStorageCheck(context) {
   const { container, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
-  const ids = ['firewall-data', 'identity-data', 'identity-roles-members', 'dlp-data', 'vulnerability-data', 'purview-labels', 'genai-audit-queue', 'genai-manual-import', 'activity-log', 'posture-history'];
+  const ids = ['firewall-data', 'identity-data', 'identity-roles-members', 'dlp-data', 'vulnerability-data', 'patch-data', 'purview-labels', 'genai-audit-queue', 'genai-manual-import', 'activity-log', 'posture-history'];
   const THRESHOLD_KB = 1536; // 1.5 MB
   const sizes = [];
   for (const id of ids) {
@@ -4344,7 +4508,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'storage-check']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'tanium-patch-sync', 'storage-check']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -4453,6 +4617,14 @@ module.exports = async function (context, req) {
       }
       if (action === 'fs-ticket-status') {
         await handleFsTicketStatus(context, req);
+        return;
+      }
+      if (action === 'tanium-patch-sync') {
+        await handleTaniumPatchSync(context, req);
+        return;
+      }
+      if (action === 'tanium-patch-test') {
+        await handleTaniumPatchTest(context);
         return;
       }
       if (action === 'graph-apps') {

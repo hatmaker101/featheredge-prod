@@ -482,6 +482,7 @@
         <button class="hh-sidebar-link active" data-vulnpage="vuln-dashboard" onclick="showVulnPage('vuln-dashboard')">📊 Dashboard</button>
         <button class="hh-sidebar-link" data-vulnpage="vuln-list" onclick="showVulnPage('vuln-list')">🛠️ Vulnerabilities</button>
         <button class="hh-sidebar-link" data-vulnpage="vuln-sla" onclick="showVulnPage('vuln-sla')">⏱️ SLA Tracking</button>
+        <button class="hh-sidebar-link" data-vulnpage="vuln-patches" onclick="showVulnPage('vuln-patches')">🩹 Patch Compliance</button>
       </div>
       <div class="hh-sidebar-section">
         <div class="hh-sidebar-label">Tools</div>
@@ -4251,6 +4252,95 @@
     async function reloadVuln() { const s = await VulnStorage.load(); if (s && s.vulns !== undefined) vulnData = s; _vulnNormalizeStore(); }
     async function saveVulnData() { try { await VulnStorage.save(vulnData); } catch (e) { showToast('Failed to save vulnerability data'); throw e; } }
 
+    /* ---- Tanium Patch Compliance (patch-data blob) ---- */
+    const PATCH_DOC_NAME = 'patch-data';
+    let patchData = { patches: [], syncHistory: [], config: {} };
+    let patchFilter = { search: '', severity: '', sort: 'affectedHostCount', dir: -1 };
+    const PatchStorage = {
+      async load() { try { const r = await fetch(`/api/db?blob=${PATCH_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
+      async save(d) { const r = await fetch(`/api/db?blob=${PATCH_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }); if (!r.ok) throw new Error('Save failed: ' + r.status); }
+    };
+    async function reloadPatches() { const s = await PatchStorage.load(); if (s && s.patches !== undefined) patchData = s; patchData.patches = patchData.patches || []; patchData.syncHistory = patchData.syncHistory || []; }
+    reloadPatches();
+    async function syncPatches() {
+      const btn = document.getElementById('patchSyncBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing Tanium patch compliance…');
+      try {
+        const res = await fetch('/api/db?action=tanium-patch-sync');
+        let r = {}; try { r = await res.json(); } catch (e) {}
+        if (!res.ok) throw new Error(r.error || 'HTTP ' + res.status);
+        await reloadPatches(); showVulnPage('vuln-patches');
+        showToast(`Patches synced: ${r.fetched} patch(es)${r.errors ? ` · ${r.errors} error(s)` : ''}${r.deferred ? ' (partial — kept prior)' : ''}.`);
+      } catch (e) { console.error(e); showToast('Patch sync failed — ' + e.message); }
+      finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Patches'; } }
+    }
+    async function testTaniumPatch() {
+      const out = document.getElementById('patchTestResult');
+      if (out) out.innerHTML = '<div style="font-size:13px;color:var(--hh-text-light);">⏳ Testing (no data saved)…</div>';
+      try { const r = await (await fetch('/api/db?action=tanium-patch-test')).json(); if (out) out.innerHTML = renderPatchTestResult(r); }
+      catch (e) { if (out) out.innerHTML = `<div class="hh-card" style="border-left:4px solid var(--hh-danger);">Test failed — ${escapeHtml(e.message)}</div>`; }
+    }
+    function renderPatchTestResult(r) {
+      const cfg = r.config || {};
+      const flag = (ok, label) => `<span class="hh-badge ${ok ? 'hh-badge-success' : 'hh-badge-danger'}" style="font-size:11px;">${ok ? '✓' : '✗'} ${label}</span>`;
+      const banner = r.ok
+        ? `<div style="padding:8px 10px;background:rgba(22,163,74,0.10);border:1px solid #16a34a;border-radius:6px;font-weight:600;">✓ Connection OK — ${r.distinctPatches} distinct patch(es) from ${r.rowCount} row(s).</div>`
+        : `<div style="padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-weight:600;">✗ ${escapeHtml(r.error || 'Test failed — see details.')}</div>`;
+      const errs = (r.graphqlErrors && r.graphqlErrors.length) ? `<div style="margin-top:8px;"><strong>GraphQL errors:</strong><ul style="margin:4px 0;">${r.graphqlErrors.slice(0, 5).map(e => `<li style="color:var(--hh-danger);font-size:12px;">${escapeHtml(e)}</li>`).join('')}</ul></div>` : '';
+      const norm = (r.normalizedSample && r.normalizedSample.length) ? `<div style="margin-top:8px;"><strong>Normalized sample:</strong><table class="hh-table" style="font-size:12px;margin-top:4px;"><thead><tr><th>Patch</th><th>Severity</th><th>Status</th><th>Host</th></tr></thead><tbody>${r.normalizedSample.map(p => `<tr><td>${escapeHtml(p.patchId || '(none)')}</td><td>${escapeHtml(p.severity || '')}</td><td>${escapeHtml(p.status || '')}</td><td>${escapeHtml(p.host || '')}</td></tr>`).join('')}</tbody></table>${r.normalizedSample.some(p => !p.patchId) ? '<div style="font-size:12px;color:#b45309;">⚠ A row has no patch id — adjust the query field names.</div>' : ''}</div>` : '';
+      const raw = (r.sampleRaw && r.sampleRaw.length) ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12px;">Raw sample row</summary><pre style="font-size:11px;overflow:auto;max-height:240px;background:var(--hh-bg-subtle,#f6f8fa);padding:8px;border-radius:6px;">${escapeHtml(JSON.stringify(r.sampleRaw[0], null, 2))}</pre></details>` : '';
+      const body = r.bodySnippet ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12px;">Raw response (not JSON)</summary><pre style="font-size:11px;overflow:auto;max-height:200px;">${escapeHtml(r.bodySnippet)}</pre></details>` : '';
+      return `<div class="hh-card" style="border-left:4px solid ${r.ok ? '#16a34a' : 'var(--hh-danger)'};">${banner}
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">${flag(cfg.hasBaseUrl, 'Base URL')} ${flag(cfg.hasToken, 'API token')} ${cfg.usingDefaultQuery ? '<span class="hh-badge hh-badge-warning" style="font-size:11px;">default query</span>' : '<span class="hh-badge hh-badge-info" style="font-size:11px;">custom query</span>'} ${r.httpStatus != null ? `<span class="hh-badge ${r.httpStatus === 200 ? 'hh-badge-success' : 'hh-badge-danger'}" style="font-size:11px;">HTTP ${r.httpStatus}</span>` : ''} ${r.rowCount != null ? `<span class="hh-badge hh-badge-neutral" style="font-size:11px;">${r.rowCount} row(s) · ${r.distinctPatches} patch(es)</span>` : ''} ${r.hasNextPage ? '<span class="hh-badge hh-badge-info" style="font-size:11px;">more pages →</span>' : ''}</div>
+        ${r.parseError ? `<div style="font-size:12px;color:var(--hh-danger);margin-top:6px;">${escapeHtml(r.parseError)}</div>` : ''}${errs}${norm}${raw}${body}</div>`;
+    }
+    function exportPatchCsv() {
+      const rows = (patchData.patches || []).map(p => [p.patchId, p.title, p.severity, p.classification, p.status, p.affectedHostCount, (p.sampleHosts || []).slice(0, 10).join('; ') + (p.affectedHostCount > Math.min(10, (p.sampleHosts || []).length) ? ' …' : ''), p.releaseDate ? fmtDate(p.releaseDate) : '', (p.cves || []).join('; ')]);
+      downloadCsv('patch-compliance-' + _csvDate() + '.csv', ['Patch', 'Title', 'Severity', 'Classification', 'Status', 'Missing Hosts', 'Host List', 'Release Date', 'CVEs'], rows);
+    }
+    function setPatchSort(col) { if (patchFilter.sort === col) patchFilter.dir *= -1; else { patchFilter.sort = col; patchFilter.dir = (col === 'title' || col === 'status') ? 1 : -1; } renderVulnPatches(document.getElementById('vulnPageContent')); }
+    function renderVulnPatches(c) {
+      const f = patchFilter; const s = (f.search || '').toLowerCase();
+      const last = (patchData.syncHistory || []).slice(-1)[0];
+      const rank = { critical: 4, high: 3, medium: 2, low: 1, informational: 0 };
+      const val = (p, col) => col === 'severity' ? (rank[(p.severity || '').toLowerCase()] || 0) : col === 'affectedHostCount' ? (p.affectedHostCount || 0) : col === 'releaseDate' ? (Date.parse(p.releaseDate) || 0) : (p[col] || '').toString().toLowerCase();
+      const rows = (patchData.patches || []).filter(p => {
+        if (f.severity && p.severity !== f.severity) return false;
+        if (s && !(`${p.patchId} ${p.title} ${(p.cves || []).join(' ')}`.toLowerCase().includes(s))) return false;
+        return true;
+      }).sort((a, b) => { const av = val(a, f.sort), bv = val(b, f.sort); return av < bv ? -f.dir : av > bv ? f.dir : 0; });
+      const arrow = col => f.sort === col ? (f.dir === 1 ? ' ▲' : ' ▼') : '';
+      const th = (label, col) => `<th style="cursor:pointer;user-select:none;" onclick="setPatchSort('${col}')">${label}${arrow(col)}</th>`;
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Patch Compliance</span>
+            <span class="hh-badge hh-badge-neutral">${(patchData.patches || []).length} missing patch(es)</span></div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="patchSyncBtn" onclick="syncPatches()">🔄 Sync Patches</button>
+            <button class="hh-btn" onclick="testTaniumPatch()" title="Run the patch query without saving">🔌 Test connection</button>
+            <button class="hh-btn" onclick="exportPatchCsv()">📤 Export CSV</button>
+            <input type="text" class="hh-input" placeholder="Search patch / KB / CVE…" style="width:200px;" value="${escapeHtml(f.search)}" oninput="patchFilter.search=this.value; renderVulnPatches(document.getElementById('vulnPageContent'))">
+            <select class="hh-select" onchange="patchFilter.severity=this.value; renderVulnPatches(document.getElementById('vulnPageContent'))"><option value="">All severities</option>${['Critical', 'High', 'Medium', 'Low', 'Informational'].map(x => `<option value="${x}" ${f.severity === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+          </div>
+        </div>
+        <div class="section-sub">Missing/applicable patches from Tanium, aggregated per patch with the number of endpoints missing it. ${last ? `Last synced ${fmtDateTime(last.runAt)}${last.errors ? ` · ⚠ ${last.errors} error(s)` : ''}${last.deferred ? ' · partial (kept prior)' : ''}.` : 'Not synced yet.'}</div>
+        <div id="patchTestResult" style="margin-top:8px;"></div>
+        ${(patchData.patches || []).length === 0
+          ? `<div class="hh-card" style="margin-top:12px;">No patch data yet. Click <strong>Sync Patches</strong> (needs <code>TANIUM_PATCH_QUERY</code>/connection). Use <strong>Test connection</strong> to validate the query first.</div>`
+          : rows.length === 0 ? `<div class="hh-card" style="margin-top:12px;">No patches match the filter.</div>` : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
+          <thead><tr>${th('Patch', 'title')}${th('Severity', 'severity')}<th>Classification</th>${th('Status', 'status')}${th('Missing on', 'affectedHostCount')}<th>Hosts</th>${th('Released', 'releaseDate')}<th>CVEs</th></tr></thead>
+          <tbody>${rows.map(p => `<tr>
+            <td><strong>${escapeHtml(p.patchId || '')}</strong>${p.title && p.title !== p.patchId ? `<div style="color:var(--hh-text-light);max-width:280px;">${escapeHtml(p.title.slice(0, 110))}</div>` : ''}</td>
+            <td>${vulnSevBadge(p.severity)}</td>
+            <td style="font-size:12px;">${escapeHtml(p.classification || '—')}</td>
+            <td style="font-size:12px;">${escapeHtml(p.status || '—')}</td>
+            <td>${p.affectedHostCount || 0}</td>
+            <td style="font-size:11px;color:var(--hh-text-light);max-width:240px;word-break:break-word;">${(p.sampleHosts || []).length ? escapeHtml(p.sampleHosts.slice(0, 10).join(', ')) + (p.affectedHostCount > Math.min(10, p.sampleHosts.length) ? ' …' : '') : '—'}</td>
+            <td style="font-size:12px;white-space:nowrap;">${p.releaseDate ? fmtDate(p.releaseDate) : '—'}</td>
+            <td style="font-size:11px;">${(p.cves || []).slice(0, 4).join(', ')}${(p.cves || []).length > 4 ? ` +${p.cves.length - 4}` : ''}</td>
+          </tr>`).join('')}</tbody></table></div>`}`;
+    }
+
     // --- SLA engine (mirror of the server twin in api/db/index.js) ---
     const VULN_SLA = { Critical: { days: 7, business: true }, High: { days: 15, business: true }, Medium: { days: 30, business: false }, Low: { days: 60, business: false }, Informational: { days: null, business: false } };
     const VULN_SEV_ORDER = { Critical: 4, High: 3, Medium: 2, Low: 1, Informational: 0 };
@@ -4538,6 +4628,7 @@
       if (page === 'vuln-dashboard') renderVulnDashboard(c);
       else if (page === 'vuln-list') renderVulnList(c);
       else if (page === 'vuln-sla') renderVulnSla(c);
+      else if (page === 'vuln-patches') renderVulnPatches(c);
       else if (page === 'vuln-settings') renderVulnSettings(c);
     }
 
@@ -6540,6 +6631,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { name: 'identity-roles-members', kb: _blobSizeKb(roleMembers) },
         { name: 'dlp-data', kb: _blobSizeKb(dlpData) },
         { name: 'vulnerability-data', kb: _blobSizeKb(vulnData) },
+        { name: 'patch-data', kb: _blobSizeKb(typeof patchData !== 'undefined' ? patchData : {}) },
         { name: 'purview-labels', kb: _blobSizeKb(typeof ipData !== 'undefined' ? ipData : {}) },
         { name: 'genai-audit-queue', kb: _blobSizeKb(typeof gqData !== 'undefined' ? gqData : {}) },
         { name: 'genai-manual-import', kb: _blobSizeKb(typeof paData !== 'undefined' ? paData : {}) },
@@ -6592,6 +6684,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { name: 'DLP — Policies', last: _lastSync(dlpData.syncHistory, () => true) },
         { name: 'DLP — Information Protection', last: _lastSync((typeof ipData !== 'undefined' && ipData.syncHistory) || [], () => true) },
         { name: 'Vulnerabilities — Tanium', last: _lastSync(vulnData.syncHistory, () => true) },
+        { name: 'Patches — Tanium', last: _lastSync((typeof patchData !== 'undefined' && patchData.syncHistory) || [], () => true) },
         { name: 'GenAI — Queue', last: _lastSync((typeof gqData !== 'undefined' && gqData.syncHistory) || [], () => true) },
         { name: 'GenAI — Manual Import', last: _lastSync((typeof paData !== 'undefined' && paData.syncHistory) || [], () => true) }
       ];
