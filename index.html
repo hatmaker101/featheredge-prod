@@ -8111,6 +8111,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
     /* ---- Identity Risk (Entra ID Protection) ---- */
     let idRiskFilter = { level: '', activeOnly: true };
+    let idRiskDetSort = 'recent'; // 'recent' | 'risk'
     let idRiskExpanded = new Set(); // group indices expanded to show individual timestamps
     function _riskSig(d) { return [d.upn, d.riskType, d.riskLevel, d.ip, d.location, d.activity].join('|'); }
     function toggleIdRiskGroup(i) { if (idRiskExpanded.has(i)) idRiskExpanded.delete(i); else idRiskExpanded.add(i); renderIdRiskPage(document.getElementById('idPageContent')); }
@@ -8139,8 +8140,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         if (d.at && d.at > g.lastAt) g.lastAt = d.at;
         if (d.at && (!g.firstAt || d.at < g.firstAt)) g.firstAt = d.at;
       }
-      const detGroups = [..._dg.values()].sort((a, b) => (b.lastAt || '').localeCompare(a.lastAt || ''));
       const rank = { high: 3, medium: 2, low: 1, none: 0 };
+      const _recentCmp = (a, b) => (b.lastAt || '').localeCompare(a.lastAt || '');
+      const _riskCmp = (a, b) => (rank[(b.riskLevel || '').toLowerCase()] || 0) - (rank[(a.riskLevel || '').toLowerCase()] || 0) || _recentCmp(a, b);
+      const detGroups = [..._dg.values()].sort(idRiskDetSort === 'risk' ? _riskCmp : _recentCmp);
       const shownUsers = users.filter(u => {
         if (idRiskFilter.activeOnly && /remediated|dismissed/i.test(u.riskState)) return false;
         if (idRiskFilter.level && (u.riskLevel || '').toLowerCase() !== idRiskFilter.level) return false;
@@ -8176,7 +8179,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               <td style="font-size:12px;">${escapeHtml((u.riskDetail && u.riskDetail !== 'none') ? u.riskDetail : '—')}</td>
               <td style="font-size:12px;">${u.updatedAt ? fmtDate(u.updatedAt) : '—'}</td>
             </tr>`).join('')}</tbody></table></div>`}
-          <div style="font-weight:600;margin:18px 0 6px;">Recent detections (${detGroups.length} unique${det.length !== detGroups.length ? ` · ${det.length} total` : ''})</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 6px;flex-wrap:wrap;gap:8px;">
+            <span style="font-weight:600;">Recent detections (${detGroups.length} unique${det.length !== detGroups.length ? ` · ${det.length} total` : ''})</span>
+            <label style="font-size:12px;color:var(--hh-text-light);">Sort: <select class="hh-select" style="font-size:12px;" onchange="idRiskDetSort=this.value; idRiskExpanded.clear(); renderIdRiskPage(document.getElementById('idPageContent'))"><option value="recent" ${idRiskDetSort === 'recent' ? 'selected' : ''}>Most recent</option><option value="risk" ${idRiskDetSort === 'risk' ? 'selected' : ''}>Risk level</option></select></label>
+          </div>
           ${detGroups.length === 0 ? '<div class="hh-card">None.</div>' : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
             <thead><tr><th>User</th><th>Type</th><th>Risk</th><th>Activity</th><th>IP</th><th>Location</th><th>Detected</th></tr></thead>
             <tbody>${detGroups.slice(0, 200).map((g, i) => `<tr>
