@@ -425,6 +425,7 @@
         <button class="hh-sidebar-link" data-idpage="id-external" onclick="showIdPage('id-external')">🌐 External Access</button>
         <button class="hh-sidebar-link" data-idpage="id-apps" onclick="showIdPage('id-apps')">🔑 App Registrations</button>
         <button class="hh-sidebar-link" data-idpage="id-authposture" onclick="showIdPage('id-authposture')">🔐 Auth Posture</button>
+        <button class="hh-sidebar-link" data-idpage="id-risk" onclick="showIdPage('id-risk')">🚨 Identity Risk</button>
         <button class="hh-sidebar-link" data-idpage="id-reviews" onclick="showIdPage('id-reviews')">📚 Review History</button>
         <button class="hh-sidebar-link" data-idpage="id-findings" onclick="showIdPage('id-findings')">🔍 Findings</button>
         <button class="hh-sidebar-link" data-idpage="id-sync" onclick="showIdPage('id-sync')">📥 Imports & Sync</button>
@@ -5505,6 +5506,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       if (idData.mfaSummary && idData.mfaSummary.adminsNotMfa > 0) {
         list.push({ id: 'mfa-admins:' + idData.mfaSummary.adminsNotMfa, ts: idData.mfaSummary.syncedAt || new Date().toISOString(), severity: 'high', product: 'Identity', title: `${idData.mfaSummary.adminsNotMfa} admin(s) without MFA registered`, detail: 'Privileged accounts lacking MFA registration', route: 'identity/id-authposture' });
       }
+      // Entra ID Protection — active high-risk users
+      try {
+        const hr = (idData.riskyUsers || []).filter(u => /high/i.test(u.riskLevel) && !/remediated|dismissed/i.test(u.riskState));
+        if (hr.length) list.push({ id: 'idrisk-high:' + hr.length, ts: new Date().toISOString(), severity: 'high', product: 'Identity', title: `${hr.length} high-risk user(s) in Entra ID Protection`, detail: hr.slice(0, 3).map(u => u.name || u.upn).join(', '), route: 'identity/id-risk' });
+      } catch (e) { /* non-fatal */ }
       // Toxic combinations (critical/high)
       try {
         for (const co of computeToxicCombos()) {
@@ -6582,6 +6588,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { name: 'Identity — External Access', last: _lastSync(idData.syncHistory, s => s.kind === 'external') },
         { name: 'Identity — App Registrations', last: _lastSync(idData.syncHistory, s => s.kind === 'apps') },
         { name: 'Identity — Auth Posture', last: _lastSync(idData.syncHistory, s => s.kind === 'authposture') },
+        { name: 'Identity — Risk (ID Protection)', last: _lastSync(idData.syncHistory, s => s.kind === 'risk') },
         { name: 'DLP — Policies', last: _lastSync(dlpData.syncHistory, () => true) },
         { name: 'DLP — Information Protection', last: _lastSync((typeof ipData !== 'undefined' && ipData.syncHistory) || [], () => true) },
         { name: 'Vulnerabilities — Tanium', last: _lastSync(vulnData.syncHistory, () => true) },
@@ -6728,6 +6735,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       caPolicies: [],
       mfaSummary: null,
       memberAccounts: [],
+      riskyUsers: [],
+      riskDetections: [],
       pimDevices: null,
       pimDeviceAliases: {},
       syncHistory: [],
@@ -6792,6 +6801,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         idData.caPolicies = idData.caPolicies || [];
         idData.mfaSummary = idData.mfaSummary || null;
         idData.memberAccounts = idData.memberAccounts || [];
+        idData.riskyUsers = idData.riskyUsers || [];
+        idData.riskDetections = idData.riskDetections || [];
         idData.pimDevices = idData.pimDevices || null;
         idData.pimDeviceAliases = idData.pimDeviceAliases || {};
         idData.syncHistory = idData.syncHistory || [];
@@ -6889,6 +6900,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       else if (page === 'id-external') renderIdExternalPage(c, params);
       else if (page === 'id-apps') renderIdAppsPage(c, params);
       else if (page === 'id-authposture') renderIdAuthPosturePage(c, params);
+      else if (page === 'id-risk') renderIdRiskPage(c, params);
       else if (page === 'id-reviews') renderIdReviewsPage(c);
       else if (page === 'id-findings') renderIdFindingsPage(c);
       else if (page === 'id-sync') renderIdSyncPage(c);
@@ -8093,6 +8105,71 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         if (age > EXT_DORMANT_DAYS) f.push({ label: 'Never signed in', cls: 'hh-badge-danger' });
       }
       return f;
+    }
+
+    /* ---- Identity Risk (Entra ID Protection) ---- */
+    let idRiskFilter = { level: '', activeOnly: true };
+    function _riskBadge(l) { l = (l || '').toLowerCase(); const cls = l === 'high' ? 'hh-badge-danger' : l === 'medium' ? 'hh-badge-warning' : l === 'low' ? 'hh-badge-info' : 'hh-badge-neutral'; return `<span class="hh-badge ${cls}">${escapeHtml(l || 'none')}</span>`; }
+    async function syncIdentityRisk() {
+      const btn = document.getElementById('idRiskSyncBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
+      showToast('Syncing Entra ID Protection risk…');
+      try {
+        const p = await runIdentityAutoSync('risk');
+        showToast(`Identity risk synced: ${p.total} risky user(s), ${p.detections} detection(s)${p.high ? ` · ⚠ ${p.high} high` : ''}${p.errors ? ` · ${p.errors} error(s)` : ''}.`);
+        renderIdRiskPage(document.getElementById('idPageContent'));
+      } catch (e) { console.error(e); showToast('Identity risk sync failed — ' + e.message); }
+      finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Identity Risk'; } }
+    }
+    function renderIdRiskPage(c) {
+      const users = (idData.riskyUsers || []);
+      const det = (idData.riskDetections || []);
+      const rank = { high: 3, medium: 2, low: 1, none: 0 };
+      const shownUsers = users.filter(u => {
+        if (idRiskFilter.activeOnly && /remediated|dismissed/i.test(u.riskState)) return false;
+        if (idRiskFilter.level && (u.riskLevel || '').toLowerCase() !== idRiskFilter.level) return false;
+        return true;
+      }).sort((a, b) => (rank[(b.riskLevel || '').toLowerCase()] || 0) - (rank[(a.riskLevel || '').toLowerCase()] || 0) || (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      const activeHigh = users.filter(u => /high/i.test(u.riskLevel) && !/remediated|dismissed/i.test(u.riskState)).length;
+      const last = _lastSync(idData.syncHistory, s => s.kind === 'risk');
+      c.innerHTML = `
+        <div class="hh-toolbar">
+          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Identity Risk</span>
+            <span class="hh-badge ${activeHigh ? 'hh-badge-danger' : 'hh-badge-neutral'}">${activeHigh} high-risk</span>
+            <span class="hh-badge hh-badge-neutral">${users.length} risky user${users.length !== 1 ? 's' : ''}</span></div>
+          <div class="hh-toolbar-group">
+            <button class="hh-btn hh-btn-primary" id="idRiskSyncBtn" onclick="syncIdentityRisk()">🔄 Sync Identity Risk</button>
+            <select class="hh-select" onchange="idRiskFilter.level=this.value; renderIdRiskPage(document.getElementById('idPageContent'))">
+              <option value="">All levels</option>${['high', 'medium', 'low'].map(l => `<option value="${l}" ${idRiskFilter.level === l ? 'selected' : ''}>${l[0].toUpperCase() + l.slice(1)}</option>`).join('')}
+            </select>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" ${idRiskFilter.activeOnly ? 'checked' : ''} onchange="idRiskFilter.activeOnly=this.checked; renderIdRiskPage(document.getElementById('idPageContent'))"> Active only</label>
+          </div>
+        </div>
+        <div class="section-sub">Entra ID Protection — risky users and recent risk detections (impossible travel, leaked credentials, anonymous IP, etc.). Requires Entra ID P2 + <code>IdentityRiskyUser.Read.All</code>/<code>IdentityRiskEvent.Read.All</code>.${last ? ` Last synced ${fmtDateTime(last.runAt)}${last.errors ? ` · ⚠ ${last.errors} error(s)` : ''}.` : ''}</div>
+        ${users.length === 0 && det.length === 0
+          ? `<div class="hh-card" style="margin-top:12px;">No identity-risk data yet. Click <strong>Sync Identity Risk</strong>. If it reports errors, the app registration needs ID Protection permissions (P2) consented.</div>`
+          : `
+          <div style="font-weight:600;margin:12px 0 6px;">Risky users (${shownUsers.length})</div>
+          ${shownUsers.length === 0 ? '<div class="hh-card">None match the filter.</div>' : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
+            <thead><tr><th>User</th><th>Risk</th><th>State</th><th>Detail</th><th>Updated</th></tr></thead>
+            <tbody>${shownUsers.map(u => `<tr>
+              <td><strong>${escapeHtml(u.name || u.upn)}</strong>${u.name && u.upn ? `<div style="font-size:11px;color:var(--hh-text-light);">${escapeHtml(u.upn)}</div>` : ''}</td>
+              <td>${_riskBadge(u.riskLevel)}</td>
+              <td>${escapeHtml(u.riskState || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml((u.riskDetail && u.riskDetail !== 'none') ? u.riskDetail : '—')}</td>
+              <td style="font-size:12px;">${u.updatedAt ? fmtDate(u.updatedAt) : '—'}</td>
+            </tr>`).join('')}</tbody></table></div>`}
+          <div style="font-weight:600;margin:18px 0 6px;">Recent detections (${Math.min(det.length, 100)})</div>
+          ${det.length === 0 ? '<div class="hh-card">None.</div>' : `<div style="overflow-x:auto;"><table class="hh-table" style="font-size:12px;">
+            <thead><tr><th>User</th><th>Type</th><th>Risk</th><th>Activity</th><th>IP</th><th>Location</th><th>Detected</th></tr></thead>
+            <tbody>${det.slice(0, 100).map(d => `<tr>
+              <td>${escapeHtml(d.name || d.upn || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml(d.riskType || '—')}</td>
+              <td>${_riskBadge(d.riskLevel)}</td>
+              <td style="font-size:12px;">${escapeHtml(d.activity || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml(d.ip || '—')}</td>
+              <td style="font-size:12px;">${escapeHtml(d.location || '—')}</td>
+              <td style="font-size:12px;white-space:nowrap;">${d.at ? fmtDateTime(d.at) : '—'}</td>
+            </tr>`).join('')}</tbody></table></div>`}`}`;
     }
 
     function renderIdAuthPosturePage(c) {

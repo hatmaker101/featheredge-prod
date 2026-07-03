@@ -3752,6 +3752,36 @@ async function autoSyncAuthPosture(store, now) {
   return { caPolicies: ca, mfaUsers: mfaTotal, members: mem, errors: errs };
 }
 
+// Entra ID Protection — risky users + recent risk detections. Needs P2 +
+// IdentityRiskyUser.Read.All / IdentityRiskEvent.Read.All (403s until granted).
+async function fetchIdentityRisk() {
+  const token = await getGraphToken();
+  const errors = [];
+  const get = async (field, url) => { try { return await graphGetAllPages(token, url); } catch (e) { errors.push({ field, error: e.message }); return null; } };
+  const rawUsers = await get('riskyUsers', 'https://graph.microsoft.com/v1.0/identityProtection/riskyUsers?$select=id,userPrincipalName,userDisplayName,riskLevel,riskState,riskDetail,riskLastUpdatedDateTime&$top=500');
+  const rawDet = await get('riskDetections', 'https://graph.microsoft.com/v1.0/identityProtection/riskDetections?$select=id,userPrincipalName,userDisplayName,riskEventType,riskType,riskLevel,riskState,activity,ipAddress,detectedDateTime,location&$top=200');
+  const loc = l => l ? [l.city, l.state, l.countryOrRegion].filter(Boolean).join(', ') : '';
+  const riskyUsers = (rawUsers || []).map(u => ({ id: u.id, upn: u.userPrincipalName || '', name: u.userDisplayName || '', riskLevel: u.riskLevel || 'none', riskState: u.riskState || '', riskDetail: u.riskDetail || '', updatedAt: u.riskLastUpdatedDateTime || '' }));
+  const riskDetections = (rawDet || []).map(d => ({ id: d.id, upn: d.userPrincipalName || '', name: d.userDisplayName || '', riskType: d.riskEventType || d.riskType || '', riskLevel: d.riskLevel || 'none', riskState: d.riskState || '', activity: d.activity || '', ip: d.ipAddress || '', at: d.detectedDateTime || '', location: loc(d.location) }))
+    .sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+  return { riskyUsers, riskDetections, rawUsers, rawDet, errors };
+}
+async function autoSyncIdentityRisk(store, now, container) {
+  const { riskyUsers, riskDetections, rawUsers, rawDet, errors } = await fetchIdentityRisk();
+  // Only replace a list if its fetch succeeded (don't wipe on a 403/transient).
+  if (rawUsers !== null) store.riskyUsers = riskyUsers;
+  if (rawDet !== null) store.riskDetections = riskDetections;
+  store.syncHistory.push({ id: now + '-risk', runAt: now, triggeredBy: 'cron', kind: 'risk', total: (store.riskyUsers || []).length, errors: (errors || []).length });
+  const active = (store.riskyUsers || []).filter(u => !/remediated|dismissed/i.test(u.riskState));
+  const high = active.filter(u => /high/i.test(u.riskLevel));
+  if (high.length) await _sendEntityAlert(`${high.length} high-risk user(s) in Entra ID Protection`,
+    'Users flagged high-risk by Entra ID Protection — review sign-in risk:',
+    high.slice(0, 25).map(u => `${u.name || u.upn} — ${u.riskLevel}/${u.riskState}${u.riskDetail && u.riskDetail !== 'none' ? ' (' + u.riskDetail + ')' : ''}`),
+    'identity/id-risk');
+  if ((errors || []).length) await logSyncIncompleteServer(container, 'Identity', 'Identity risk (ID Protection)', errors);
+  return { total: (store.riskyUsers || []).length, detections: (store.riskDetections || []).length, high: high.length, errors: (errors || []).length };
+}
+
 async function handleIdentityAutoSync(context, req) {
   const which = (req.query.which || '').toLowerCase();
   const { container, error } = getContainers();
@@ -3759,7 +3789,7 @@ async function handleIdentityAutoSync(context, req) {
   try {
     const store = (await loadStore(container, 'identity-data')) || { id: 'identity-data' };
     store.id = 'identity-data';
-    for (const k of ['groups', 'roles', 'directoryRoles', 'externalAccounts', 'apps', 'caPolicies', 'memberAccounts', 'syncHistory', 'rolesyncHistory', 'reviews', 'roleReviews', 'findings']) store[k] = store[k] || [];
+    for (const k of ['groups', 'roles', 'directoryRoles', 'externalAccounts', 'apps', 'caPolicies', 'memberAccounts', 'riskyUsers', 'riskDetections', 'syncHistory', 'rolesyncHistory', 'reviews', 'roleReviews', 'findings']) store[k] = store[k] || [];
     const now = new Date().toISOString();
     let result;
     if (which === 'guests') result = await autoSyncGuests(store, now, container);
@@ -3768,7 +3798,8 @@ async function handleIdentityAutoSync(context, req) {
     else if (which === 'dirroles') result = await autoSyncDirRoles(store, now, container);
     else if (which === 'apps') result = await autoSyncApps(store, now, container);
     else if (which === 'authposture') result = await autoSyncAuthPosture(store, now);
-    else { context.res = { status: 400, body: JSON.stringify({ error: 'unknown which (guests|groups|roles|dirroles|apps|authposture)' }) }; return; }
+    else if (which === 'risk') result = await autoSyncIdentityRisk(store, now, container);
+    else { context.res = { status: 400, body: JSON.stringify({ error: 'unknown which (guests|groups|roles|dirroles|apps|authposture|risk)' }) }; return; }
     // Cap syncHistory so the doc stays small
     if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);
     if (store.rolesyncHistory.length > 500) store.rolesyncHistory = store.rolesyncHistory.slice(-500);
