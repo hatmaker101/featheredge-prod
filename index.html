@@ -4262,6 +4262,12 @@
     };
     async function reloadPatches() { const s = await PatchStorage.load(); if (s && s.patches !== undefined) patchData = s; patchData.patches = patchData.patches || []; patchData.syncHistory = patchData.syncHistory || []; }
     reloadPatches();
+
+    // Org-level Tanium report KPIs (BitLocker %, AppLocker blocks) — populated by
+    // a future tanium-reports sync; loaded here so the exec tiles slot in cleanly.
+    let taniumReports = null;
+    async function reloadTaniumReports() { try { const r = await fetch('/api/db?blob=tanium-reports.json'); if (r.ok) taniumReports = await r.json(); } catch (e) { /* not configured yet */ } }
+    reloadTaniumReports();
     async function syncPatches() {
       const btn = document.getElementById('patchSyncBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing…'; }
       showToast('Syncing Tanium patch compliance…');
@@ -6057,6 +6063,37 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       finally { execAiBusy = false; renderExecDashboard(); }
     }
 
+    // Exec tile block for endpoint-security rollups from Tanium.
+    function renderTaniumEndpointSection() {
+      const patches = (typeof patchData !== 'undefined' && patchData.patches) || [];
+      const bySev = s => patches.filter(p => p.severity === s).length;
+      const totalMissing = patches.length;
+      const maxHosts = patches.reduce((m, p) => Math.max(m, p.affectedHostCount || 0), 0);
+      const lastPatch = ((typeof patchData !== 'undefined' && patchData.syncHistory) || []).slice(-1)[0];
+      const rep = taniumReports || {};
+      const tile = (label, value, sub, cls, onclick) => `
+        <div class="hh-card stat-card ${cls || ''}"${onclick ? ` style="cursor:pointer;" onclick="${onclick}"` : ''}>
+          <div class="stat-label">${label}</div>
+          <div class="stat-value">${value}</div>
+          <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${sub}</div>
+        </div>`;
+      const pending = 'pending sensor config';
+      const blPct = rep.bitlockerEnabledPct != null ? rep.bitlockerEnabledPct + '%' : '—';
+      const blSub = rep.bitlockerEnabledPct != null ? `${rep.endpointsWithBitlocker || 0} of ${rep.endpointsSampled || 0} endpoints` : pending;
+      const alBlocks = rep.applockerBlocks != null ? rep.applockerBlocks : '—';
+      const alSub = rep.applockerBlocks != null ? `${rep.applockerEndpoints || 0} endpoint(s) affected` : pending;
+      return `
+        <div class="hh-card">
+          <div class="hh-card-header"><span class="hh-card-title">🖥️ Endpoint Security (Tanium)</span>${lastPatch ? `<span style="font-size:12px;color:var(--hh-text-light);">patches synced ${fmtDate(lastPatch.runAt)}</span>` : ''}</div>
+          <div class="hh-grid hh-grid-3">
+            ${tile('Missing Patches', totalMissing, `${bySev('Critical')} critical · ${bySev('High')} high${maxHosts ? ` · up to ${maxHosts} host(s)` : ''}`, totalMissing ? 'stat-danger' : 'stat-mint', "showProduct('vulnerabilities'); showVulnPage('vuln-patches')")}
+            ${tile('BitLocker Enabled', blPct, blSub, (rep.bitlockerEnabledPct != null && rep.bitlockerEnabledPct < 100) ? 'stat-warning' : 'stat-frost')}
+            ${tile('AppLocker Blocks', alBlocks, alSub, alBlocks && alBlocks !== '—' ? 'stat-warning' : 'stat-frost')}
+          </div>
+          ${(rep.bitlockerEnabledPct == null && rep.applockerBlocks == null) ? `<div style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">BitLocker and AppLocker tiles activate once their Tanium sensors are wired (tanium-reports). Patch data is live.</div>` : ''}
+        </div>`;
+    }
+
     const EXEC_SECTIONS = [
       { id: 'risk', name: 'Organizational Risk', desc: 'Org score + per-product risk bars', size: 'full', defaultOn: true, render: ctx => `
         <div class="hh-card">
@@ -6190,6 +6227,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         </div>` },
 
       { id: 'vuln-trends', name: 'Vulnerability Mitigation Trends', desc: 'Tanium open/breaches/compliance/remediated over time', size: 'full', defaultOn: true, render: () => renderVulnTrends() },
+
+      { id: 'tanium-endpoint', name: 'Endpoint Security (Tanium)', desc: 'Patch compliance + BitLocker + AppLocker tiles', size: 'full', defaultOn: true, render: () => renderTaniumEndpointSection() },
 
       { id: 'activity', name: 'Recent Critical Activity', desc: 'Latest high/critical events (off by default)', size: 'half', defaultOn: false, render: ctx => {
         const rows = buildActivityFeed().filter(r => { const s = (r.severity || '').toLowerCase(); return s === 'critical' || s === 'high'; }).slice(0, 8);
