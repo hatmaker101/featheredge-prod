@@ -872,6 +872,40 @@
       }
     };
 
+    /* ------------------------------------------------------------------
+       ROBUST BLOB LOADING
+       A transient backend failure (function cold-start, Cosmos throttling,
+       network blip) must NOT be mistaken for "no data yet" — that mistake
+       is what caused refreshes to blank out (and, for firewall, overwrite)
+       persisted data. The db function returns HTTP 404 ONLY when a blob
+       genuinely doesn't exist; every other non-OK status is transient.
+       safeLoad() encodes this as three distinct outcomes so callers never
+       clobber good data on a hiccup:
+         • object     → data loaded
+         • null       → genuinely absent (safe to seed / first run)
+         • undefined  → transient failure (keep in-memory state; do NOT save)
+       ------------------------------------------------------------------ */
+    let _lastLoadErrToast = 0;
+    async function loadBlobStrict(blob) {
+      const res = await fetch(`/api/db?blob=${blob}`);
+      if (res.status === 404) return null;                       // genuinely absent
+      if (!res.ok) throw new Error('Load failed: HTTP ' + res.status); // transient
+      return await res.json();
+    }
+    async function safeLoad(blob) {
+      try { return await loadBlobStrict(blob); }
+      catch (e) {
+        console.warn('safeLoad failed for', blob, e);
+        // Throttle so a full outage doesn't stack a toast per blob at startup.
+        const now = Date.now();
+        if (now - _lastLoadErrToast > 5000) {
+          _lastLoadErrToast = now;
+          showToast('Couldn’t load saved data (temporary). Your data is safe — refresh to retry.');
+        }
+        return undefined;                                        // transient failure
+      }
+    }
+
     async function getCurrentUser() {
       try {
         const res = await fetch('/.auth/me');
@@ -1057,7 +1091,7 @@
       // Fire integration status check in parallel with stored-data load
       const statusPromise = refreshIntegrationStatus();
 
-      const stored = await Storage.load(DOC_NAME);
+      const stored = await safeLoad(DOC_NAME);
       if (stored && stored.rules) {
         data = stored;
         data.rules = data.rules || [];
@@ -1066,13 +1100,17 @@
         data.reviews = data.reviews || [];
         data.syncHistory = data.syncHistory || [];
         data.config = data.config || { freshserviceConfigured: false, nextCrNumber: 1, nextFindingNumber: 1 };
-      } else {
+      } else if (stored === null) {
+        // Genuine first run — no firewall blob exists yet. Seed and persist.
         data.rules = stampMetadata(SEED.rules, 'rule');
         data.findings = stampMetadata(SEED.findings, 'finding');
         data.changes = [];
         data.reviews = [];
         await saveData();
       }
+      // stored === undefined → transient load failure: keep the empty in-memory
+      // default and do NOT seed or save, so a refresh recovers the real data
+      // instead of overwriting it with seed rules. (safeLoad already warned.)
 
       await statusPromise;
 
@@ -4185,14 +4223,7 @@
     let currentDlpPage = localStorage.getItem('fe_dlppage') || 'dlp-dashboard';
 
     const DlpStorage = {
-      async load() {
-        try {
-          const res = await fetch(`/api/db?blob=${DLP_DOC_NAME}.json`);
-          if (res.status === 404) return null;
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return await res.json();
-        } catch (e) { return null; }
-      },
+      async load() { return safeLoad(`${DLP_DOC_NAME}.json`); },
       async save(d) {
         const res = await fetch(`/api/db?blob=${DLP_DOC_NAME}.json`, {
           method: 'PUT',
@@ -4235,7 +4266,7 @@
     }
 
     const VulnStorage = {
-      async load() { try { const r = await fetch(`/api/db?blob=${VULN_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
+      async load() { return safeLoad(`${VULN_DOC_NAME}.json`); },
       async save(d) { const r = await fetch(`/api/db?blob=${VULN_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }); if (!r.ok) throw new Error('Save failed: ' + r.status); }
     };
     function _vulnNormalizeStore() {
@@ -4257,7 +4288,7 @@
     let patchData = { patches: [], syncHistory: [], config: {} };
     let patchFilter = { search: '', severity: '', sort: 'affectedHostCount', dir: -1 };
     const PatchStorage = {
-      async load() { try { const r = await fetch(`/api/db?blob=${PATCH_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
+      async load() { return safeLoad(`${PATCH_DOC_NAME}.json`); },
       async save(d) { const r = await fetch(`/api/db?blob=${PATCH_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }); if (!r.ok) throw new Error('Save failed: ' + r.status); }
     };
     async function reloadPatches() { const s = await PatchStorage.load(); if (s && s.patches !== undefined) patchData = s; patchData.patches = patchData.patches || []; patchData.syncHistory = patchData.syncHistory || []; }
@@ -4815,8 +4846,15 @@
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="vulnSyncBtn" onclick="syncVulnerabilities()">🔄 Sync Tanium</button>
-            <button class="hh-btn" onclick="exportVulnCsv()">📤 Export CSV</button>
-            <input type="text" class="hh-input" placeholder="Search CVE / title…" style="width:180px;" value="${escapeHtml(f.search)}" oninput="vulnFilter.search=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
+            <select class="hh-select" title="Export to CSV" onchange="if(this.value){exportVulnCsv(this.value);this.selectedIndex=0;}">
+              <option value="">📤 Export CSV…</option>
+              <option value="view">Current view (${rows.length})</option>
+              <option value="all">All data (${(vulnData.vulns || []).length})</option>
+            </select>
+            <input type="text" class="hh-input" id="vulnSearchBox" placeholder="Search CVE / title…" style="width:180px;" value="${escapeHtml(f.search)}"
+              onkeydown="if(event.key==='Enter'){vulnFilter.search=this.value;renderVulnList(document.getElementById('vulnPageContent'));}">
+            <button class="hh-btn" title="Search" onclick="vulnFilter.search=document.getElementById('vulnSearchBox').value;renderVulnList(document.getElementById('vulnPageContent'))">🔍</button>
+            ${f.search ? `<button class="hh-btn" title="Clear search" onclick="vulnFilter.search='';renderVulnList(document.getElementById('vulnPageContent'))">✕</button>` : ''}
             <select class="hh-select" onchange="vulnFilter.severity=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
               <option value="">All severities</option>${['Critical', 'High', 'Medium', 'Low', 'Informational'].map(s => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
@@ -5000,14 +5038,18 @@
         showToast('Test alert attempted — check Teams');
       } catch (e) { if (out) out.innerHTML = `<span style="color:var(--hh-danger);">Failed — ${escapeHtml(e.message)}</span>`; }
     }
-    function exportVulnCsv() {
-      const rows = (vulnData.vulns || []).map(v => {
+    // scope: 'view' → current filter/sort (what's on screen); 'all' → every CVE.
+    // Defaults to 'all' so the sidebar export (no filter context) is unaffected.
+    function exportVulnCsv(scope) {
+      const source = scope === 'view' ? _vulnFiltered() : (vulnData.vulns || []);
+      const rows = source.map(v => {
         const s = vulnSla(v);
         const hostList = (v.sampleHosts || []).slice(0, 10).join('; ') + (v.affectedHostCount > Math.min(10, (v.sampleHosts || []).length) ? ' …' : '');
         const notes = vulnNoteThread(v).map(n => `[${n.byName || n.by} ${fmtDate(n.at)}] ${n.text}`).join(' | ');
         return [v.cveId, v.title, (v.products || []).join('; '), v.severity, v.cvssScore != null ? v.cvssScore : '', v.affectedHostCount, hostList, fmtDate(v.firstDetected), v.status, vulnAssigneeLabel(v.assigned), s.due ? fmtDate(new Date(s.due).toISOString()) : '', s.state, v.ticketId || '', v.link || '', notes];
       });
-      downloadCsv('vulnerabilities-' + _csvDate() + '.csv', ['CVE', 'Title', 'Product', 'Severity', 'CVSS', 'Affected Hosts', 'Host List', 'First Detected', 'Status', 'Assignee', 'SLA Due', 'SLA State', 'Ticket', 'Reference', 'Notes'], rows);
+      const suffix = scope === 'view' ? '-filtered' : '';
+      downloadCsv('vulnerabilities' + suffix + '-' + _csvDate() + '.csv', ['CVE', 'Title', 'Product', 'Severity', 'CVSS', 'Affected Hosts', 'Host List', 'First Detected', 'Status', 'Assignee', 'SLA Due', 'SLA State', 'Ticket', 'Reference', 'Notes'], rows);
     }
 
     /* ---- Purview Information Protection (sensitivity labels) ---- */
@@ -5025,7 +5067,7 @@ $out = [ordered]@{
 $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 # then upload purview-export.json on this page`;
     const IpStorage = {
-      async load() { try { const r = await fetch(`/api/db?blob=${IP_DOC_NAME}.json`); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } catch (e) { return null; } },
+      async load() { return safeLoad(`${IP_DOC_NAME}.json`); },
       async save(d) { const r = await fetch(`/api/db?blob=${IP_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }); if (!r.ok) throw new Error('Save failed: ' + r.status); }
     };
     async function initIp() {
@@ -5053,14 +5095,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     let activityFilter = { product: '', action: '', search: '', limit: 250 };
 
     const ActivityStorage = {
-      async load() {
-        try {
-          const res = await fetch(`/api/db?blob=${ACTIVITY_DOC_NAME}.json`);
-          if (res.status === 404) return null;
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return await res.json();
-        } catch (e) { return null; }
-      },
+      async load() { return safeLoad(`${ACTIVITY_DOC_NAME}.json`); },
       async save(d) {
         const res = await fetch(`/api/db?blob=${ACTIVITY_DOC_NAME}.json`, {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d)
@@ -5830,13 +5865,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     const POSTURE_DOC_NAME = 'posture-history';
     let postureHistory = { snapshots: [] };
     const PostureStorage = {
-      async load() {
-        try {
-          const res = await fetch(`/api/db?blob=${POSTURE_DOC_NAME}.json`);
-          if (!res.ok) return null;
-          return await res.json();
-        } catch (e) { return null; }
-      },
+      async load() { return safeLoad(`${POSTURE_DOC_NAME}.json`); },
       async save(d) {
         try {
           await fetch(`/api/db?blob=${POSTURE_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
@@ -6879,14 +6908,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     let currentIdPage = 'id-dashboard';
 
     const IdStorage = {
-      async load() {
-        try {
-          const res = await fetch(`/api/db?blob=${ID_DOC_NAME}.json`);
-          if (res.status === 404) return null;
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return await res.json();
-        } catch (e) { return null; }
-      },
+      async load() { return safeLoad(`${ID_DOC_NAME}.json`); },
       async save(d) {
         const res = await fetch(`/api/db?blob=${ID_DOC_NAME}.json`, {
           method: 'PUT',
@@ -10417,14 +10439,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     let gqFilter = { dept: '', app: '', disposition: '', dlpHit: '', q: '', sortCol: 'priority_score', sortDir: 'desc' };
 
     const GqStorage = {
-      async load() {
-        try {
-          const res = await fetch(`/api/db?blob=${GQ_DOC}.json`);
-          if (res.status === 404) return null;
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return await res.json();
-        } catch (e) { return null; }
-      },
+      async load() { return safeLoad(`${GQ_DOC}.json`); },
       async save(d) {
         const res = await fetch(`/api/db?blob=${GQ_DOC}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) });
         if (!res.ok) throw new Error('Save failed: ' + res.status);
@@ -10451,14 +10466,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     let paFilter = { dept: '', app: '', disposition: '', dlpHit: '', q: '', sortCol: 'priority_score', sortDir: 'desc' };
 
     const PaStorage = {
-      async load() {
-        try {
-          const res = await fetch(`/api/db?blob=${PA_DOC}.json`);
-          if (res.status === 404) return null;
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return await res.json();
-        } catch (e) { return null; }
-      },
+      async load() { return safeLoad(`${PA_DOC}.json`); },
       async save(d) {
         const res = await fetch(`/api/db?blob=${PA_DOC}.json`, {
           method: 'PUT',
