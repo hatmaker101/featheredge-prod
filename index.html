@@ -906,6 +906,38 @@
       }
     }
 
+    /* ------------------------------------------------------------------
+       SHARED LIST-TOOLBAR HELPERS
+       ------------------------------------------------------------------ */
+    // Submit-based search box: applies on Enter or the 🔍 button, with an ✕
+    // clear. Replaces the old per-keystroke live-search inputs that
+    // full-re-rendered on every keystroke (laggy, dropped cursor focus).
+    //   id          – unique element id for this box
+    //   value       – current filter value (re-populated after re-render)
+    //   placeholder – input placeholder text
+    //   mk          – (valueExpr) => JS statement string that assigns the
+    //                 filter from valueExpr and re-renders the page
+    //   width       – input width in px (default 200)
+    function searchBox(id, value, placeholder, mk, width) {
+      const apply = mk(`document.getElementById('${id}').value`);
+      const clear = mk(`''`);
+      const w = width || 200;
+      return `<input type="text" class="hh-input" id="${id}" placeholder="${escapeHtml(placeholder)}" style="width:${w}px;" value="${escapeHtml(value || '')}" onkeydown="if(event.key==='Enter'){${apply}}">`
+        + `<button class="hh-btn" title="Search" onclick="${apply}">🔍</button>`
+        + (value ? `<button class="hh-btn" title="Clear search" onclick="${clear}">✕</button>` : '');
+    }
+
+    // Standard CSV export control: choose filtered "current view" vs "all data".
+    // fnName is a global export function that takes a scope arg ('view'|'all').
+    // label lets a page with more than one export distinguish them.
+    function exportMenu(fnName, viewCount, allCount, label) {
+      return `<select class="hh-select" title="Export to CSV" onchange="if(this.value){${fnName}(this.value);this.selectedIndex=0;}">`
+        + `<option value="">${escapeHtml(label || '📤 Export CSV…')}</option>`
+        + `<option value="view">Current view (${viewCount})</option>`
+        + `<option value="all">All data (${allCount})</option>`
+        + `</select>`;
+    }
+
     async function getCurrentUser() {
       try {
         const res = await fetch('/.auth/me');
@@ -1405,13 +1437,10 @@
       return rulesFilter.sortDir === 1 ? '<span style="margin-left:4px;">↑</span>' : '<span style="margin-left:4px;">↓</span>';
     }
 
-    function renderRulesPage(c, params) {
-      if (params && params.filter) {
-        if (params.filter.platform) rulesFilter.platform = params.filter.platform;
-        if (params.filter.compliance) rulesFilter.compliance = params.filter.compliance;
-      }
-
-      const filtered = data.rules.filter(r => {
+    // Shared filter+sort for the firewall rules list — used by the render and
+    // the "current view" CSV export.
+    function _rulesFiltered() {
+      return (data.rules || []).filter(r => {
         if (rulesFilter.platform !== 'all' && r.platform !== rulesFilter.platform) return false;
         if (rulesFilter.compliance !== 'all' && r.compliance !== rulesFilter.compliance) return false;
         if (rulesFilter.search) {
@@ -1431,6 +1460,14 @@
         else { av = (a.ruleId || '').toLowerCase(); bv = (b.ruleId || '').toLowerCase(); }
         return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
+    }
+    function renderRulesPage(c, params) {
+      if (params && params.filter) {
+        if (params.filter.platform) rulesFilter.platform = params.filter.platform;
+        if (params.filter.compliance) rulesFilter.compliance = params.filter.compliance;
+      }
+
+      const filtered = _rulesFiltered();
 
       c.innerHTML = `
         <div class="section-title">Firewall Rules</div>
@@ -1438,7 +1475,7 @@
 
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
-            <input type="text" class="hh-input" id="rulesSearch" placeholder="Search rules..." style="width: 240px;" value="${escapeHtml(rulesFilter.search)}" oninput="rulesFilter.search = this.value; showPage('rules');">
+            ${searchBox('rulesSearch', rulesFilter.search, 'Search rules...', v => `rulesFilter.search=${v}; showPage('rules');`, 240)}
             <select class="hh-select" id="rulesPlatform" style="width: 160px;" onchange="rulesFilter.platform = this.value; showPage('rules');">
               <option value="all" ${rulesFilter.platform==='all'?'selected':''}>All Platforms</option>
               <option value="SentinelOne" ${rulesFilter.platform==='SentinelOne'?'selected':''}>SentinelOne</option>
@@ -1455,7 +1492,7 @@
             </select>
           </div>
           <div class="hh-toolbar-group">
-            <button class="hh-btn" onclick="exportFirewallRulesCsv()" title="Export firewall rules as CSV for manual review">📤 Export</button>
+            ${exportMenu('exportFirewallRulesCsv', filtered.length, (data.rules || []).length)}
             <button class="hh-btn hh-btn-primary" onclick="openRuleModal()">+ Add Rule</button>
           </div>
         </div>
@@ -4331,21 +4368,28 @@
         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">${flag(cfg.hasBaseUrl, 'Base URL')} ${flag(cfg.hasToken, 'API token')} ${cfg.usingDefaultQuery ? '<span class="hh-badge hh-badge-warning" style="font-size:11px;">default query</span>' : '<span class="hh-badge hh-badge-info" style="font-size:11px;">custom query</span>'} ${r.httpStatus != null ? `<span class="hh-badge ${r.httpStatus === 200 ? 'hh-badge-success' : 'hh-badge-danger'}" style="font-size:11px;">HTTP ${r.httpStatus}</span>` : ''} ${r.rowCount != null ? `<span class="hh-badge hh-badge-neutral" style="font-size:11px;">${r.rowCount} row(s) · ${r.distinctPatches} patch(es)</span>` : ''} ${r.hasNextPage ? '<span class="hh-badge hh-badge-info" style="font-size:11px;">more pages →</span>' : ''}</div>
         ${r.parseError ? `<div style="font-size:12px;color:var(--hh-danger);margin-top:6px;">${escapeHtml(r.parseError)}</div>` : ''}${errs}${norm}${raw}${body}</div>`;
     }
-    function exportPatchCsv() {
-      const rows = (patchData.patches || []).map(p => [p.patchId, p.title, p.product || '', p.severity, p.classification, p.status, p.affectedHostCount, (p.sampleHosts || []).slice(0, 10).join('; ') + (p.affectedHostCount > Math.min(10, (p.sampleHosts || []).length) ? ' …' : ''), p.releaseDate ? fmtDate(p.releaseDate) : '', (p.cves || []).join('; ')]);
-      downloadCsv('patch-compliance-' + _csvDate() + '.csv', ['Patch', 'Title', 'Product', 'Severity', 'Classification', 'Status', 'Missing Hosts', 'Host List', 'Release Date', 'CVEs'], rows);
-    }
-    function setPatchSort(col) { if (patchFilter.sort === col) patchFilter.dir *= -1; else { patchFilter.sort = col; patchFilter.dir = (col === 'title' || col === 'status') ? 1 : -1; } renderVulnPatches(document.getElementById('vulnPageContent')); }
-    function renderVulnPatches(c) {
+    // Shared filter+sort for the patch list — used by the table render and by
+    // the "current view" CSV export so the two never diverge.
+    function _patchFiltered() {
       const f = patchFilter; const s = (f.search || '').toLowerCase();
-      const last = (patchData.syncHistory || []).slice(-1)[0];
       const rank = { critical: 4, high: 3, medium: 2, low: 1, informational: 0 };
       const val = (p, col) => col === 'severity' ? (rank[(p.severity || '').toLowerCase()] || 0) : col === 'affectedHostCount' ? (p.affectedHostCount || 0) : col === 'releaseDate' ? (Date.parse(p.releaseDate) || 0) : (p[col] || '').toString().toLowerCase();
-      const rows = (patchData.patches || []).filter(p => {
+      return (patchData.patches || []).filter(p => {
         if (f.severity && p.severity !== f.severity) return false;
         if (s && !(`${p.patchId} ${p.title} ${(p.cves || []).join(' ')}`.toLowerCase().includes(s))) return false;
         return true;
       }).sort((a, b) => { const av = val(a, f.sort), bv = val(b, f.sort); return av < bv ? -f.dir : av > bv ? f.dir : 0; });
+    }
+    function exportPatchCsv(scope) {
+      const source = scope === 'view' ? _patchFiltered() : (patchData.patches || []);
+      const rows = source.map(p => [p.patchId, p.title, p.product || '', p.severity, p.classification, p.status, p.affectedHostCount, (p.sampleHosts || []).slice(0, 10).join('; ') + (p.affectedHostCount > Math.min(10, (p.sampleHosts || []).length) ? ' …' : ''), p.releaseDate ? fmtDate(p.releaseDate) : '', (p.cves || []).join('; ')]);
+      downloadCsv('patch-compliance' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv', ['Patch', 'Title', 'Product', 'Severity', 'Classification', 'Status', 'Missing Hosts', 'Host List', 'Release Date', 'CVEs'], rows);
+    }
+    function setPatchSort(col) { if (patchFilter.sort === col) patchFilter.dir *= -1; else { patchFilter.sort = col; patchFilter.dir = (col === 'title' || col === 'status') ? 1 : -1; } renderVulnPatches(document.getElementById('vulnPageContent')); }
+    function renderVulnPatches(c) {
+      const f = patchFilter;
+      const last = (patchData.syncHistory || []).slice(-1)[0];
+      const rows = _patchFiltered();
       const arrow = col => f.sort === col ? (f.dir === 1 ? ' ▲' : ' ▼') : '';
       const th = (label, col) => `<th style="cursor:pointer;user-select:none;" onclick="setPatchSort('${col}')">${label}${arrow(col)}</th>`;
       c.innerHTML = `
@@ -4355,8 +4399,8 @@
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="patchSyncBtn" onclick="syncPatches()">🔄 Sync Patches</button>
             <button class="hh-btn" onclick="testTaniumPatch()" title="Run the patch query without saving">🔌 Test connection</button>
-            <button class="hh-btn" onclick="exportPatchCsv()">📤 Export CSV</button>
-            <input type="text" class="hh-input" placeholder="Search patch / KB / CVE…" style="width:200px;" value="${escapeHtml(f.search)}" oninput="patchFilter.search=this.value; renderVulnPatches(document.getElementById('vulnPageContent'))">
+            ${exportMenu('exportPatchCsv', rows.length, (patchData.patches || []).length)}
+            ${searchBox('patchSearchBox', f.search, 'Search patch / KB / CVE…', v => `patchFilter.search=${v};renderVulnPatches(document.getElementById('vulnPageContent'))`, 200)}
             <select class="hh-select" onchange="patchFilter.severity=this.value; renderVulnPatches(document.getElementById('vulnPageContent'))"><option value="">All severities</option>${['Critical', 'High', 'Medium', 'Low', 'Informational'].map(x => `<option value="${x}" ${f.severity === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
           </div>
         </div>
@@ -4846,15 +4890,8 @@
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="vulnSyncBtn" onclick="syncVulnerabilities()">🔄 Sync Tanium</button>
-            <select class="hh-select" title="Export to CSV" onchange="if(this.value){exportVulnCsv(this.value);this.selectedIndex=0;}">
-              <option value="">📤 Export CSV…</option>
-              <option value="view">Current view (${rows.length})</option>
-              <option value="all">All data (${(vulnData.vulns || []).length})</option>
-            </select>
-            <input type="text" class="hh-input" id="vulnSearchBox" placeholder="Search CVE / title…" style="width:180px;" value="${escapeHtml(f.search)}"
-              onkeydown="if(event.key==='Enter'){vulnFilter.search=this.value;renderVulnList(document.getElementById('vulnPageContent'));}">
-            <button class="hh-btn" title="Search" onclick="vulnFilter.search=document.getElementById('vulnSearchBox').value;renderVulnList(document.getElementById('vulnPageContent'))">🔍</button>
-            ${f.search ? `<button class="hh-btn" title="Clear search" onclick="vulnFilter.search='';renderVulnList(document.getElementById('vulnPageContent'))">✕</button>` : ''}
+            ${exportMenu('exportVulnCsv', rows.length, (vulnData.vulns || []).length)}
+            ${searchBox('vulnSearchBox', f.search, 'Search CVE / title…', v => `vulnFilter.search=${v};renderVulnList(document.getElementById('vulnPageContent'))`, 180)}
             <select class="hh-select" onchange="vulnFilter.severity=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
               <option value="">All severities</option>${['Critical', 'High', 'Medium', 'Low', 'Informational'].map(s => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
@@ -5201,15 +5238,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderActivityLog(c) {
       c = c || document.getElementById('activityPageContent');
       if (!c) return;
-      let rows = buildActivityFeed();
-      const total = rows.length;
-      const actions = [...new Set(rows.map(r => r.action))].sort();
-      if (activityFilter.product) rows = rows.filter(r => r.product === activityFilter.product);
-      if (activityFilter.action) rows = rows.filter(r => r.action === activityFilter.action);
-      if (activityFilter.search) {
-        const s = activityFilter.search.toLowerCase();
-        rows = rows.filter(r => [r.actor, r.product, r.action, r.entity, r.detail].join(' ').toLowerCase().includes(s));
-      }
+      const allRows = buildActivityFeed();
+      const total = allRows.length;
+      const actions = [...new Set(allRows.map(r => r.action))].sort();
+      let rows = _activityFiltered(allRows);
       const filteredCount = rows.length;
       const shown = rows.slice(0, activityFilter.limit);
       const due = getReviewsDue();
@@ -5245,10 +5277,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             ${filteredCount !== total ? `<span class="hh-badge hh-badge-info">${filteredCount} match</span>` : ''}
           </div>
           <div class="hh-toolbar-group">
-            <button class="hh-btn" onclick="exportActivityCsv()">📤 Export CSV</button>
-            <input type="text" class="hh-input" placeholder="Search…" style="width:200px;"
-              value="${escapeHtml(activityFilter.search)}"
-              oninput="activityFilter.search=this.value; renderActivityLog()">
+            ${exportMenu('exportActivityCsv', filteredCount, total)}
+            ${searchBox('activitySearchBox', activityFilter.search, 'Search…', v => `activityFilter.search=${v};renderActivityLog()`, 200)}
             <select class="hh-select" style="width:140px;" onchange="activityFilter.product=this.value; renderActivityLog()">
               <option value="" ${!activityFilter.product ? 'selected' : ''}>All products</option>
               <option value="Firewall" ${activityFilter.product === 'Firewall' ? 'selected' : ''}>Firewall</option>
@@ -5282,8 +5312,20 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       `;
     }
 
-    function exportActivityCsv() {
-      const rows = buildActivityFeed();
+    // Shared product/action/search filter for the activity feed — used by the
+    // table render and by the "current view" CSV export.
+    function _activityFiltered(base) {
+      let rows = base || buildActivityFeed();
+      if (activityFilter.product) rows = rows.filter(r => r.product === activityFilter.product);
+      if (activityFilter.action) rows = rows.filter(r => r.action === activityFilter.action);
+      if (activityFilter.search) {
+        const s = activityFilter.search.toLowerCase();
+        rows = rows.filter(r => [r.actor, r.product, r.action, r.entity, r.detail].join(' ').toLowerCase().includes(s));
+      }
+      return rows;
+    }
+    function exportActivityCsv(scope) {
+      const rows = scope === 'view' ? _activityFiltered() : buildActivityFeed();
       const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
       const header = ['Time', 'Actor', 'Product', 'Action', 'Severity', 'Entity', 'Detail'];
       const lines = [header.join(',')].concat(rows.map(r => [r.ts, r.actor, r.product, r.action, r.severity, r.entity, r.detail].map(esc).join(',')));
@@ -5291,10 +5333,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'feather-activity-' + new Date().toISOString().slice(0, 10) + '.csv';
+      a.download = 'feather-activity' + (scope === 'view' ? '-filtered' : '') + '-' + new Date().toISOString().slice(0, 10) + '.csv';
       a.click();
       URL.revokeObjectURL(url);
-      showToast('Activity log exported');
+      showToast(`Exported ${rows.length} event(s)`);
     }
 
     /* ================================================================
@@ -7165,10 +7207,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         : '<span style="margin-left:4px;">↓</span>';
     }
 
-    function renderIdGroupsPage(c, params) {
-      if (params) idGroupsFilter = { ...idGroupsFilter, ...params };
+    // Shared filter+sort for the security-groups list — used by the render and
+    // the "current view" CSV export.
+    function _idGroupsFiltered() {
       const search = idGroupsFilter.search.toLowerCase();
-      const filtered = idData.groups.filter(g => {
+      const filtered = (idData.groups || []).filter(g => {
         if (search && !g.displayName.toLowerCase().includes(search) && !(g.description||'').toLowerCase().includes(search)) return false;
         if (idGroupsFilter.compliance && (g.compliance || 'Needs Review') !== idGroupsFilter.compliance) return false;
         if (idGroupsFilter.type === 'security' && !g.securityEnabled) return false;
@@ -7184,8 +7227,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         }
         return true;
       });
-
-      // Sort
       const { sortCol, sortDir } = idGroupsFilter;
       filtered.sort((a, b) => {
         let av, bv;
@@ -7195,6 +7236,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         else                           { av = (a[sortCol] || '').toLowerCase(); bv = (b[sortCol] || '').toLowerCase(); }
         return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
+      return filtered;
+    }
+    function renderIdGroupsPage(c, params) {
+      if (params) idGroupsFilter = { ...idGroupsFilter, ...params };
+      const filtered = _idGroupsFiltered();
 
       c.innerHTML = `
         <div class="hh-toolbar">
@@ -7204,10 +7250,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idGroupsSyncBtn" onclick="syncGraphGroupsInline()">🔄 Sync Group List</button>
-            <button class="hh-btn" onclick="exportGroupsCsv()" title="Export groups as CSV for manual review">📤 Export</button>
-            <input type="text" class="hh-input" placeholder="Search groups…" style="width:220px;"
-              value="${escapeHtml(idGroupsFilter.search)}"
-              oninput="idGroupsFilter.search=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
+            ${exportMenu('exportGroupsCsv', filtered.length, (idData.groups || []).length)}
+            ${searchBox('idGroupsSearchBox', idGroupsFilter.search, 'Search groups…', v => `idGroupsFilter.search=${v};renderIdGroupsPage(document.getElementById('idPageContent'))`, 220)}
             <select class="hh-select" style="width:160px;" onchange="idGroupsFilter.compliance=this.value; renderIdGroupsPage(document.getElementById('idPageContent'))">
               <option value="" ${!idGroupsFilter.compliance?'selected':''}>All compliance</option>
               <option value="Needs Review" ${idGroupsFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
@@ -7781,8 +7825,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
 
     // CSV export of the guest list for manual / offline access review.
-    function exportExternalAccountsCsv() {
-      const rows = idData.externalAccounts || [];
+    function exportExternalAccountsCsv(scope) {
+      const rows = scope === 'view' ? _idExtFiltered() : (idData.externalAccounts || []);
       if (!rows.length) { showToast('No guest accounts to export'); return; }
       const esc = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
       const header = ['Name', 'Email/UPN', 'Company', 'Invite State', 'Enabled', 'Created', 'Last Sign-in', 'Dormant Days', 'Risk Flags', 'Compliance', 'Last Reviewed', 'Reviewed By'];
@@ -7804,7 +7848,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const url = URL.createObjectURL(blob);
       const el = document.createElement('a');
       el.href = url;
-      el.download = 'external-access-review-' + new Date().toISOString().slice(0, 10) + '.csv';
+      el.download = 'external-access-review' + (scope === 'view' ? '-filtered' : '') + '-' + new Date().toISOString().slice(0, 10) + '.csv';
       el.click();
       URL.revokeObjectURL(url);
       showToast(`Exported ${rows.length} guest account(s)`);
@@ -7824,16 +7868,18 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     }
     const _csvDate = () => new Date().toISOString().slice(0, 10);
 
-    function exportGroupsCsv() {
-      const rows = (idData.groups || []).map(g => {
+    function exportGroupsCsv(scope) {
+      const source = scope === 'view' ? _idGroupsFiltered() : (idData.groups || []);
+      const rows = source.map(g => {
         const lr = lastReviewDate(g, idData.reviews, rv => rv.groupId === g.groupId);
         return [g.displayName, g.securityEnabled ? 'Security' : '', g.isM365 ? 'M365' : '', g.memberCount ?? (g.members || []).length, g.ownerCount ?? (g.owners || []).length, Object.keys(g.memberStates || {}).length, g.compliance || 'Needs Review', lr ? fmtDate(lr) : ''];
       });
-      downloadCsv('security-groups-review-' + _csvDate() + '.csv', ['Group', 'Security', 'M365', 'Members', 'Owners', 'Members Reviewed', 'Compliance', 'Last Reviewed'], rows);
+      downloadCsv('security-groups-review' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv', ['Group', 'Security', 'M365', 'Members', 'Owners', 'Members Reviewed', 'Compliance', 'Last Reviewed'], rows);
     }
-    function exportRolesCsv() {
-      const rows = (idData.roles || []).map(r => [r.principalName, r.principalType, r.principalEmail, r.roleName, r.scopeLevel, r.resourceGroup, r.compliance || 'Needs Review', r.pendingRemoval ? 'Marked for Removal' : '', r.lastReviewedAt ? fmtDate(r.lastReviewedAt) : '']);
-      downloadCsv('azure-role-assignments-review-' + _csvDate() + '.csv', ['Principal', 'Type', 'Email', 'Role', 'Scope', 'Resource Group', 'Compliance', 'Removal', 'Last Reviewed'], rows);
+    function exportRolesCsv(scope) {
+      const source = scope === 'view' ? _idRolesFiltered() : (idData.roles || []);
+      const rows = source.map(r => [r.principalName, r.principalType, r.principalEmail, r.roleName, r.scopeLevel, r.resourceGroup, r.compliance || 'Needs Review', r.pendingRemoval ? 'Marked for Removal' : '', r.lastReviewedAt ? fmtDate(r.lastReviewedAt) : '']);
+      downloadCsv('azure-role-assignments-review' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv', ['Principal', 'Type', 'Email', 'Role', 'Scope', 'Resource Group', 'Compliance', 'Removal', 'Last Reviewed'], rows);
     }
     function exportDirectoryRolesCsv() {
       const rows = [];
@@ -7846,27 +7892,31 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       }
       downloadCsv('directory-roles-review-' + _csvDate() + '.csv', ['Role', 'Privileged', 'Member', 'UPN', 'Type', 'Assignment', 'Via', 'Member State', 'Compliance', 'Last Reviewed'], rows);
     }
-    function exportAppsCsv() {
-      const rows = (idData.apps || []).map(a => {
+    function exportAppsCsv(scope) {
+      const source = scope === 'view' ? _idAppsFiltered() : (idData.apps || []);
+      const rows = source.map(a => {
         const lr = a.lastReviewedAt ? fmtDate(a.lastReviewedAt) : (() => { const d = lastReviewDate(a, idData.reviews, rv => rv.appId === a.appObjectId); return d ? fmtDate(d) : ''; })();
         return [a.displayName, a.clientId, a.multiTenant ? 'Multi-tenant' : 'Single', a.secretCount, a.certCount, a.soonestExpiry ? fmtDate(a.soonestExpiry) : '', (a.highRiskPerms || []).join('; '), a.compliance || 'Needs Review', lr];
       });
-      downloadCsv('app-registrations-review-' + _csvDate() + '.csv', ['App', 'Client ID', 'Audience', 'Secrets', 'Certs', 'Soonest Expiry', 'High-risk Perms', 'Compliance', 'Last Reviewed'], rows);
+      downloadCsv('app-registrations-review' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv', ['App', 'Client ID', 'Audience', 'Secrets', 'Certs', 'Soonest Expiry', 'High-risk Perms', 'Compliance', 'Last Reviewed'], rows);
     }
-    function exportDlpPoliciesCsv() {
-      const rows = (dlpData.policies || []).map(p => [p.name, p.dlpEngines, p.cloudApps, p.action, p.severity, p.state, p.compliance || 'Needs Review', p.lastReviewedAt ? fmtDate(p.lastReviewedAt) : '']);
-      downloadCsv('dlp-policies-review-' + _csvDate() + '.csv', ['Policy', 'Engines', 'Cloud Apps', 'Action', 'Severity', 'State', 'Compliance', 'Last Reviewed'], rows);
+    function exportDlpPoliciesCsv(scope) {
+      const source = scope === 'view' ? _dlpPoliciesFiltered() : (dlpData.policies || []);
+      const rows = source.map(p => [p.name, p.dlpEngines, p.cloudApps, p.action, p.severity, p.state, p.compliance || 'Needs Review', p.lastReviewedAt ? fmtDate(p.lastReviewedAt) : '']);
+      downloadCsv('dlp-policies-review' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv', ['Policy', 'Engines', 'Cloud Apps', 'Action', 'Severity', 'State', 'Compliance', 'Last Reviewed'], rows);
     }
-    function exportFirewallRulesCsv() {
-      const rows = (data.rules || []).map(r => {
+    function exportFirewallRulesCsv(scope) {
+      const source = scope === 'view' ? _rulesFiltered() : (data.rules || []);
+      const rows = source.map(r => {
         const lr = lastReviewDate(r, data.reviews, rv => rv.ruleInternalId === r.id || (rv.ruleId && rv.ruleId === r.ruleId));
         return [r.platform, r.ruleId, r.name, r.direction, r.action, r.source, r.destination, r.compliance || 'Needs Review', lr ? fmtDate(lr) : ''];
       });
-      downloadCsv('firewall-rules-review-' + _csvDate() + '.csv', ['Platform', 'Rule ID', 'Name', 'Direction', 'Action', 'Source', 'Destination', 'Compliance', 'Last Reviewed'], rows);
+      downloadCsv('firewall-rules-review' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv', ['Platform', 'Rule ID', 'Name', 'Direction', 'Action', 'Source', 'Destination', 'Compliance', 'Last Reviewed'], rows);
     }
 
-    function renderIdExternalPage(c, params) {
-      if (params) idExtFilter = { ...idExtFilter, ...params };
+    // Shared filter+sort for the external/guest list — used by the render and
+    // the "current view" CSV export.
+    function _idExtFiltered() {
       const search = idExtFilter.search.toLowerCase();
       const accounts = idData.externalAccounts || [];
       const filtered = accounts.filter(a => {
@@ -7883,7 +7933,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         if (idExtFilter.risk === 'dormant' && !(a.dormantDays != null && a.dormantDays > EXT_DORMANT_DAYS)) return false;
         return true;
       });
-
       const { sortCol, sortDir } = idExtFilter;
       filtered.sort((a, b) => {
         let av, bv;
@@ -7892,7 +7941,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         else { av = (a[sortCol] || '').toString().toLowerCase(); bv = (b[sortCol] || '').toString().toLowerCase(); }
         return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
-
+      return filtered;
+    }
+    function renderIdExternalPage(c, params) {
+      if (params) idExtFilter = { ...idExtFilter, ...params };
+      const accounts = idData.externalAccounts || [];
+      const filtered = _idExtFiltered();
       const flaggedCount = accounts.filter(a => idExtRiskFlags(a).length > 0).length;
 
       c.innerHTML = `
@@ -7905,10 +7959,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idExtSyncBtn" onclick="syncGraphGuestsInline()">🔄 Sync Guests</button>
-            <button class="hh-btn" onclick="exportExternalAccountsCsv()" title="Export the guest list as CSV for manual / offline review">📤 Export for review</button>
-            <input type="text" class="hh-input" placeholder="Search guests…" style="width:200px;"
-              value="${escapeHtml(idExtFilter.search)}"
-              oninput="idExtFilter.search=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
+            ${exportMenu('exportExternalAccountsCsv', filtered.length, accounts.length)}
+            ${searchBox('idExtSearchBox', idExtFilter.search, 'Search guests…', v => `idExtFilter.search=${v};renderIdExternalPage(document.getElementById('idPageContent'))`, 200)}
             <select class="hh-select" style="width:150px;" onchange="idExtFilter.compliance=this.value; renderIdExternalPage(document.getElementById('idPageContent'))">
               <option value="" ${!idExtFilter.compliance?'selected':''}>All compliance</option>
               <option value="Needs Review" ${idExtFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
@@ -8091,11 +8143,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       return flags;
     }
 
-    function renderIdAppsPage(c, params) {
-      if (params) idAppsFilter = { ...idAppsFilter, ...params };
+    // Shared filter+sort for the app-registrations list — used by the render
+    // and the "current view" CSV export.
+    function _idAppsFiltered() {
       const search = idAppsFilter.search.toLowerCase();
-      const apps = idData.apps || [];
-      const filtered = apps.filter(a => {
+      const filtered = (idData.apps || []).filter(a => {
         if (search && ![a.displayName, a.clientId, (a.highRiskPerms || []).join(' ')].join(' ').toLowerCase().includes(search)) return false;
         if (idAppsFilter.compliance && (a.compliance || 'Needs Review') !== idAppsFilter.compliance) return false;
         if (idAppsFilter.risk === 'flagged' && idAppRiskFlags(a).length === 0) return false;
@@ -8111,6 +8163,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         else { av = (a[sortCol] || '').toString().toLowerCase(); bv = (b[sortCol] || '').toString().toLowerCase(); }
         return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
+      return filtered;
+    }
+    function renderIdAppsPage(c, params) {
+      if (params) idAppsFilter = { ...idAppsFilter, ...params };
+      const apps = idData.apps || [];
+      const filtered = _idAppsFiltered();
       const flaggedCount = apps.filter(a => idAppRiskFlags(a).length > 0).length;
 
       c.innerHTML = `
@@ -8123,9 +8181,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idAppsSyncBtn" onclick="syncAppRegistrations()">🔄 Sync Apps</button>
-            <button class="hh-btn" onclick="exportAppsCsv()" title="Export app registrations as CSV for manual review">📤 Export</button>
-            <input type="text" class="hh-input" placeholder="Search apps…" style="width:200px;" value="${escapeHtml(idAppsFilter.search)}"
-              oninput="idAppsFilter.search=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
+            ${exportMenu('exportAppsCsv', filtered.length, apps.length)}
+            ${searchBox('idAppsSearchBox', idAppsFilter.search, 'Search apps…', v => `idAppsFilter.search=${v};renderIdAppsPage(document.getElementById('idPageContent'))`, 200)}
             <select class="hh-select" style="width:150px;" onchange="idAppsFilter.compliance=this.value; renderIdAppsPage(document.getElementById('idPageContent'))">
               <option value="" ${!idAppsFilter.compliance ? 'selected' : ''}>All compliance</option>
               <option value="Needs Review" ${idAppsFilter.compliance === 'Needs Review' ? 'selected' : ''}>Needs Review</option>
@@ -8466,10 +8523,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       return idRolesFilter.sortDir === 1 ? '<span style="margin-left:4px;">↑</span>' : '<span style="margin-left:4px;">↓</span>';
     }
 
-    function renderIdRolesPage(c, params) {
-      if (params) idRolesFilter = { ...idRolesFilter, ...params };
+    // Shared filter+sort for the Azure (ARM) role-assignments table — used by
+    // the render and the "current view" CSV export. (Directory roles are a
+    // separate section this filter does not apply to.)
+    function _idRolesFiltered() {
       const search = idRolesFilter.search.toLowerCase();
-      const filtered = idData.roles.filter(r => {
+      return (idData.roles || []).filter(r => {
         if (idRolesFilter.compliance && (r.compliance || 'Needs Review') !== idRolesFilter.compliance) return false;
         if (idRolesFilter.scopeLevel && r.scopeLevel !== idRolesFilter.scopeLevel) return false;
         if (idRolesFilter.principalType && r.principalType !== idRolesFilter.principalType) return false;
@@ -8485,6 +8544,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         else { av = (a[sortCol] || '').toString().toLowerCase(); bv = (b[sortCol] || '').toString().toLowerCase(); }
         return av < bv ? -sortDir : av > bv ? sortDir : 0;
       });
+    }
+    function renderIdRolesPage(c, params) {
+      if (params) idRolesFilter = { ...idRolesFilter, ...params };
+      const filtered = _idRolesFiltered();
 
       const scopeLevels = [...new Set(idData.roles.map(r => r.scopeLevel).filter(Boolean))].sort();
       const principalTypes = [...new Set(idData.roles.map(r => r.principalType).filter(Boolean))].sort();
@@ -8499,12 +8562,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idRolesSyncBtn" onclick="syncAzureRoleAssignments()">🔄 Sync Assignments</button>
             <button class="hh-btn" id="idDirRolesSyncBtn" onclick="syncDirectoryRoles()">🔄 Sync Directory Roles</button>
-            <button class="hh-btn" onclick="exportRolesCsv()" title="Export ARM role assignments as CSV">📤 Assignments</button>
+            ${exportMenu('exportRolesCsv', filtered.length, (idData.roles || []).length, '📤 Assignments…')}
             <button class="hh-btn" onclick="exportDirectoryRolesCsv()" title="Export directory role members as CSV">📤 Dir roles</button>
             ${(idData.roles||[]).some(r=>r.pendingRemoval) ? `<button class="hh-btn" style="background:#b45309;color:#fff;" onclick="generateRoleRemovalScript()">🧾 Removal Script (${(idData.roles||[]).filter(r=>r.pendingRemoval).length})</button>` : ''}
-            <input type="text" class="hh-input" placeholder="Search roles…" style="width:200px;"
-              value="${escapeHtml(idRolesFilter.search)}"
-              oninput="idRolesFilter.search=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
+            ${searchBox('idRolesSearchBox', idRolesFilter.search, 'Search roles…', v => `idRolesFilter.search=${v};renderIdRolesPage(document.getElementById('idPageContent'))`, 200)}
             <select class="hh-select" style="width:150px;" onchange="idRolesFilter.compliance=this.value; renderIdRolesPage(document.getElementById('idPageContent'))">
               <option value="" ${!idRolesFilter.compliance?'selected':''}>All compliance</option>
               <option value="Needs Review" ${idRolesFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
@@ -8823,8 +8884,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       }
     }
 
-    function exportPimDevicesCsv() {
+    // Shared filter for the PIM-eligible user list (search + risk-only) — used
+    // by the card render and the "current view" CSV export.
+    function _pimDevFilteredUsers() {
       const users = getPimEligibleUsers();
+      const byUser = (idData.pimDevices || {}).byUser || {};
+      const search = pimDevFilter.search.trim().toLowerCase();
+      return users.filter(u => {
+        if (pimDevFilter.riskOnly && byUser[u.id] && ((byUser[u.id].devices || []).length)) return false;
+        if (!search) return true;
+        const blob = [u.displayName, u.upn, ...u.roles.map(r => r.roleName)].join(' ').toLowerCase();
+        return blob.includes(search);
+      });
+    }
+    function exportPimDevicesCsv(scope) {
+      const users = scope === 'view' ? _pimDevFilteredUsers() : getPimEligibleUsers();
       const byUser = (idData.pimDevices || {}).byUser || {};
       const rows = [];
       for (const u of users) {
@@ -8840,7 +8914,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           }
         }
       }
-      downloadCsv('pim-device-assignments-' + _csvDate() + '.csv',
+      downloadCsv('pim-device-assignments' + (scope === 'view' ? '-filtered' : '') + '-' + _csvDate() + '.csv',
         ['Admin User', 'Admin UPN', 'Device Account', 'Privileged Roles (PIM)', 'Device', 'Join Type', 'Compliant', 'Managed', 'OS', 'Last Sign-In', 'Device ID (CA filter)'], rows);
     }
 
@@ -8858,13 +8932,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       for (const u of synced) for (const d of ((byUser[u.id] || {}).devices || [])) if (d.deviceId) distinctDevices.add(d.deviceId);
 
       let cards = '';
-      const search = pimDevFilter.search.trim().toLowerCase();
-      const shown = users.filter(u => {
-        if (pimDevFilter.riskOnly && byUser[u.id] && ((byUser[u.id].devices || []).length)) return false;
-        if (!search) return true;
-        const blob = [u.displayName, u.upn, ...u.roles.map(r => r.roleName)].join(' ').toLowerCase();
-        return blob.includes(search);
-      });
+      const shown = _pimDevFilteredUsers();
 
       for (const u of shown) {
         const rec = byUser[u.id];
@@ -8924,11 +8992,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           </div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="pimDevSyncBtn" onclick="syncPimDeviceAssignments()">🔄 Sync Device Assignments</button>
-            <button class="hh-btn" onclick="exportPimDevicesCsv()" title="Export users + devices (incl. Device IDs for the CA filter) as CSV">📤 Export CSV</button>
+            ${exportMenu('exportPimDevicesCsv', shown.length, users.length)}
             <button class="hh-btn" onclick="pimDevFilter.showMap ? closePimMapEditor() : openPimMapEditor()" title="Manually map admin accounts whose normal account can't be auto-derived">🔗 Account Mappings (${Object.keys(idData.pimDeviceAliases || {}).length})</button>
-            <input type="text" class="hh-input" placeholder="Search user / role…" style="width:200px;"
-              value="${escapeHtml(pimDevFilter.search)}"
-              oninput="pimDevFilter.search=this.value; renderPimDevicesPage(document.getElementById('idPageContent'))">
+            ${searchBox('pimDevSearchBox', pimDevFilter.search, 'Search user / role…', v => `pimDevFilter.search=${v};renderPimDevicesPage(document.getElementById('idPageContent'))`, 200)}
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
               <input type="checkbox" ${pimDevFilter.riskOnly ? 'checked' : ''} onchange="pimDevFilter.riskOnly=this.checked; renderPimDevicesPage(document.getElementById('idPageContent'))"> Only at-risk
             </label>
@@ -9790,8 +9856,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     /* ---- policies page ---- */
     let dlpPoliciesFilter = { compliance: '', action: '', search: '' };
 
-    function renderDlpPoliciesPage(c) {
-      let filtered = dlpData.policies;
+    // Shared filter for the DLP policies list — used by the render and the
+    // "current view" CSV export.
+    function _dlpPoliciesFiltered() {
+      let filtered = dlpData.policies || [];
       if (dlpPoliciesFilter.compliance) filtered = filtered.filter(p => p.compliance === dlpPoliciesFilter.compliance);
       if (dlpPoliciesFilter.action) filtered = filtered.filter(p => p.action === dlpPoliciesFilter.action);
       if (dlpPoliciesFilter.search) {
@@ -9803,13 +9871,16 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           (p.notes||'').toLowerCase().includes(q)
         );
       }
+      return filtered;
+    }
+    function renderDlpPoliciesPage(c) {
+      const filtered = _dlpPoliciesFiltered();
 
       c.innerHTML = `
         <div class="section-title">DLP Policies</div>
         <div class="section-sub">${dlpData.policies.length} policies from Zscaler ZIA Web DLP.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;align-items:center;">
-          <input class="hh-input" style="width:220px;" placeholder="Search…" value="${escapeHtml(dlpPoliciesFilter.search)}"
-            oninput="dlpPoliciesFilter.search=this.value;renderDlpPoliciesPage(document.getElementById('dlpPageContent'))">
+          ${searchBox('dlpPoliciesSearchBox', dlpPoliciesFilter.search, 'Search…', v => `dlpPoliciesFilter.search=${v};renderDlpPoliciesPage(document.getElementById('dlpPageContent'))`, 220)}
           <select class="hh-select" style="width:160px;" onchange="dlpPoliciesFilter.compliance=this.value;renderDlpPoliciesPage(document.getElementById('dlpPageContent'))">
             <option value="" ${!dlpPoliciesFilter.compliance?'selected':''}>All Status</option>
             <option value="Needs Review" ${dlpPoliciesFilter.compliance==='Needs Review'?'selected':''}>Needs Review</option>
@@ -9825,7 +9896,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             <option value="Coach" ${dlpPoliciesFilter.action==='Coach'?'selected':''}>Coach</option>
           </select>
           <span style="font-size:12px;color:var(--hh-text-light);">${filtered.length} of ${dlpData.policies.length}</span>
-          <button class="hh-btn" onclick="exportDlpPoliciesCsv()" title="Export DLP policies as CSV for manual review">📤 Export</button>
+          ${exportMenu('exportDlpPoliciesCsv', filtered.length, (dlpData.policies || []).length)}
         </div>
         ${filtered.length === 0
           ? '<div class="hh-state"><span>No policies match the current filter.</span></div>'
@@ -10666,7 +10737,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       function sc(col) { return `onclick="${fKey}.sortCol='${col}';${fKey}.sortDir=(${fKey}.sortCol==='${col}'&&${fKey}.sortDir==='desc')?'asc':'desc';${fKey}.sortCol='${col}';showDlpPage('${page}')"`; }
       c.innerHTML = `
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
-          <input class="hh-input" style="width:190px;" placeholder="Search…" value="${escapeHtml(filterObj.q)}" oninput="${fKey}.q=this.value;showDlpPage('${page}')">
+          ${searchBox(fKey + 'SearchBox', filterObj.q, 'Search…', v => `${fKey}.q=${v};showDlpPage('${page}')`, 190)}
           <select class="hh-select" style="width:150px;" onchange="${fKey}.dept=this.value;showDlpPage('${page}')">
             <option value="">All Depts</option>${depts.map(d=>`<option value="${escapeHtml(d)}"${filterObj.dept===d?' selected':''}>${escapeHtml(d)}</option>`).join('')}
           </select>
