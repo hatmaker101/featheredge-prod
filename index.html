@@ -1239,6 +1239,26 @@
       if (typeof updateNotifBell === 'function') updateNotifBell();
     }
 
+    // Re-render the active view after a background data-load for `product`
+    // resolves. On a hard refresh, init() renders the active product before the
+    // fire-and-forget product loaders (initVuln/initDlp/reloadPatches/…) finish,
+    // so the view paints blank/stale; this repaints it once the data lands.
+    // (Firewall data is awaited in init().) The Exec dashboard and Work Queue
+    // aggregate across every product, so any product's load must refresh them —
+    // otherwise they'd render zeroed compliance/queue numbers on refresh.
+    function refreshIfViewing(product) {
+      if (currentProduct === product) {
+        if (product === 'vulnerabilities') showVulnPage(currentVulnPage || 'vuln-dashboard');
+        else if (product === 'dlp') showDlpPage(currentDlpPage || 'dlp-dashboard');
+      } else if (currentProduct === 'exec') {
+        renderExecDashboard();
+      } else if (currentProduct === 'myqueue') {
+        renderMyQueue();
+      } else if (currentProduct === 'health') {
+        renderSyncHealth();
+      }
+    }
+
     /* ============================================================
        PAGE ROUTING (within Firewall product, for now)
        ============================================================ */
@@ -4281,6 +4301,7 @@
         dlpData.syncHistory = dlpData.syncHistory || [];
         dlpData.config = dlpData.config || { nextFindingNumber: 1 };
       }
+      refreshIfViewing('dlp');
     }
     initDlp();
 
@@ -4315,7 +4336,7 @@
       vulnData.config.holidays = vulnData.config.holidays || [];
       if (vulnData.config.warnThreshold == null) vulnData.config.warnThreshold = 0.75;
     }
-    async function initVuln() { const s = await VulnStorage.load(); if (s && s.vulns !== undefined) vulnData = s; _vulnNormalizeStore(); }
+    async function initVuln() { const s = await VulnStorage.load(); if (s && s.vulns !== undefined) vulnData = s; _vulnNormalizeStore(); refreshIfViewing('vulnerabilities'); }
     initVuln();
     async function reloadVuln() { const s = await VulnStorage.load(); if (s && s.vulns !== undefined) vulnData = s; _vulnNormalizeStore(); }
     async function saveVulnData() { try { await VulnStorage.save(vulnData); } catch (e) { showToast('Failed to save vulnerability data'); throw e; } }
@@ -4328,7 +4349,7 @@
       async load() { return safeLoad(`${PATCH_DOC_NAME}.json`); },
       async save(d) { const r = await fetch(`/api/db?blob=${PATCH_DOC_NAME}.json`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }); if (!r.ok) throw new Error('Save failed: ' + r.status); }
     };
-    async function reloadPatches() { const s = await PatchStorage.load(); if (s && s.patches !== undefined) patchData = s; patchData.patches = patchData.patches || []; patchData.syncHistory = patchData.syncHistory || []; }
+    async function reloadPatches() { const s = await PatchStorage.load(); if (s && s.patches !== undefined) patchData = s; patchData.patches = patchData.patches || []; patchData.syncHistory = patchData.syncHistory || []; refreshIfViewing('vulnerabilities'); }
     reloadPatches();
 
     // Org-level Tanium report KPIs (BitLocker %, AppLocker blocks) — populated by
@@ -7023,6 +7044,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         const c = document.getElementById('idPageContent');
         if (c) showIdPage(currentIdPage);
       }
+      // Exec dashboard / Work Queue aggregate identity data too — repaint them
+      // if that's where the user landed on refresh.
+      refreshIfViewing('identity');
     }
     // Load identity data in the background on startup
     initIdentity();
@@ -10524,6 +10548,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         gqData.syncHistory = gqData.syncHistory || [];
         gqData.config = gqData.config || {};
       }
+      refreshIfViewing('dlp');
     }
     initGq();
     async function saveGqData() {
@@ -10556,6 +10581,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         paData.syncHistory = paData.syncHistory || [];
         paData.config = paData.config || {};
       }
+      refreshIfViewing('dlp');
     }
     initPa();
 
