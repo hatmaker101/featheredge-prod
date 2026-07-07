@@ -2718,7 +2718,12 @@ const TANIUM_DEFAULT_VULN_QUERY = `query CvesByEndpoint($first: Int = 100, $afte
 // SLA matrix per the security policy. business=true → skip weekends + holidays.
 // Cap on affected hostnames retained per CVE (UI shows 10; tickets list all
 // stored). Bounded to protect the ~2MB Cosmos blob.
-const VULN_MAX_HOSTS = 200;
+// Sample hostnames stored per CVE/patch. Only the first 10 are ever displayed
+// (list/dashboard/CSV all slice(0,10)); tickets carry the true total separately
+// as affectedHostCount. Kept small so the vulnerability-data / patch-data blobs
+// stay well under the 2 MB Cosmos item limit (200 was ~95% dead weight and
+// pushed vulnerability-data to ~1.8 MB). affectedHostCount preserves the count.
+const VULN_MAX_HOSTS = 25;
 const TANIUM_SLA = {
   Critical: { days: 7, business: true },
   High: { days: 15, business: true },
@@ -2950,6 +2955,12 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
     }
   }
   store.vulns = [...byId.values()];
+  // Compact stored sample-host lists to the cap — trims historical CVEs (incl.
+  // auto-remediated ones not in this run) that were saved with the old 200-host
+  // cap, so the blob shrinks toward its steady-state size on the next sync.
+  for (const v of store.vulns) {
+    if (Array.isArray(v.sampleHosts) && v.sampleHosts.length > VULN_MAX_HOSTS) v.sampleHosts = v.sampleHosts.slice(0, VULN_MAX_HOSTS);
+  }
   store.syncHistory = store.syncHistory || [];
   store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, errors: fetchErrors.length, deferred: incomplete || undefined });
   if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);

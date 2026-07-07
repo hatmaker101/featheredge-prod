@@ -4336,7 +4336,27 @@
       vulnData.config.holidays = vulnData.config.holidays || [];
       if (vulnData.config.warnThreshold == null) vulnData.config.warnThreshold = 0.75;
     }
-    async function initVuln() { const s = await VulnStorage.load(); if (s && s.vulns !== undefined) vulnData = s; _vulnNormalizeStore(); refreshIfViewing('vulnerabilities'); }
+    // Keep in sync with the server VULN_MAX_HOSTS cap (api/db/index.js). Only 10
+    // sample hosts are ever shown; the true count lives in affectedHostCount.
+    const VULN_SAMPLE_HOST_CAP = 25;
+    // One-time storage compaction: historical CVEs were stored with up to 200
+    // sample hostnames, pushing vulnerability-data toward the 2 MB Cosmos limit
+    // (past which saves fail). Trim to the cap and persist once so the blob drops
+    // to its steady-state size on the next page load, without waiting for a sync.
+    function _compactSampleHosts(arr, cap) {
+      let changed = false;
+      for (const item of (arr || [])) {
+        if (item && Array.isArray(item.sampleHosts) && item.sampleHosts.length > cap) { item.sampleHosts = item.sampleHosts.slice(0, cap); changed = true; }
+      }
+      return changed;
+    }
+    async function initVuln() {
+      const s = await VulnStorage.load();
+      if (s && s.vulns !== undefined) vulnData = s;
+      _vulnNormalizeStore();
+      if (_compactSampleHosts(vulnData.vulns, VULN_SAMPLE_HOST_CAP)) saveVulnData().catch(() => {});
+      refreshIfViewing('vulnerabilities');
+    }
     initVuln();
     async function reloadVuln() { const s = await VulnStorage.load(); if (s && s.vulns !== undefined) vulnData = s; _vulnNormalizeStore(); }
     async function saveVulnData() { try { await VulnStorage.save(vulnData); } catch (e) { showToast('Failed to save vulnerability data'); throw e; } }
