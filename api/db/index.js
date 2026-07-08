@@ -2917,7 +2917,16 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
   const fetchErrors = errors || [];
   const prev = store.vulns || [];
   const prevCount = prev.length;
-  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
+  // "Complete run" gate for auto-close. fetchTaniumVulnerabilities already pushes
+  // an error for every real completeness failure (GraphQL errors, the 50-page cap,
+  // or a non-paginating query), so an error-free fetch is authoritative. Tanium
+  // retains offline/stale endpoints until they are retired, so a CVE absent from a
+  // clean fetch is genuinely gone (patched or endpoint retired) — safe to prune so
+  // FeatherEdge matches Tanium. We do NOT use a count-drop heuristic: the stored
+  // set is a running union that legitimately dwarfs each day's active set, so any
+  // ratio test would wrongly defer forever and let stale CVEs accumulate. Only
+  // floor: never treat an empty result as complete (guards a silent bad fetch).
+  const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length === 0);
   const byId = new Map(prev.map(v => [v.cveId, v]));
   const incIds = new Set(incoming.map(v => v.cveId));
   let added = 0, updated = 0, remediated = 0, pendingTicket = 0;
