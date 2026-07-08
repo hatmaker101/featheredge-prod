@@ -3117,12 +3117,25 @@ async function handleTaniumTest(context) {
      VULN_AI_MODEL      optional — default claude-haiku-4-5-20251001
    ============================================================ */
 let _cisaKevCache = null, _cisaKevAt = 0;
+// Health of the last KEV fetch — surfaced so an empty catalog (egress blocked /
+// feed down) is distinguishable from "genuinely nothing exploited".
+let _cisaKevMeta = { count: 0, fetchedAt: null, error: 'not fetched yet' };
+function getCisaKevMeta() { return _cisaKevMeta; }
 async function getCisaKev() {
   if (_cisaKevCache && (Date.now() - _cisaKevAt) < 6 * 3600 * 1000) return _cisaKevCache;
   try {
     const res = await curlGetRetry('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { 'Accept': 'application/json' }, 60);
-    if (res.status === 200) { const j = JSON.parse(res.body); const map = {}; for (const v of (j.vulnerabilities || [])) map[(v.cveID || '').toUpperCase()] = v; _cisaKevCache = map; _cisaKevAt = Date.now(); }
-  } catch (e) { /* keep any prior cache */ }
+    if (res.status === 200) {
+      const j = JSON.parse(res.body); const map = {};
+      for (const v of (j.vulnerabilities || [])) map[(v.cveID || '').toUpperCase()] = v;
+      _cisaKevCache = map; _cisaKevAt = Date.now();
+      _cisaKevMeta = { count: Object.keys(map).length, catalogVersion: j.catalogVersion || null, dateReleased: j.dateReleased || null, fetchedAt: new Date(_cisaKevAt).toISOString(), error: null };
+    } else {
+      _cisaKevMeta = { count: _cisaKevMeta.count, catalogVersion: _cisaKevMeta.catalogVersion, fetchedAt: _cisaKevMeta.fetchedAt, error: 'HTTP ' + res.status, checkedAt: new Date().toISOString() };
+    }
+  } catch (e) {
+    _cisaKevMeta = { count: _cisaKevMeta.count, catalogVersion: _cisaKevMeta.catalogVersion, fetchedAt: _cisaKevMeta.fetchedAt, error: e.message, checkedAt: new Date().toISOString() };
+  }
   return _cisaKevCache || {};
 }
 async function fetchNvdCve(cve) {
@@ -3244,6 +3257,7 @@ async function handleVulnMitigation(context, req) {
         nvdError: nvdErr || null,
         references: categorizeRefs(nvd ? nvd.references : []),
         kev: kev ? { exploited: true, requiredAction: kev.requiredAction, dueDate: kev.dueDate, dateAdded: kev.dateAdded, ransomware: kev.knownRansomwareCampaignUse, shortDescription: kev.shortDescription } : { exploited: false },
+        kevCatalog: getCisaKevMeta(),
         summary
       })
     };

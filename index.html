@@ -4816,6 +4816,10 @@
              ${kev.requiredAction ? `<div style="margin-top:4px;"><strong>Required action:</strong> ${escapeHtml(kev.requiredAction)}</div>` : ''}
              ${kev.dueDate ? `<div><strong>Due:</strong> ${escapeHtml(kev.dueDate)}</div>` : ''}</div>`
         : `<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">Not in the CISA Known-Exploited-Vulnerabilities catalog.</div>`;
+      const cat = d.kevCatalog;
+      const catLine = !cat ? '' : ((cat.error && !cat.count)
+        ? `<div style="margin-top:4px;font-size:11px;color:var(--hh-danger);">⚠️ CISA KEV catalog unavailable — ${escapeHtml(cat.error)}. Exploited status can't be confirmed (check the function's outbound access to cisa.gov).</div>`
+        : `<div style="margin-top:4px;font-size:11px;color:var(--hh-text-light);">✔ Checked against CISA KEV — ${cat.count ? Number(cat.count).toLocaleString() : '—'} entries${cat.catalogVersion ? ` · v${escapeHtml(cat.catalogVersion)}` : ''}${cat.fetchedAt ? ` · loaded ${fmtDateTime(cat.fetchedAt)}` : ''}${cat.error ? ` · ⚠ last refresh failed (${escapeHtml(cat.error)})` : ''}</div>`);
       const nvd = d.nvd;
       const nvdBlock = nvd
         ? `<div style="margin-top:10px;font-size:13px;">${nvd.cvss ? `<span class="hh-badge hh-badge-neutral">CVSS ${nvd.cvss.score ?? '—'} ${escapeHtml(nvd.cvss.severity || '')}</span> ` : ''}${(nvd.cwes || []).map(w => `<span class="hh-badge hh-badge-neutral" style="font-size:10px;">${escapeHtml(w)}</span>`).join(' ')}
@@ -4832,7 +4836,7 @@
         : '';
       const refs = d.references || {};
       const refsBlock = _mitRefList('🩹 Patches', refs.patch) + _mitRefList('🏢 Vendor advisories', refs.vendor) + _mitRefList('🛡️ Mitigations', refs.mitigation) + _mitRefList('🔗 Other references', refs.other) + _mitRefList('💥 Exploits', refs.exploit);
-      b.innerHTML = head + kevBanner + nvdBlock + aiBlock + (refsBlock || '<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">No reference links from NVD.</div>') + _vulnScriptBlock(cveId);
+      b.innerHTML = head + kevBanner + catLine + nvdBlock + aiBlock + (refsBlock || '<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">No reference links from NVD.</div>') + _vulnScriptBlock(cveId);
     }
     // --- AI-drafted Tanium remediation script (a reviewable DRAFT, never auto-run) ---
     const vulnScriptCache = {};
