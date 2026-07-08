@@ -2899,7 +2899,7 @@ function vulnSlaDueMs(v, config) {
   return sla.business ? vulnAddBusinessDays(start, sla.days, (config && config.holidays) || []) : start + sla.days * 86400000;
 }
 function vulnSlaState(v, config) {
-  if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved') return { state: 'closed' };
+  if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved' || v.status === 'Tanium Resolved - Pending') return { state: 'closed' };
   const due = vulnSlaDueMs(v, config);
   if (due == null) return { state: 'none' };
   const now = Date.now();
@@ -2917,23 +2917,24 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
   const fetchErrors = errors || [];
   const prev = store.vulns || [];
   const prevCount = prev.length;
-  // Auto-close uses LAST-SEEN AGING, not single-sync absence. Observed reality:
-  // the Tanium fetch under-reports a wildly different subset each day with NO
-  // errors (e.g. 157 one day, 1160 the next), so no single fetch is an
-  // authoritative snapshot and a count-ratio test just defers forever (stale CVEs
-  // then accumulate — the store grew to ~2.6k vs ~600 active). Instead we refresh
-  // `lastSeen` for every CVE in each run and only close one after it has been
-  // absent for `staleCloseDays` consecutive days (default 14): a genuinely active
-  // CVE reappears within the window and resets the clock; a resolved/retired one
-  // keeps aging until it crosses the threshold. `incomplete` still skips the
-  // close pass on a broken fetch (errors or empty) so an outage can't age
-  // everything out.
+  // Tanium is the source of truth. A CVE missing from a (complete) sync drops out
+  // of the LIVE set immediately — status → "Tanium Resolved - Pending" (not Open,
+  // so the active count changes on that sync) — and then sits in limbo for
+  // `staleCloseDays` (default 3) before it's fully closed to "Tanium Resolved".
+  // The pending window absorbs the fetch's day-to-day variance (it under-reports a
+  // different subset each day with NO errors, e.g. 157 one day / 1160 the next): a
+  // CVE that reappears inside the window snaps back to Open; only a genuinely-gone
+  // one survives to close. Exception: a CVE with an open ticket stays pending (does
+  // not auto-close) until its ticket closes — syncTicketStatuses finalizes it.
+  // `incomplete` (errors or empty) skips the whole pass so a broken fetch can't
+  // sweep the live set into pending.
   const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length === 0);
-  const staleCloseDays = (store.config && store.config.staleCloseDays) || 14;
+  const staleCloseDays = (store.config && store.config.staleCloseDays) || 3;
   const staleCutoffMs = Date.parse(now) - staleCloseDays * 86400000;
+  const PENDING = 'Tanium Resolved - Pending';
   const byId = new Map(prev.map(v => [v.cveId, v]));
   const incIds = new Set(incoming.map(v => v.cveId));
-  let added = 0, updated = 0, remediated = 0, pendingTicket = 0;
+  let added = 0, updated = 0, remediated = 0, pending = 0, pendingTicket = 0;
   for (const inc of incoming) {
     const ex = byId.get(inc.cveId);
     if (ex) {
@@ -2947,11 +2948,11 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
       ex.lastSeen = inc.lastSeen || now;
       ex.lastSyncedAt = now;
-      // Back in Tanium: clear the "gone from Tanium" flag and reopen if it had
-      // been auto-closed (by Tanium-resolve or the legacy auto-remediation).
+      // Back in Tanium: a pending CVE snaps straight back to live; clear the legacy
+      // gone flag; reopen only auto-closed CVEs (never override a human's manual close).
       if (ex.taniumGone) { delete ex.taniumGone; delete ex.taniumGoneAt; }
-      // Reopen only auto-closed CVEs (don't override a human's manual close).
-      if ((ex.status === 'Tanium Resolved' && ex.autoResolved) || (ex.status === 'Remediated' && ex.autoRemediated && !ex.manualStatus)) {
+      if (ex.status === PENDING) { ex.status = 'Open'; ex.reopenedAt = now; delete ex.pendingSince; delete ex.autoResolved; }
+      else if ((ex.status === 'Tanium Resolved' && ex.autoResolved) || (ex.status === 'Remediated' && ex.autoRemediated && !ex.manualStatus)) {
         ex.status = 'Open'; ex.reopenedAt = now; delete ex.autoResolved; delete ex.autoRemediated;
       }
       updated++;
@@ -2964,29 +2965,23 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       added++;
     }
   }
-  // CVEs no longer reported by Tanium — only act on a verified-complete run.
-  // FeatherEdge mirrors Tanium at the latest sync: a CVE that vanished was
-  // resolved in Tanium (its own automation or the security team's work there),
-  // so mark it "Tanium Resolved". Exception: if a Freshservice ticket is still
-  // being worked, keep it open and flag it (taniumGone) so the ticket drives
-  // closure — syncTicketStatuses promotes it to "Tanium Resolved" when the
-  // ticket closes.
+  // CVEs no longer reported by Tanium — only on a complete run. A live CVE drops
+  // to PENDING now (leaves the active count immediately); a CVE already pending is
+  // fully closed once it has sat pending for the grace window — unless it still has
+  // an open ticket, in which case it waits for the ticket (syncTicketStatuses).
   if (!incomplete) {
     const CLOSED = new Set(['Remediated', 'Risk Accepted', 'False Positive', 'Tanium Resolved']);
     for (const v of byId.values()) {
       if (incIds.has(v.cveId) || CLOSED.has(v.status)) continue;
-      // Only act once the CVE has been absent for the full grace window — this
-      // tolerates the partial/rotating daily fetches (a still-active CVE will have
-      // reappeared and refreshed lastSeen inside the window).
-      const seenMs = Date.parse(v.lastSeen || v.lastSyncedAt || v.firstDetected || v.createdAt) || 0;
-      if (seenMs > staleCutoffMs) continue;
-      if (v.ticketId) {
-        if (!v.taniumGone) { v.taniumGone = true; v.taniumGoneAt = now; }
-        pendingTicket++;
+      if (v.status === PENDING) {
+        if (v.ticketId) { pendingTicket++; continue; }        // hold until the ticket closes
+        const sinceMs = Date.parse(v.pendingSince || v.taniumGoneAt || now) || Date.parse(now);
+        if (sinceMs <= staleCutoffMs) { v.status = 'Tanium Resolved'; v.taniumResolvedAt = now; v.autoResolved = true; delete v.pendingSince; remediated++; }
+        else pending++;
       } else {
-        v.status = 'Tanium Resolved'; v.taniumResolvedAt = now; v.autoResolved = true;
-        delete v.taniumGone; delete v.taniumGoneAt;
-        remediated++;
+        // Live and gone from Tanium — move to limbo immediately.
+        v.status = PENDING; v.pendingSince = now; delete v.taniumGone; delete v.taniumGoneAt;
+        pending++; if (v.ticketId) pendingTicket++;
       }
     }
   }
@@ -2998,9 +2993,9 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
     if (Array.isArray(v.sampleHosts) && v.sampleHosts.length > VULN_MAX_HOSTS) v.sampleHosts = v.sampleHosts.slice(0, VULN_MAX_HOSTS);
   }
   store.syncHistory = store.syncHistory || [];
-  store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, pendingTicket, errors: fetchErrors.length, deferred: incomplete || undefined });
+  store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, pending, pendingTicket, errors: fetchErrors.length, deferred: incomplete || undefined });
   if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);
-  return { added, updated, remediated, pendingTicket, incomplete };
+  return { added, updated, remediated, pending, pendingTicket, incomplete };
 }
 
 // Record one daily snapshot of vulnerability posture for trend tracking. Keyed

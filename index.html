@@ -2302,12 +2302,12 @@
         for (const { t, o } of targets) {
           try {
             const r = await (await fetch('/api/db?action=fs-ticket-status&id=' + encodeURIComponent(o.ticketId))).json();
-            if (r.deleted) { delete o.ticketId; delete o.ticketUrl; delete o.ticketStatus; if (t === 'v' && o.taniumGone && vulnIsOpen(o)) { const ts = new Date().toISOString(); o.status = 'Tanium Resolved'; o.taniumResolvedAt = ts; o.autoResolved = true; delete o.taniumGone; delete o.taniumGoneAt; resolved++; } cleared++; continue; }
+            if (r.deleted) { delete o.ticketId; delete o.ticketUrl; delete o.ticketStatus; if (t === 'v' && o.status === 'Tanium Resolved - Pending') { const ts = new Date().toISOString(); o.status = 'Tanium Resolved'; o.taniumResolvedAt = ts; o.autoResolved = true; delete o.pendingSince; resolved++; } cleared++; continue; }
             if (r.statusLabel) {
               if (o.ticketStatus !== r.statusLabel) { o.ticketStatus = r.statusLabel; updated++; }
               if (r.closed) {
                 const now = new Date().toISOString();
-                if (t === 'v') { if (vulnIsOpen(o)) { if (o.taniumGone) { o.status = 'Tanium Resolved'; o.taniumResolvedAt = now; o.autoResolved = true; delete o.taniumGone; delete o.taniumGoneAt; } else { o.status = 'Remediated'; o.manualStatus = true; o.remediatedAt = now; } resolved++; } }
+                if (t === 'v') { if (o.status === 'Tanium Resolved - Pending') { o.status = 'Tanium Resolved'; o.taniumResolvedAt = now; o.autoResolved = true; delete o.pendingSince; resolved++; } else if (vulnIsOpen(o)) { o.status = 'Remediated'; o.manualStatus = true; o.remediatedAt = now; resolved++; } }
                 else if (o.status === 'Open' || o.status === 'In Progress') { o.status = 'Resolved'; o.resolvedAt = now; o.updatedAt = now; resolved++; }
               }
             }
@@ -4699,7 +4699,7 @@
     function vulnAddBusinessDaysC(startMs, n, holidays) { const hs = new Set(holidays || []); const d = new Date(startMs); let a = 0; while (a < n) { d.setUTCDate(d.getUTCDate() + 1); if (!_vulnWeekend(d) && !hs.has(d.toISOString().slice(0, 10))) a++; } return d.getTime(); }
     function vulnSlaDue(v) { const sla = VULN_SLA[v.severity] || VULN_SLA.Low; if (sla.days == null) return null; const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt) || Date.now(); const cfg = vulnData.config || {}; return sla.business ? vulnAddBusinessDaysC(start, sla.days, cfg.holidays || []) : start + sla.days * 86400000; }
     function vulnSla(v) {
-      if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved') return { state: 'closed' };
+      if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved' || v.status === 'Tanium Resolved - Pending') return { state: 'closed' };
       const due = vulnSlaDue(v); if (due == null) return { state: 'none' };
       const now = Date.now(); const days = Math.ceil((due - now) / 86400000);
       if (now > due) return { state: 'breach', days: Math.abs(days), due };
@@ -4717,7 +4717,7 @@
       return '';
     }
     function vulnSevBadge(sev) { const cls = (sev === 'Critical' || sev === 'High') ? 'hh-badge-danger' : sev === 'Medium' ? 'hh-badge-warning' : sev === 'Low' ? 'hh-badge-info' : 'hh-badge-neutral'; return `<span class="hh-badge ${cls}">${escapeHtml(sev || '—')}</span>`; }
-    const VULN_STATUSES = ['Open', 'In Progress', 'Remediated', 'Tanium Resolved', 'Risk Accepted', 'False Positive'];
+    const VULN_STATUSES = ['Open', 'In Progress', 'Remediated', 'Tanium Resolved - Pending', 'Tanium Resolved', 'Risk Accepted', 'False Positive'];
     function vulnIsOpen(v) { return v.status === 'Open' || v.status === 'In Progress'; }
 
     // --- mutations (each persists + re-renders) ---
@@ -4914,6 +4914,7 @@
         await reloadVuln(); showVulnPage(currentVulnPage);
         const parts = [`${r.fetched} fetched`];
         if (r.added) parts.push(`${r.added} new`);
+        if (r.pending) parts.push(`${r.pending} pending close`);
         if (r.remediated) parts.push(`${r.remediated} Tanium-resolved`);
         if (r.pendingTicket) parts.push(`${r.pendingTicket} awaiting ticket`);
         if (r.breaches) parts.push(`⚠ ${r.breaches} breach`);
@@ -5198,10 +5199,19 @@
       'Open': 'background:var(--hh-frost-100);color:var(--hh-frost-ink);',
       'In Progress': 'background:var(--hh-warning-bg);color:var(--hh-coral-ink);',
       'Remediated': 'background:var(--hh-mint-100);color:var(--hh-mint-ink);',
+      'Tanium Resolved - Pending': 'background:var(--hh-amber-bg);color:var(--hh-amber);',
       'Tanium Resolved': 'background:var(--hh-mint-100);color:var(--hh-mint-ink);',
       'Risk Accepted': 'background:var(--hh-violet-100);color:var(--hh-violet-ink);',
       'False Positive': 'background:var(--surface-3);color:var(--hh-text-light);'
     };
+    // "Tanium Resolved - Pending" limbo label: awaiting-ticket, or a close countdown.
+    function _vulnPendingLabel(v) {
+      if (v.ticketId) return 'awaiting ticket';
+      const days = (vulnData.config && vulnData.config.staleCloseDays) || 3;
+      const since = Date.parse(v.pendingSince || v.taniumGoneAt || Date.now());
+      const left = Math.ceil((since + days * 86400000 - Date.now()) / 86400000);
+      return left <= 0 ? 'closing next sync' : `closes in ${left}d`;
+    }
     function _vulnListEl() { return document.getElementById('vulnPageContent'); }
     // Cap rendered cards so a 2k+ CVE list stays snappy to filter and repaint
     // (dark-mode toggle). "Show more" grows the cap; any filter change resets it.
@@ -5248,7 +5258,7 @@
             ${v.link ? `<a href="${escapeHtml(v.link)}" target="_blank" title="Reference" style="color:var(--hh-frost-ink);">↗</a>` : ''}
             ${cvss}
             ${_vulnSlaChip(v)}
-            ${v.taniumGone ? `<span title="No longer reported by Tanium — kept open until its ticket is closed" style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--hh-amber-bg);color:var(--hh-amber);">⚑ Tanium-resolved · awaiting ticket</span>` : ''}
+            ${v.status === 'Tanium Resolved - Pending' ? `<span title="No longer reported by Tanium — dropped from the active count; pending final closure" style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--hh-amber-bg);color:var(--hh-amber);">⏳ Tanium-resolved · ${_vulnPendingLabel(v)}</span>` : ''}
           </div>
           ${v.title ? `<div style="font-family:var(--hh-font-body);font-size:12.5px;color:var(--hh-text);line-height:1.45;max-width:640px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(v.title)}</div>` : ''}
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -6433,7 +6443,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         { key: 'identity', name: 'Identity', entities: [...(idData.groups || []), ...(idData.roles || []), ...(idData.externalAccounts || []), ...(idData.apps || [])], findings: idData.findings || [], lastSync: _lastSyncOf(idData.syncHistory) },
         { key: 'dlp', name: 'DLP', entities: dlpData.policies || [], findings: dlpData.findings || [], lastSync: _lastSyncOf(dlpData.syncHistory) },
         { key: 'vulnerabilities', name: 'Vulnerabilities',
-          entities: (vulnData.vulns || []).map(v => ({ compliance: (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved') ? 'Compliant' : (vulnSla(v).state === 'breach' ? 'Non-Compliant' : 'Needs Review') })),
+          entities: (vulnData.vulns || []).map(v => ({ compliance: (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved' || v.status === 'Tanium Resolved - Pending') ? 'Compliant' : (vulnSla(v).state === 'breach' ? 'Non-Compliant' : 'Needs Review') })),
           findings: (vulnData.vulns || []).filter(vulnIsOpen).map(v => ({ status: 'Open', risk: v.severity })),
           lastSync: _lastSyncOf(vulnData.syncHistory) }
       ].map(p => ({ ...p, buckets: _bucketCompliance(p.entities), openFindings: (p.findings || []).filter(f => f.status === 'Open' || f.status === 'In Progress').length }));
