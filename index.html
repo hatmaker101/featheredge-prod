@@ -5194,7 +5194,7 @@
         if (f.assignee === '__unassigned__' && v.assigned) return false;
         if (f.assignee && f.assignee !== '__unassigned__' && (v.assigned || '').toLowerCase() !== f.assignee.toLowerCase()) return false;
         if (f.sla && vulnSla(v).state !== f.sla) return false;
-        if (s && !(`${v.cveId} ${v.title}`.toLowerCase().includes(s))) return false;
+        if (s && !(`${v.cveId} ${v.title || ''} ${(v.products || []).join(' ')}`.toLowerCase().includes(s))) return false;
         return true;
       });
       const { col, dir } = vulnSort;
@@ -5300,6 +5300,16 @@
     function setVulnStatusFilter(st) { vulnFilter.status = st; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
     function toggleVulnOverdue() { vulnFilter.sla = vulnFilter.sla === 'breach' ? '' : 'breach'; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
     function showMoreVulns() { vulnListLimit += VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
+    // Full-container CVE search. _vulnFiltered() runs over all of vulnData.vulns
+    // (the whole loaded container) before the render cap, so matches are found even
+    // when they're not on the current 60-card page. Submit-on-Enter (or the button).
+    function applyVulnSearch(val) {
+      vulnFilter.search = (val || '').trim();
+      vulnListLimit = VULN_PAGE_SIZE;
+      renderVulnList(_vulnListEl());
+      const el = document.getElementById('vulnSearch');
+      if (el && vulnFilter.search) { el.focus(); const v = el.value; el.value = ''; el.value = v; } // refocus + caret to end
+    }
 
     // Urgency sort within a severity group: breach first (most overdue), then warning (soonest), then CVSS desc.
     function _vulnUrgencyRank(v) { const s = vulnSla(v); return s.state === 'breach' ? 0 : s.state === 'warning' ? 1 : s.state === 'ok' ? 2 : 3; }
@@ -5430,6 +5440,18 @@
             ${_vulnTile('Critical', tiles.critical.toLocaleString(), 'var(--hh-danger-strong)', 'var(--hh-danger-ink)')}
             ${_vulnTile('SLA overdue', tiles.overdue.toLocaleString(), 'var(--hh-coral)', 'var(--hh-coral-ink)')}
             ${_vulnTile('Unassigned', tiles.unassigned.toLocaleString(), 'var(--hh-violet)', 'var(--hh-violet-ink)')}
+          </div>
+
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div style="position:relative;flex:1;min-width:220px;max-width:460px;">
+              <span style="position:absolute;left:11px;top:50%;transform:translateY(-50%);display:flex;color:var(--hh-mid);">${_lucide('search', 15)}</span>
+              <input id="vulnSearch" type="search" value="${escapeHtml(f.search || '')}" placeholder="Search all CVEs by ID, title, or product…" autocomplete="off"
+                onkeydown="if(event.key==='Enter'){applyVulnSearch(this.value)}" onsearch="applyVulnSearch(this.value)"
+                style="width:100%;padding:8px 12px 8px 34px;border:1px solid var(--hh-border);border-radius:8px;background:var(--surface);color:var(--hh-text);font-family:var(--hh-font-body);font-size:13px;outline:none;">
+            </div>
+            <button onclick="applyVulnSearch(document.getElementById('vulnSearch').value)" style="${outlineBtn}">${_lucide('search', 14)} Search</button>
+            ${f.search ? `<button onclick="applyVulnSearch('')" style="${outlineBtn}">${_lucide('x', 14)} Clear</button>
+              <span style="font-family:var(--hh-font-body);font-size:12px;color:var(--hh-text-light);">${rows.length.toLocaleString()} match${rows.length === 1 ? '' : 'es'} across the ${f.status === 'open' ? 'active' : f.status === 'resolved' ? 'resolved' : 'full'} set for “${escapeHtml(f.search)}”</span>` : ''}
           </div>
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
