@@ -5201,9 +5201,14 @@
       'False Positive': 'background:var(--surface-3);color:var(--hh-text-light);'
     };
     function _vulnListEl() { return document.getElementById('vulnPageContent'); }
-    function setVulnSeverityFilter(sev) { vulnFilter.severity = sev; renderVulnList(_vulnListEl()); }
-    function setVulnStatusFilter(st) { vulnFilter.status = st; renderVulnList(_vulnListEl()); }
-    function toggleVulnOverdue() { vulnFilter.sla = vulnFilter.sla === 'breach' ? '' : 'breach'; renderVulnList(_vulnListEl()); }
+    // Cap rendered cards so a 2k+ CVE list stays snappy to filter and repaint
+    // (dark-mode toggle). "Show more" grows the cap; any filter change resets it.
+    const VULN_PAGE_SIZE = 60;
+    let vulnListLimit = VULN_PAGE_SIZE;
+    function setVulnSeverityFilter(sev) { vulnFilter.severity = sev; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
+    function setVulnStatusFilter(st) { vulnFilter.status = st; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
+    function toggleVulnOverdue() { vulnFilter.sla = vulnFilter.sla === 'breach' ? '' : 'breach'; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
+    function showMoreVulns() { vulnListLimit += VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
 
     // Urgency sort within a severity group: breach first (most overdue), then warning (soonest), then CVSS desc.
     function _vulnUrgencyRank(v) { const s = vulnSla(v); return s.state === 'breach' ? 0 : s.state === 'warning' ? 1 : s.state === 'ok' ? 2 : 3; }
@@ -5233,7 +5238,7 @@
       const prodChip = prods.length ? `<span style="font-family:var(--hh-font-body);font-size:11px;color:var(--hh-text-light);background:var(--surface-3);border-radius:6px;padding:3px 8px;">${escapeHtml(prods.slice(0, 2).join(', '))}${prods.length > 2 ? ' +' + (prods.length - 2) : ''}</span>` : '';
       const statusChip = `<select class="hh-select fe-vuln-chip" style="${VULN_STATUS_CHIP[v.status] || ''}" onchange="setVulnField('${escapeHtml(v.cveId)}','status',this.value)">${VULN_STATUSES.map(s => `<option value="${s}" ${v.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`;
       const assignChip = vulnAssigneeSelect(v);
-      return `<div style="position:relative;display:flex;gap:14px;background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:14px 16px 14px 20px;box-shadow:var(--hh-shadow-sm);transition:.15s ease;overflow:hidden;" onmouseover="this.style.borderColor='var(--hh-frost)';this.style.boxShadow='var(--hh-panel)';" onmouseout="this.style.borderColor='var(--hh-border)';this.style.boxShadow='var(--hh-shadow-sm)';">
+      return `<div style="position:relative;display:flex;gap:14px;background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:14px 16px 14px 20px;box-shadow:var(--hh-shadow-sm);transition:.15s ease;overflow:hidden;content-visibility:auto;contain-intrinsic-size:0 104px;" onmouseover="this.style.borderColor='var(--hh-frost)';this.style.boxShadow='var(--hh-panel)';" onmouseout="this.style.borderColor='var(--hh-border)';this.style.boxShadow='var(--hh-shadow-sm)';">
         <div style="position:absolute;left:0;top:0;bottom:0;width:4px;background:${meta.fill};"></div>
         <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
@@ -5276,6 +5281,13 @@
       const rows = _vulnFiltered();
       const uniqueCves = new Set((vulnData.vulns || []).map(v => v.cveId)).size;
       const groups = ['Critical', 'High', 'Medium', 'Low', 'Informational'].map(sev => ({ sev, items: rows.filter(v => v.severity === sev).sort(_vulnUrgencyCmp) })).filter(g => g.items.length);
+      // Render only the most-urgent `vulnListLimit` cards (group order = urgency);
+      // group headers keep the full severity count. "Show more" reveals the rest.
+      const fullCount = {}; groups.forEach(g => { fullCount[g.sev] = g.items.length; });
+      const ordered = groups.flatMap(g => g.items);
+      const visible = ordered.slice(0, vulnListLimit);
+      const remaining = ordered.length - visible.length;
+      const visGroups = ['Critical', 'High', 'Medium', 'Low', 'Informational'].map(sev => ({ sev, items: visible.filter(v => v.severity === sev) })).filter(g => g.items.length);
 
       const sevPill = (key, label) => {
         const on = (key === 'all' ? !f.severity : f.severity === key);
@@ -5294,17 +5306,18 @@
         ? `<div style="background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:28px;text-align:center;color:var(--hh-text-light);font-family:var(--hh-font-body);">No vulnerability data yet. Click <strong>Sync Tanium</strong> (requires the Tanium connection in Settings).</div>`
         : !groups.length
           ? `<div style="background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:28px;text-align:center;color:var(--hh-text-light);font-family:var(--hh-font-body);">No vulnerabilities match these filters.</div>`
-          : groups.map(g => {
+          : visGroups.map(g => {
               const m = _vulnSevMeta(g.sev);
               return `<div style="display:flex;flex-direction:column;gap:10px;">
                 <div style="display:flex;align-items:center;gap:9px;">
                   <span style="width:10px;height:10px;border-radius:50%;background:${m.fill};"></span>
                   <span style="font-family:var(--hh-font-accent);font-size:16px;font-weight:700;color:var(--hh-dark);">${g.sev}</span>
-                  <span style="font-family:var(--hh-font-heading);font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:${m.bg};color:${m.ink};">${g.items.length} open</span>
+                  <span style="font-family:var(--hh-font-heading);font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:${m.bg};color:${m.ink};">${fullCount[g.sev].toLocaleString()} open</span>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:10px;">${g.items.map(_vulnCard).join('')}</div>
               </div>`;
-            }).join('<div style="height:12px;"></div>');
+            }).join('<div style="height:12px;"></div>')
+            + (remaining > 0 ? `<div style="margin-top:4px;"><div onclick="showMoreVulns()" style="text-align:center;padding:11px;font-family:var(--hh-font-heading);font-size:12px;font-weight:600;color:var(--hh-frost-ink);cursor:pointer;border-radius:10px;border:1px dashed var(--hh-border-blue);transition:.15s ease;" onmouseover="this.style.background='var(--hh-frost-50)';" onmouseout="this.style.background='transparent';">Show ${Math.min(VULN_PAGE_SIZE, remaining)} more · ${remaining.toLocaleString()} not shown</div></div>` : '');
 
       c.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:18px;">
