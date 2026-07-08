@@ -3053,6 +3053,7 @@ async function handleTaniumSync(context, req) {
     const { vulns: incoming, errors } = await fetchTaniumVulnerabilities();
     const now = new Date().toISOString();
     const r = mergeTaniumVulns(store, incoming, errors, now, triggeredBy);
+    try { enrichVulnsWithKev(store.vulns, await getCisaKev()); r.kevExploited = (store.vulns || []).filter(v => v.kev && (v.status === 'Open' || v.status === 'In Progress')).length; } catch (e) {}
     const alerts = computeVulnSlaAlerts(store, now);
     recordVulnSnapshot(store, now);
     if (alerts.breaches.length) {
@@ -3121,6 +3122,28 @@ let _cisaKevCache = null, _cisaKevAt = 0;
 // feed down) is distinguishable from "genuinely nothing exploited".
 let _cisaKevMeta = { count: 0, fetchedAt: null, error: 'not fetched yet' };
 function getCisaKevMeta() { return _cisaKevMeta; }
+function _kevRansom(entry) { return !!entry && (entry.knownRansomwareCampaignUse || '').trim().toLowerCase() === 'known'; }
+// Stamp each CVE with its CISA KEV (actively-exploited) status. No-op on an empty
+// catalog (failed fetch) so we never clear real flags. Returns changed count.
+function enrichVulnsWithKev(vulns, kevMap) {
+  if (!kevMap || !Object.keys(kevMap).length) return 0;
+  let changed = 0;
+  for (const v of (vulns || [])) {
+    const e = kevMap[(v.cveId || '').toUpperCase()];
+    const kev = !!e;
+    if (v.kev !== kev) changed++;
+    v.kev = kev;
+    v.kevRansomware = kev ? _kevRansom(e) : false;
+  }
+  return changed;
+}
+// Compact KEV feed for the client overlay: just the exploited CVE ids (+ which are
+// ransomware-linked) so the triage list can badge cards before the next sync.
+async function handleCisaKev(context) {
+  const map = await getCisaKev();
+  const ids = Object.keys(map);
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, ransomware: ids.filter(id => _kevRansom(map[id])), meta: getCisaKevMeta() }) };
+}
 async function getCisaKev() {
   if (_cisaKevCache && (Date.now() - _cisaKevAt) < 6 * 3600 * 1000) return _cisaKevCache;
   try {
@@ -4816,6 +4839,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'vuln-mitigation') {
         await handleVulnMitigation(context, req);
+        return;
+      }
+      if (action === 'cisa-kev') {
+        await handleCisaKev(context);
         return;
       }
       if (action === 'vuln-remediation-script') {

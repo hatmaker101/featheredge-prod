@@ -4995,6 +4995,7 @@
         if (r.added) parts.push(`${r.added} new`);
         if (r.pending) parts.push(`${r.pending} pending close`);
         if (r.remediated) parts.push(`${r.remediated} Tanium-resolved`);
+        if (r.kevExploited) parts.push(`🚨 ${r.kevExploited} exploited (KEV)`);
         if (r.pendingTicket) parts.push(`${r.pendingTicket} awaiting ticket`);
         if (r.breaches) parts.push(`⚠ ${r.breaches} breach`);
         showToast('Vulnerabilities synced: ' + parts.join(', ') + (r.deferred ? ' (partial — changes deferred)' : ''));
@@ -5194,6 +5195,7 @@
         if (f.assignee === '__unassigned__' && v.assigned) return false;
         if (f.assignee && f.assignee !== '__unassigned__' && (v.assigned || '').toLowerCase() !== f.assignee.toLowerCase()) return false;
         if (f.sla && vulnSla(v).state !== f.sla) return false;
+        if (f.kev && !v.kev) return false;
         if (s && !(`${v.cveId} ${v.title || ''} ${(v.products || []).join(' ')}`.toLowerCase().includes(s))) return false;
         return true;
       });
@@ -5269,9 +5271,9 @@
     function _vulnSlaChip(v) {
       const s = vulnSla(v);
       const base = 'font-family:var(--hh-font-heading);font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:6px;white-space:nowrap;';
-      if (s.state === 'breach') return `<span style="${base}background:var(--hh-danger-bg);color:var(--hh-danger-ink);">${s.days}d over</span>`;
-      if (s.state === 'warning') return `<span style="${base}background:var(--hh-warning-bg);color:var(--hh-coral-ink);">${s.days}d left</span>`;
-      if (s.state === 'ok') return `<span style="${base}background:var(--hh-mint-100);color:var(--hh-mint-ink);">Met</span>`;
+      if (s.state === 'breach') return `<span title="Past its remediation SLA by ${s.days} day(s)" style="${base}background:var(--hh-danger-bg);color:var(--hh-danger-ink);">${s.days}d over</span>`;
+      if (s.state === 'warning') return `<span title="Approaching SLA — ${s.days} day(s) left to remediate" style="${base}background:var(--hh-warning-bg);color:var(--hh-coral-ink);">${s.days}d left</span>`;
+      if (s.state === 'ok') return `<span title="Within SLA — ${s.days} day(s) left to remediate" style="${base}background:var(--hh-mint-100);color:var(--hh-mint-ink);">On track · ${s.days}d</span>`;
       return '';
     }
     const VULN_STATUS_CHIP = {
@@ -5300,6 +5302,27 @@
     function setVulnStatusFilter(st) { vulnFilter.status = st; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
     function toggleVulnOverdue() { vulnFilter.sla = vulnFilter.sla === 'breach' ? '' : 'breach'; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
     function showMoreVulns() { vulnListLimit += VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
+    // CISA KEV overlay: fetch the exploited-CVE id set once and stamp v.kev on the
+    // in-memory vulns so cards badge immediately (the daily sync also persists it).
+    let vulnKev = { state: 'idle', set: null, ransom: null, meta: null, error: null };
+    async function loadVulnKev(force) {
+      if (!force && (vulnKev.state === 'loading' || vulnKev.state === 'loaded')) return;
+      vulnKev.state = 'loading';
+      try {
+        const res = await fetch('/api/db?action=cisa-kev');
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'HTTP ' + res.status);
+        vulnKev.set = new Set((d.ids || []).map(x => x.toUpperCase()));
+        vulnKev.ransom = new Set((d.ransomware || []).map(x => x.toUpperCase()));
+        vulnKev.meta = d.meta || null; vulnKev.state = 'loaded';
+        for (const v of (vulnData.vulns || [])) {
+          const k = vulnKev.set.has((v.cveId || '').toUpperCase());
+          v.kev = k; v.kevRansomware = k && vulnKev.ransom.has((v.cveId || '').toUpperCase());
+        }
+        if (currentVulnPage === 'vuln-list') renderVulnList(_vulnListEl());
+      } catch (e) { vulnKev.state = 'error'; vulnKev.error = e.message; }
+    }
+    function toggleVulnKev() { vulnFilter.kev = !vulnFilter.kev; vulnListLimit = VULN_PAGE_SIZE; renderVulnList(_vulnListEl()); }
     // Full-container CVE search. _vulnFiltered() runs over all of vulnData.vulns
     // (the whole loaded container) before the render cap, so matches are found even
     // when they're not on the current 60-card page. Submit-on-Enter (or the button).
@@ -5314,6 +5337,7 @@
     // Urgency sort within a severity group: breach first (most overdue), then warning (soonest), then CVSS desc.
     function _vulnUrgencyRank(v) { const s = vulnSla(v); return s.state === 'breach' ? 0 : s.state === 'warning' ? 1 : s.state === 'ok' ? 2 : 3; }
     function _vulnUrgencyCmp(a, b) {
+      if (!!a.kev !== !!b.kev) return a.kev ? -1 : 1; // actively-exploited (KEV) first
       const ra = _vulnUrgencyRank(a), rb = _vulnUrgencyRank(b);
       if (ra !== rb) return ra - rb;
       const sa = vulnSla(a), sb = vulnSla(b);
@@ -5345,6 +5369,7 @@
           <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
             <span style="font-family:var(--hh-font-heading);font-size:13px;font-weight:600;color:var(--hh-frost-ink);">${escapeHtml(v.cveId)}</span>
             ${v.link ? `<a href="${escapeHtml(v.link)}" target="_blank" title="Reference" style="color:var(--hh-frost-ink);">↗</a>` : ''}
+            ${v.kev ? `<span title="In the CISA Known Exploited Vulnerabilities catalog — actively exploited in the wild${v.kevRansomware ? ' · known ransomware campaign use' : ''}" style="font-family:var(--hh-font-heading);font-size:10px;font-weight:700;letter-spacing:.4px;padding:2px 8px;border-radius:6px;background:var(--hh-danger-bg);color:var(--hh-danger-ink);border:1px solid var(--hh-danger-bd);">🚨 KEV${v.kevRansomware ? ' · ransomware' : ''}</span>` : ''}
             ${cvss}
             ${_vulnSlaChip(v)}
             ${v.status === 'Tanium Resolved - Pending' ? `<span title="No longer reported by Tanium — dropped from the active count; pending final closure" style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--hh-amber-bg);color:var(--hh-amber);">⏳ Tanium-resolved · ${_vulnPendingLabel(v)}</span>` : ''}
@@ -5373,10 +5398,12 @@
       // Triage exposes only an Overdue (breach) toggle — normalize any other sla
       // state (e.g. a 'warning' deep-link) so the list can't be silently filtered.
       if (f.sla && f.sla !== 'breach') f.sla = '';
+      if (vulnKev.state === 'idle') loadVulnKev(); // fire-and-forget KEV overlay, once
       const open = (vulnData.vulns || []).filter(vulnIsOpen);
       const tiles = {
         open: open.length,
         critical: open.filter(v => v.severity === 'Critical').length,
+        exploited: open.filter(v => v.kev).length,
         overdue: open.filter(v => vulnSla(v).state === 'breach').length,
         unassigned: open.filter(v => !v.assigned).length
       };
@@ -5401,6 +5428,8 @@
       };
       const overdueOn = f.sla === 'breach';
       const overduePill = `<button onclick="toggleVulnOverdue()" style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.18s ease;border:1px solid ${overdueOn ? 'var(--hh-danger-bd)' : 'var(--hh-border)'};background:${overdueOn ? 'var(--hh-danger-bg)' : 'var(--surface)'};color:${overdueOn ? 'var(--hh-danger-ink)' : 'var(--hh-text-light)'};">Overdue only</button>`;
+      const kevOn = !!f.kev;
+      const kevPill = `<button onclick="toggleVulnKev()" title="Show only CVEs in the CISA Known Exploited Vulnerabilities catalog" style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.18s ease;border:1px solid ${kevOn ? 'var(--hh-danger-bd)' : 'var(--hh-border)'};background:${kevOn ? 'var(--hh-danger-bg)' : 'var(--surface)'};color:${kevOn ? 'var(--hh-danger-ink)' : 'var(--hh-text-light)'};">🚨 Exploited (KEV)</button>`;
 
       const outlineBtn = 'display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border:1px solid var(--hh-border);border-radius:8px;background:var(--surface);font-family:var(--hh-font-heading);font-size:12px;font-weight:600;color:var(--hh-text);cursor:pointer;transition:.15s ease;';
 
@@ -5435,9 +5464,10 @@
             </div>
           </div>
 
-          <div class="fe-vuln-tiles" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;">
+          <div class="fe-vuln-tiles" style="display:grid;grid-template-columns:repeat(5,1fr);gap:14px;">
             ${_vulnTile('Total open', tiles.open.toLocaleString(), 'var(--hh-frost)')}
             ${_vulnTile('Critical', tiles.critical.toLocaleString(), 'var(--hh-danger-strong)', 'var(--hh-danger-ink)')}
+            ${_vulnTile('🚨 Exploited (KEV)', tiles.exploited.toLocaleString(), 'var(--hh-danger-strong)', 'var(--hh-danger-ink)')}
             ${_vulnTile('SLA overdue', tiles.overdue.toLocaleString(), 'var(--hh-coral)', 'var(--hh-coral-ink)')}
             ${_vulnTile('Unassigned', tiles.unassigned.toLocaleString(), 'var(--hh-violet)', 'var(--hh-violet-ink)')}
           </div>
@@ -5460,7 +5490,7 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               ${statusPill('open', 'Open + In Progress')}${statusPill('resolved', 'Resolved')}${statusPill('', 'All')}
-              <span style="width:1px;height:20px;background:var(--hh-border);"></span>${overduePill}
+              <span style="width:1px;height:20px;background:var(--hh-border);"></span>${overduePill}${kevPill}
             </div>
           </div>
 
