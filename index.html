@@ -4837,16 +4837,31 @@
     // --- AI-drafted Tanium remediation script (a reviewable DRAFT, never auto-run) ---
     const vulnScriptCache = {};
     async function genVulnScript(cveId) {
-      vulnScriptCache[cveId] = 'loading'; renderVulnMitigation(cveId, vulnMitigationCache[cveId]);
+      const rr = () => renderVulnMitigation(cveId, vulnMitigationCache[cveId]);
+      const v = (vulnData.vulns || []).find(x => x.cveId === cveId);
+      const product = v && v.products ? v.products.join(', ') : '';
+      // Phase 1 — draft with the highest model.
+      vulnScriptCache[cveId] = { phase: 'draft' }; rr();
+      let draft;
       try {
-        const v = (vulnData.vulns || []).find(x => x.cveId === cveId);
-        const product = v && v.products ? v.products.join(', ') : '';
         const res = await fetch('/api/db?action=vuln-remediation-script&cve=' + encodeURIComponent(cveId) + '&product=' + encodeURIComponent(product));
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
-        vulnScriptCache[cveId] = data;
-      } catch (e) { vulnScriptCache[cveId] = { error: e.message }; }
-      renderVulnMitigation(cveId, vulnMitigationCache[cveId]);
+        if (data.skipped) { vulnScriptCache[cveId] = { skipped: data.skipped }; rr(); return; }
+        if (data.error) { vulnScriptCache[cveId] = { error: data.error }; rr(); return; }
+        draft = data;
+      } catch (e) { vulnScriptCache[cveId] = { error: e.message }; rr(); return; }
+      // Phase 2 — independent Tanium + PowerShell expert review.
+      vulnScriptCache[cveId] = { phase: 'review', script: draft.script, model: draft.model }; rr();
+      try {
+        const res2 = await fetch('/api/db?action=vuln-script-review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve: cveId, product, script: draft.script }) });
+        const rev = await res2.json();
+        if (!res2.ok) throw new Error(rev.error || 'HTTP ' + res2.status);
+        vulnScriptCache[cveId] = rev;
+      } catch (e) {
+        vulnScriptCache[cveId] = { script: draft.script, model: draft.model, reviewed: false, verdict: 'caution', review: 'Expert review unavailable — showing the first-pass draft (' + e.message + ').' };
+      }
+      rr();
     }
     function copyVulnScript(cveId) {
       const d = vulnScriptCache[cveId]; if (!d || !d.script) return;
@@ -4866,19 +4881,26 @@
       const d = vulnScriptCache[cveId];
       const hr = '<div style="height:1px;background:var(--hh-border-light);margin:14px 0;"></div>';
       if (!d) return hr + `<div><button class="hh-btn hh-btn-sm hh-btn-primary" onclick="genVulnScript('${escapeHtml(cveId)}')">🛠️ Generate Tanium remediation script</button>
-        <div style="font-size:11px;color:var(--hh-text-light);margin-top:5px;">AI-drafts a PowerShell fix (from the NVD/vendor guidance above) wrapped in a Tanium package preamble. Needs <code>ANTHROPIC_API_KEY</code>.</div></div>`;
-      if (d === 'loading') return hr + `<div style="font-size:13px;color:var(--hh-text-light);">⏳ Drafting remediation script…</div>`;
+        <div style="font-size:11px;color:var(--hh-text-light);margin-top:5px;">Drafts a PowerShell fix with the highest Claude model (from the NVD/vendor guidance above), wrapped in a Tanium package preamble, then runs an independent Tanium + PowerShell expert review. Needs <code>ANTHROPIC_API_KEY</code>.</div></div>`;
+      if (d.phase === 'draft') return hr + `<div style="font-size:13px;color:var(--hh-text-light);">⏳ Drafting remediation with the highest model…</div>`;
+      if (d.phase === 'review') return hr + `<div style="font-size:13px;color:var(--hh-text-light);">🔍 Independent Tanium + PowerShell expert review…</div>`;
       if (d.skipped) return hr + `<div style="font-size:12px;color:var(--hh-text-light);">Script generation off — set <code>ANTHROPIC_API_KEY</code> to enable.</div>`;
       if (d.error) return hr + `<div style="font-size:12px;color:var(--hh-danger);">Script generation failed — ${escapeHtml(d.error)}</div> <button class="hh-btn hh-btn-sm" onclick="genVulnScript('${escapeHtml(cveId)}')">Retry</button>`;
+      const reviewedBadge = d.reviewed ? '<span class="hh-badge hh-badge-success" style="font-size:10px;">expert-reviewed</span>' : '<span class="hh-badge hh-badge-warning" style="font-size:10px;">unreviewed draft</span>';
+      const verdictBadge = d.verdict === 'caution' ? '<span class="hh-badge hh-badge-warning" style="font-size:10px;">⚠ caution</span>' : (d.verdict === 'ok' ? '<span class="hh-badge hh-badge-success" style="font-size:10px;">✓ ok</span>' : '');
+      const reviewBlock = d.review ? `<div style="margin-top:8px;padding:8px 10px;background:var(--hh-bg-subtle,#f6f8fa);border:1px solid var(--hh-border-light);border-radius:6px;font-size:12px;">
+          <div style="font-weight:600;margin-bottom:3px;">🔍 Expert review ${verdictBadge}</div>
+          <div style="white-space:pre-wrap;color:var(--hh-text-light);">${escapeHtml(d.review)}</div></div>` : '';
       return hr + `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <div style="font-size:12px;font-weight:600;">🛠️ Tanium remediation script <span style="font-weight:400;color:var(--hh-text-light);">(${escapeHtml(d.model || 'AI')})</span></div>
+          <div style="font-size:12px;font-weight:600;">🛠️ Tanium remediation script ${reviewedBadge} <span style="font-weight:400;color:var(--hh-text-light);">(${escapeHtml(d.model || 'AI')})</span></div>
           <div style="display:flex;gap:6px;">
             <button class="hh-btn hh-btn-sm" onclick="copyVulnScript('${escapeHtml(cveId)}')">📋 Copy</button>
             <button class="hh-btn hh-btn-sm" onclick="downloadVulnScript('${escapeHtml(cveId)}')">⬇️ .ps1</button>
             <button class="hh-btn hh-btn-sm" onclick="genVulnScript('${escapeHtml(cveId)}')" title="Regenerate">↻</button>
           </div>
         </div>
+        ${reviewBlock}
         <div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-size:12px;">
           ⚠️ <strong>AI-drafted — review every line and test on a pilot group first.</strong> It runs as SYSTEM on endpoints. Treat as a starting point, not a validated fix.
         </div>

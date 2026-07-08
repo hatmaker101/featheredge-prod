@@ -3161,10 +3161,10 @@ function categorizeRefs(refs) {
   return cat;
 }
 // Shared Claude call. Returns { model, text } | { error } | { skipped }.
-async function callClaude(prompt, maxTokens) {
+async function callClaude(prompt, maxTokens, modelOverride) {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return { skipped: 'ANTHROPIC_API_KEY not set' };
-  const model = process.env.VULN_AI_MODEL || 'claude-haiku-4-5-20251001';
+  const model = modelOverride || process.env.VULN_AI_MODEL || 'claude-haiku-4-5-20251001';
   try {
     const res = await curlPostJsonHeaders('https://api.anthropic.com/v1/messages', JSON.stringify({ model, max_tokens: maxTokens || 700, messages: [{ role: 'user', content: prompt }] }), { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, 60);
     if (res.status !== 200) return { error: 'Claude ' + res.status + ': ' + (res.body || '').slice(0, 200) };
@@ -3283,6 +3283,17 @@ ${body}
   exit 1
 }`;
 }
+// Highest-capability model for the remediation script (drafting + expert review),
+// independent of the cheaper VULN_AI_MODEL used for summaries. Overridable.
+function vulnScriptModel() { return process.env.VULN_SCRIPT_MODEL || 'claude-opus-4-8'; }
+function _stripFences(t) { return (t || '').replace(/^\s*```[a-z]*\s*/i, '').replace(/```\s*$/, '').replace(/\s+$/, ''); }
+function _parseJsonLoose(t) {
+  if (!t) return null;
+  try { return JSON.parse(t); } catch (e) {}
+  const m = t.match(/\{[\s\S]*\}/);
+  if (m) { try { return JSON.parse(m[0]); } catch (e) {} }
+  return null;
+}
 async function claudeTaniumScriptBody(cve, nvd, kev, product) {
   const refLines = ((nvd && nvd.references) || []).slice(0, 15).map(r => `- ${r.url} [${(r.tags || []).join(', ')}]`).join('\n');
   const r = await callClaude(`You are a senior Windows endpoint-remediation engineer. Write the BODY of a PowerShell remediation for ${cve} that will be deployed via Tanium and run as SYSTEM.
@@ -3303,9 +3314,32 @@ CVSS: ${(nvd && nvd.cvss) ? `${nvd.cvss.severity} ${nvd.cvss.score}` : 'n/a'}
 CWE: ${((nvd && nvd.cwes) || []).join(', ') || 'n/a'}
 CISA required action: ${(kev && kev.requiredAction) || 'not in CISA KEV'}
 References:
-${refLines || 'none'}`, 1200);
+${refLines || 'none'}`, 1500, vulnScriptModel());
   return r;
 }
+// Independent expert pass: a Tanium-packaging + PowerShell expert reviews the drafted
+// script and returns a corrected body + a short review note + verdict.
+async function claudeTaniumScriptReview(cve, fullScript, nvd, kev, product) {
+  return callClaude(`You are BOTH a Tanium packaging expert and a senior Windows PowerShell engineer. Independently review the script below, which will be deployed as a Tanium package and run as SYSTEM on Windows endpoints to remediate ${cve}, and produce a corrected, deployment-ready version.
+
+Review rigorously for:
+- Tanium package conventions: no interactive prompts, no dependence on a user profile/HKCU, works from the Tanium Client Downloads dir as SYSTEM, all output via the Log function, correct exit semantics (0 = success/already-compliant; throw on real failure so the wrapper exits non-zero).
+- PowerShell correctness: valid syntax, idempotent, check-before-change, robust error handling, no reliance on modules that may be absent on a stock endpoint.
+- Safety: no destructive actions, never disables security controls, downloads only from official vendor sources (flag any URL), least-impact change. If the fix is wrong, unverifiable, or not derivable from the guidance, REPLACE it with a commented "# TODO: manual review - <reason>" and make no change.
+- Correctness vs the CVE: does it actually address ${cve}?
+
+Return ONLY a JSON object (no prose, no code fences):
+{"body":"<corrected remediation BODY ONLY — the statements between 'Log \\'Starting remediation\\'' and 'Log \\'Remediation completed\\''; two-space indented; NO preamble/param/try-catch/exit>","review":"<2-5 '- ' bullet points: what you checked, what you changed, and any residual risk>","verdict":"ok"|"caution"}
+
+CVE: ${cve}
+Affected product(s): ${product || 'unknown'}
+CISA required action: ${(kev && kev.requiredAction) || 'not in CISA KEV'}
+NVD description: ${(nvd && nvd.description) || 'n/a'}
+
+Script under review:
+${fullScript}`, 2200, vulnScriptModel());
+}
+// Phase 1 (GET): draft the script with the highest model.
 async function handleVulnRemediationScript(context, req) {
   const cve = (req.query.cve || '').trim();
   const product = (req.query.product || '').trim();
@@ -3317,9 +3351,31 @@ async function handleVulnRemediationScript(context, req) {
     const r = await claudeTaniumScriptBody(cve, nvd, kev, product);
     if (r.skipped) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, skipped: r.skipped }) }; return; }
     if (r.error) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, error: r.error }) }; return; }
-    // Strip any stray code fences the model may add, then wrap in the Tanium boilerplate.
-    const body = (r.text || '').replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').replace(/\s+$/, '');
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, model: r.model, script: taniumPsWrap(cve, body), generatedAt: new Date().toISOString() }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, model: r.model, script: taniumPsWrap(cve, _stripFences(r.text)), phase: 'draft', generatedAt: new Date().toISOString() }) };
+  } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
+}
+// Phase 2 (POST { cve, product, script }): independent Tanium+PowerShell expert review.
+// Split from phase 1 so each request stays under the SWA function time limit.
+async function handleVulnScriptReview(context, req) {
+  const body = req.body || {};
+  const cve = (body.cve || '').trim();
+  const product = (body.product || '').trim();
+  const draft = String(body.script || '');
+  if (!/^CVE-\d{4}-\d+$/i.test(cve)) { context.res = { status: 400, body: JSON.stringify({ error: 'Valid cve required' }) }; return; }
+  if (!draft) { context.res = { status: 400, body: JSON.stringify({ error: 'script required' }) }; return; }
+  try {
+    const [nvdRes, kevMap] = await Promise.all([fetchNvdCve(cve).catch(e => ({ _error: e.message })), getCisaKev()]);
+    const nvd = (nvdRes && nvdRes._error) ? null : nvdRes;
+    const kev = kevMap[cve.toUpperCase()] || null;
+    const r = await claudeTaniumScriptReview(cve, draft, nvd, kev, product);
+    if (r.skipped) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, script: draft, reviewed: false, review: 'Expert review off — set ANTHROPIC_API_KEY to enable.', verdict: 'unreviewed' }) }; return; }
+    if (r.error) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, script: draft, reviewed: false, review: 'Expert review failed (' + r.error + ') — showing the first-pass draft.', verdict: 'caution' }) }; return; }
+    const parsed = _parseJsonLoose(r.text);
+    if (parsed && parsed.body) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, model: r.model, script: taniumPsWrap(cve, _stripFences(parsed.body)), reviewed: true, review: parsed.review || '', verdict: parsed.verdict || 'ok', generatedAt: new Date().toISOString() }) };
+    } else {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cve, model: r.model, script: draft, reviewed: false, review: 'Expert review returned unstructured output — showing the first-pass draft. Review manually before use.', verdict: 'caution' }) };
+    }
   } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
 }
 
@@ -4748,6 +4804,11 @@ module.exports = async function (context, req) {
       }
       if (action === 'vuln-remediation-script') {
         await handleVulnRemediationScript(context, req);
+        return;
+      }
+      if (action === 'vuln-script-review') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: JSON.stringify({ error: 'vuln-script-review requires POST' }) }; return; }
+        await handleVulnScriptReview(context, req);
         return;
       }
       if (action === 'test-alert') {
