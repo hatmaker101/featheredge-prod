@@ -4832,7 +4832,60 @@
         : '';
       const refs = d.references || {};
       const refsBlock = _mitRefList('🩹 Patches', refs.patch) + _mitRefList('🏢 Vendor advisories', refs.vendor) + _mitRefList('🛡️ Mitigations', refs.mitigation) + _mitRefList('🔗 Other references', refs.other) + _mitRefList('💥 Exploits', refs.exploit);
-      b.innerHTML = head + kevBanner + nvdBlock + aiBlock + (refsBlock || '<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">No reference links from NVD.</div>');
+      b.innerHTML = head + kevBanner + nvdBlock + aiBlock + (refsBlock || '<div style="margin-top:10px;font-size:12px;color:var(--hh-text-light);">No reference links from NVD.</div>') + _vulnScriptBlock(cveId);
+    }
+    // --- AI-drafted Tanium remediation script (a reviewable DRAFT, never auto-run) ---
+    const vulnScriptCache = {};
+    async function genVulnScript(cveId) {
+      vulnScriptCache[cveId] = 'loading'; renderVulnMitigation(cveId, vulnMitigationCache[cveId]);
+      try {
+        const v = (vulnData.vulns || []).find(x => x.cveId === cveId);
+        const product = v && v.products ? v.products.join(', ') : '';
+        const res = await fetch('/api/db?action=vuln-remediation-script&cve=' + encodeURIComponent(cveId) + '&product=' + encodeURIComponent(product));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+        vulnScriptCache[cveId] = data;
+      } catch (e) { vulnScriptCache[cveId] = { error: e.message }; }
+      renderVulnMitigation(cveId, vulnMitigationCache[cveId]);
+    }
+    function copyVulnScript(cveId) {
+      const d = vulnScriptCache[cveId]; if (!d || !d.script) return;
+      const done = () => showToast('Script copied');
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(d.script).then(done).catch(() => _copyFallback(d.script, done));
+      else _copyFallback(d.script, done);
+    }
+    function downloadVulnScript(cveId) {
+      const d = vulnScriptCache[cveId]; if (!d || !d.script) return;
+      const blob = new Blob([d.script], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'remediate-' + cveId.replace(/[^A-Za-z0-9-]/g, '') + '.ps1'; a.click();
+      URL.revokeObjectURL(url);
+    }
+    function _vulnScriptBlock(cveId) {
+      const d = vulnScriptCache[cveId];
+      const hr = '<div style="height:1px;background:var(--hh-border-light);margin:14px 0;"></div>';
+      if (!d) return hr + `<div><button class="hh-btn hh-btn-sm hh-btn-primary" onclick="genVulnScript('${escapeHtml(cveId)}')">🛠️ Generate Tanium remediation script</button>
+        <div style="font-size:11px;color:var(--hh-text-light);margin-top:5px;">AI-drafts a PowerShell fix (from the NVD/vendor guidance above) wrapped in a Tanium package preamble. Needs <code>ANTHROPIC_API_KEY</code>.</div></div>`;
+      if (d === 'loading') return hr + `<div style="font-size:13px;color:var(--hh-text-light);">⏳ Drafting remediation script…</div>`;
+      if (d.skipped) return hr + `<div style="font-size:12px;color:var(--hh-text-light);">Script generation off — set <code>ANTHROPIC_API_KEY</code> to enable.</div>`;
+      if (d.error) return hr + `<div style="font-size:12px;color:var(--hh-danger);">Script generation failed — ${escapeHtml(d.error)}</div> <button class="hh-btn hh-btn-sm" onclick="genVulnScript('${escapeHtml(cveId)}')">Retry</button>`;
+      return hr + `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="font-size:12px;font-weight:600;">🛠️ Tanium remediation script <span style="font-weight:400;color:var(--hh-text-light);">(${escapeHtml(d.model || 'AI')})</span></div>
+          <div style="display:flex;gap:6px;">
+            <button class="hh-btn hh-btn-sm" onclick="copyVulnScript('${escapeHtml(cveId)}')">📋 Copy</button>
+            <button class="hh-btn hh-btn-sm" onclick="downloadVulnScript('${escapeHtml(cveId)}')">⬇️ .ps1</button>
+            <button class="hh-btn hh-btn-sm" onclick="genVulnScript('${escapeHtml(cveId)}')" title="Regenerate">↻</button>
+          </div>
+        </div>
+        <div style="margin-top:8px;padding:8px 10px;background:rgba(220,38,38,0.08);border:1px solid var(--hh-danger);border-radius:6px;font-size:12px;">
+          ⚠️ <strong>AI-drafted — review every line and test on a pilot group first.</strong> It runs as SYSTEM on endpoints. Treat as a starting point, not a validated fix.
+        </div>
+        <pre style="margin-top:8px;max-height:340px;overflow:auto;background:#0f1117;color:#e2e8f0;padding:12px;border-radius:8px;font-size:11.5px;line-height:1.45;white-space:pre;font-family:'JetBrains Mono','SFMono-Regular',Consolas,monospace;">${escapeHtml(d.script)}</pre>
+        <div style="margin-top:8px;font-size:11.5px;color:var(--hh-text-light);line-height:1.5;">
+          <strong>Deploy in Tanium:</strong> save/copy the script → create a Package (or Tanium Deploy) with the <code>.ps1</code> as a package file → set the command line shown at the top of the script → target a small <strong>pilot group</strong>, verify, then roll out. The next Tanium scan clears the CVE and FeatherEdge moves it to <em>Tanium Resolved – Pending</em> → closed.
+        </div>`;
     }
     async function addMitigationToNotes(cveId) {
       const d = vulnMitigationCache[cveId]; if (!d) return;
