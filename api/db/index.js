@@ -2917,16 +2917,20 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
   const fetchErrors = errors || [];
   const prev = store.vulns || [];
   const prevCount = prev.length;
-  // "Complete run" gate for auto-close. fetchTaniumVulnerabilities already pushes
-  // an error for every real completeness failure (GraphQL errors, the 50-page cap,
-  // or a non-paginating query), so an error-free fetch is authoritative. Tanium
-  // retains offline/stale endpoints until they are retired, so a CVE absent from a
-  // clean fetch is genuinely gone (patched or endpoint retired) — safe to prune so
-  // FeatherEdge matches Tanium. We do NOT use a count-drop heuristic: the stored
-  // set is a running union that legitimately dwarfs each day's active set, so any
-  // ratio test would wrongly defer forever and let stale CVEs accumulate. Only
-  // floor: never treat an empty result as complete (guards a silent bad fetch).
+  // Auto-close uses LAST-SEEN AGING, not single-sync absence. Observed reality:
+  // the Tanium fetch under-reports a wildly different subset each day with NO
+  // errors (e.g. 157 one day, 1160 the next), so no single fetch is an
+  // authoritative snapshot and a count-ratio test just defers forever (stale CVEs
+  // then accumulate — the store grew to ~2.6k vs ~600 active). Instead we refresh
+  // `lastSeen` for every CVE in each run and only close one after it has been
+  // absent for `staleCloseDays` consecutive days (default 14): a genuinely active
+  // CVE reappears within the window and resets the clock; a resolved/retired one
+  // keeps aging until it crosses the threshold. `incomplete` still skips the
+  // close pass on a broken fetch (errors or empty) so an outage can't age
+  // everything out.
   const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length === 0);
+  const staleCloseDays = (store.config && store.config.staleCloseDays) || 14;
+  const staleCutoffMs = Date.parse(now) - staleCloseDays * 86400000;
   const byId = new Map(prev.map(v => [v.cveId, v]));
   const incIds = new Set(incoming.map(v => v.cveId));
   let added = 0, updated = 0, remediated = 0, pendingTicket = 0;
@@ -2971,6 +2975,11 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
     const CLOSED = new Set(['Remediated', 'Risk Accepted', 'False Positive', 'Tanium Resolved']);
     for (const v of byId.values()) {
       if (incIds.has(v.cveId) || CLOSED.has(v.status)) continue;
+      // Only act once the CVE has been absent for the full grace window — this
+      // tolerates the partial/rotating daily fetches (a still-active CVE will have
+      // reappeared and refreshed lastSeen inside the window).
+      const seenMs = Date.parse(v.lastSeen || v.lastSyncedAt || v.firstDetected || v.createdAt) || 0;
+      if (seenMs > staleCutoffMs) continue;
       if (v.ticketId) {
         if (!v.taniumGone) { v.taniumGone = true; v.taniumGoneAt = now; }
         pendingTicket++;
