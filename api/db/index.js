@@ -2899,7 +2899,7 @@ function vulnSlaDueMs(v, config) {
   return sla.business ? vulnAddBusinessDays(start, sla.days, (config && config.holidays) || []) : start + sla.days * 86400000;
 }
 function vulnSlaState(v, config) {
-  if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive') return { state: 'closed' };
+  if (v.status === 'Remediated' || v.status === 'Risk Accepted' || v.status === 'False Positive' || v.status === 'Tanium Resolved') return { state: 'closed' };
   const due = vulnSlaDueMs(v, config);
   if (due == null) return { state: 'none' };
   const now = Date.now();
@@ -2920,7 +2920,7 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
   const incomplete = fetchErrors.length > 0 || (prevCount > 0 && incoming.length < Math.ceil(prevCount * 0.8));
   const byId = new Map(prev.map(v => [v.cveId, v]));
   const incIds = new Set(incoming.map(v => v.cveId));
-  let added = 0, updated = 0, remediated = 0;
+  let added = 0, updated = 0, remediated = 0, pendingTicket = 0;
   for (const inc of incoming) {
     const ex = byId.get(inc.cveId);
     if (ex) {
@@ -2934,8 +2934,13 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
       ex.lastSeen = inc.lastSeen || now;
       ex.lastSyncedAt = now;
-      // A CVE that had been auto-remediated but reappeared is reopened.
-      if (ex.status === 'Remediated' && !ex.manualStatus) { ex.status = 'Open'; ex.reopenedAt = now; }
+      // Back in Tanium: clear the "gone from Tanium" flag and reopen if it had
+      // been auto-closed (by Tanium-resolve or the legacy auto-remediation).
+      if (ex.taniumGone) { delete ex.taniumGone; delete ex.taniumGoneAt; }
+      // Reopen only auto-closed CVEs (don't override a human's manual close).
+      if ((ex.status === 'Tanium Resolved' && ex.autoResolved) || (ex.status === 'Remediated' && ex.autoRemediated && !ex.manualStatus)) {
+        ex.status = 'Open'; ex.reopenedAt = now; delete ex.autoResolved; delete ex.autoRemediated;
+      }
       updated++;
     } else {
       byId.set(inc.cveId, {
@@ -2946,11 +2951,24 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       added++;
     }
   }
-  // Auto-remediate CVEs no longer reported — only on a verified-complete run.
+  // CVEs no longer reported by Tanium — only act on a verified-complete run.
+  // FeatherEdge mirrors Tanium at the latest sync: a CVE that vanished was
+  // resolved in Tanium (its own automation or the security team's work there),
+  // so mark it "Tanium Resolved". Exception: if a Freshservice ticket is still
+  // being worked, keep it open and flag it (taniumGone) so the ticket drives
+  // closure — syncTicketStatuses promotes it to "Tanium Resolved" when the
+  // ticket closes.
   if (!incomplete) {
+    const CLOSED = new Set(['Remediated', 'Risk Accepted', 'False Positive', 'Tanium Resolved']);
     for (const v of byId.values()) {
-      if (!incIds.has(v.cveId) && v.status !== 'Remediated' && v.status !== 'Risk Accepted' && v.status !== 'False Positive') {
-        v.status = 'Remediated'; v.remediatedAt = now; v.autoRemediated = true; remediated++;
+      if (incIds.has(v.cveId) || CLOSED.has(v.status)) continue;
+      if (v.ticketId) {
+        if (!v.taniumGone) { v.taniumGone = true; v.taniumGoneAt = now; }
+        pendingTicket++;
+      } else {
+        v.status = 'Tanium Resolved'; v.taniumResolvedAt = now; v.autoResolved = true;
+        delete v.taniumGone; delete v.taniumGoneAt;
+        remediated++;
       }
     }
   }
@@ -2962,9 +2980,9 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
     if (Array.isArray(v.sampleHosts) && v.sampleHosts.length > VULN_MAX_HOSTS) v.sampleHosts = v.sampleHosts.slice(0, VULN_MAX_HOSTS);
   }
   store.syncHistory = store.syncHistory || [];
-  store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, errors: fetchErrors.length, deferred: incomplete || undefined });
+  store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, pendingTicket, errors: fetchErrors.length, deferred: incomplete || undefined });
   if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);
-  return { added, updated, remediated, incomplete };
+  return { added, updated, remediated, pendingTicket, incomplete };
 }
 
 // Record one daily snapshot of vulnerability posture for trend tracking. Keyed
@@ -2981,7 +2999,7 @@ function recordVulnSnapshot(store, now) {
     date: now.slice(0, 10),
     totalOpen, critical: bySev('Critical'), high: bySev('High'), medium: bySev('Medium'), low: bySev('Low'),
     breaches, warnings,
-    remediated: vulns.filter(v => v.status === 'Remediated').length,
+    remediated: vulns.filter(v => v.status === 'Remediated' || v.status === 'Tanium Resolved').length,
     slaCompliancePct: totalOpen ? Math.round(((totalOpen - breaches) / totalOpen) * 100) : 100
   };
   store.history = store.history || [];
