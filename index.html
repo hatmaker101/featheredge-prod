@@ -5253,7 +5253,7 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">${statusChip}${assignChip}</div>
           <div style="display:flex;align-items:center;gap:4px;">
             <button class="hh-btn hh-btn-sm" title="Notes" onclick="openVulnNotes('${escapeHtml(v.cveId)}')">${_lucide('message-circle', 13)} ${nc}</button>
-            ${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank" title="Freshservice ticket">🎫 #${escapeHtml(String(v.ticketId))}</a>` : `<button class="hh-btn hh-btn-sm" title="Create ticket" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">${_lucide('ticket', 13)} Ticket</button>`}
+            ${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank" title="Freshservice ticket">🎫 #${escapeHtml(String(v.ticketId))}</a> <button class="hh-btn hh-btn-sm" title="Clear ticket link (dev/testing only — does not delete in Freshservice)" onclick="clearVulnTicket('${escapeHtml(v.cveId)}')">${_lucide('x', 12)}</button>` : `<button class="hh-btn hh-btn-sm" title="Create ticket" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">${_lucide('ticket', 13)} Ticket</button>`}
             <button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">${_lucide('check', 13)}</button>
             <button class="hh-btn hh-btn-sm" title="Mitigation research (NVD + CISA KEV)" onclick="openVulnMitigation('${escapeHtml(v.cveId)}')">${_lucide('search', 13)}</button>
           </div>
@@ -5276,6 +5276,7 @@
         unassigned: open.filter(v => !v.assigned).length
       };
       const rows = _vulnFiltered();
+      const uniqueCves = new Set((vulnData.vulns || []).map(v => v.cveId)).size;
       const groups = ['Critical', 'High', 'Medium', 'Low', 'Informational'].map(sev => ({ sev, items: rows.filter(v => v.severity === sev).sort(_vulnUrgencyCmp) })).filter(g => g.items.length);
 
       const sevPill = (key, label) => {
@@ -5313,6 +5314,7 @@
             <div>
               <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--hh-coral);margin-bottom:5px;">Exposure management</div>
               <h1 style="margin:0;font-family:var(--hh-font-accent);font-size:28px;font-weight:700;color:var(--hh-dark);line-height:1.1;">Vulnerability triage</h1>
+              <p style="margin:6px 0 0;font-family:var(--hh-font-body);font-size:12px;color:var(--hh-text-light);">${uniqueCves.toLocaleString()} unique CVE${uniqueCves === 1 ? '' : 's'} · ${rows.length.toLocaleString()} shown</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button onclick="toggleVulnDark()" style="${outlineBtn}">${_lucide('contrast', 15)} ${isDark ? 'Light mode' : 'Dark mode'}</button>
