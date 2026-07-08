@@ -4906,7 +4906,7 @@
         </div>
         <pre style="margin-top:8px;max-height:340px;overflow:auto;background:#0f1117;color:#e2e8f0;padding:12px;border-radius:8px;font-size:11.5px;line-height:1.45;white-space:pre;font-family:'JetBrains Mono','SFMono-Regular',Consolas,monospace;">${escapeHtml(d.script)}</pre>
         <div style="margin-top:8px;font-size:11.5px;color:var(--hh-text-light);line-height:1.5;">
-          <strong>Deploy in Tanium:</strong> save/copy the script → create a Package (or Tanium Deploy) with the <code>.ps1</code> as a package file → set the command line shown at the top of the script → target a small <strong>pilot group</strong>, verify, then roll out. The next Tanium scan clears the CVE and FeatherEdge moves it to <em>Tanium Resolved – Pending</em> → closed.
+          <strong>Deploy in Tanium:</strong> download the <code>.ps1</code> → create a Package and <strong>upload the file</strong> → set the package command line to <code>powershell.exe -ExecutionPolicy Bypass -NoProfile -File remediate-${escapeHtml(cveId)}.ps1</code> (also shown at the top of the script) → target a small <strong>pilot group</strong>, verify, then roll out. The next Tanium scan clears the CVE and FeatherEdge moves it to <em>Tanium Resolved – Pending</em> → closed.
         </div>`;
     }
     async function addMitigationToNotes(cveId) {
