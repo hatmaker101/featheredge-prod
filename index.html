@@ -25,6 +25,9 @@
       --hh-warning-bg: rgba(244,126,81,0.10); --hh-warning-ink: #8a3e1a;
       --hh-navy: #0a1033; --hh-mid: #8888aa; --hh-border-blue: #dde8f0; --hh-track: #eceef2;
       --hh-danger-ink: #b02a2a; --hh-danger-bg: rgba(214,69,69,0.10); --hh-danger-bd: rgba(214,69,69,0.28); --hh-danger-strong: #d64545;
+      --surface: #ffffff; --surface-2: #fafbfc; --surface-3: #f4f6f8;
+      --hh-amber: #b7791f; --hh-amber-bg: rgba(183,121,31,0.12); --hh-amber-bd: rgba(183,121,31,0.30);
+      --hh-shadow-sm: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
       --hh-gradient: linear-gradient(to right, #66c7f1 0%, #66c7f1 70%, #43b873 100%);
       --hh-gradient-mark: linear-gradient(135deg, #66c7f1 0%, #43b873 100%);
       --hh-panel: 0 4px 24px rgba(102,199,241,0.12), 0 1px 4px rgba(0,0,0,0.06);
@@ -60,9 +63,14 @@
       --hh-navy: #e2e8f0; --hh-mid: #8b93a7; --hh-track: #252a3a; --hh-border-blue: #2d3348; --hh-frost-50: rgba(102,199,241,0.08);
       --hh-frost-ink: #7cc9ee; --hh-mint-ink: #5fcf93; --hh-coral-ink: #f0a07f; --hh-violet-ink: #9a9be0; --hh-danger-ink: #f08a8a; --hh-warning-ink: #f0a07f;
       --hh-panel: 0 4px 24px rgba(0,0,0,0.4), 0 1px 4px rgba(0,0,0,0.3);
+      --surface: #161c29; --surface-2: #1b2231; --surface-3: #232b3d;
+      --hh-amber: #d8a13f; --hh-amber-bg: rgba(183,121,31,0.22); --hh-amber-bd: rgba(183,121,31,0.45);
+      --hh-shadow-sm: 0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3);
     }
     @media (max-width: 900px) { .fe-exec-cockpit { grid-template-columns: 1fr !important; } .fe-exec-cockpit > div:first-child { border-right: none !important; border-bottom: 1px solid var(--hh-border); } }
     @media print { .fe-exec-cockpit { box-shadow: none !important; } }
+    .fe-vuln-chip { font-family: var(--hh-font-heading); font-size: 11px !important; font-weight: 600; padding: 4px 8px !important; border-radius: 8px !important; border: 1px solid transparent !important; max-width: 150px; cursor: pointer; }
+    @media (max-width: 900px) { .fe-vuln-tiles { grid-template-columns: 1fr 1fr !important; } }
     body.dark .hh-table th { background: #252a3a; }
     body.dark .hh-table tr:hover td { background: rgba(255,255,255,0.03); }
     body.dark .hh-modal-overlay { background: rgba(0,0,0,0.7); }
@@ -571,6 +579,9 @@
     </div>
     <div id="vulnMitigationModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;align-items:center;justify-content:center;" onclick="if(event.target===this)closeVulnMitigation()">
       <div id="vulnMitigationModalBody" class="hh-card" style="max-width:680px;width:92%;max-height:85vh;overflow:auto;"></div>
+    </div>
+    <div id="vulnHostsModal" style="display:none;position:fixed;inset:0;background:rgba(30,40,55,0.72);backdrop-filter:blur(4px);z-index:1000;align-items:center;justify-content:center;" onclick="if(event.target===this)closeVulnHosts()">
+      <div id="vulnHostsModalBody" style="background:var(--surface);border-radius:18px;box-shadow:0 24px 80px rgba(0,0,0,0.28);width:480px;max-width:92%;max-height:82vh;display:flex;flex-direction:column;overflow:hidden;"></div>
     </div>
   </div>
 
@@ -4990,7 +5001,7 @@
         <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
           <div class="hh-card stat-card ${breaches.length ? 'stat-danger' : 'stat-frost'}" style="cursor:pointer;" onclick="vulnFilter={search:'',severity:'',status:'open',sla:'breach',assignee:''};showVulnPage('vuln-list')">
             <div class="stat-label">SLA Breaches</div><div class="stat-value">${breaches.length}</div></div>
-          <div class="hh-card stat-card ${warnings.length ? 'stat-warning' : 'stat-frost'}" style="cursor:pointer;" onclick="vulnFilter={search:'',severity:'',status:'open',sla:'warning',assignee:''};showVulnPage('vuln-list')">
+          <div class="hh-card stat-card ${warnings.length ? 'stat-warning' : 'stat-frost'}" style="cursor:pointer;" onclick="showVulnPage('vuln-sla')" title="View approaching-SLA items on the SLA Tracking page">
             <div class="stat-label">SLA Warnings</div><div class="stat-value">${warnings.length}</div></div>
           <div class="hh-card stat-card stat-frost"><div class="stat-label">Open Vulnerabilities</div><div class="stat-value">${open.length}</div></div>
           <div class="hh-card stat-card stat-mint"><div class="stat-label">Remediated</div><div class="stat-value">${remediated}</div></div>
@@ -5096,7 +5107,8 @@
       const f = vulnFilter; const s = (f.search || '').toLowerCase();
       const rows = (vulnData.vulns || []).filter(v => {
         if (f.status === 'open' && !vulnIsOpen(v)) return false;
-        if (f.status && f.status !== 'open' && v.status !== f.status) return false;
+        if (f.status === 'resolved' && vulnIsOpen(v)) return false; // resolved = any non-open status
+        if (f.status && f.status !== 'open' && f.status !== 'resolved' && v.status !== f.status) return false;
         if (f.severity && v.severity !== f.severity) return false;
         if (f.assignee === '__unassigned__' && v.assigned) return false;
         if (f.assignee && f.assignee !== '__unassigned__' && (v.assigned || '').toLowerCase() !== f.assignee.toLowerCase()) return false;
@@ -5138,41 +5150,247 @@
         </tr>`; }).join('')}</tbody></table></div>`;
     }
 
-    function renderVulnList(c) {
-      const f = vulnFilter; const rows = _vulnFiltered();
-      const teamOpts = vulnTeam().map(t => `<option value="${escapeHtml(t.email)}" ${f.assignee === t.email ? 'selected' : ''}>${escapeHtml(t.name || t.email)}</option>`).join('');
-      c.innerHTML = `
-        <div class="hh-toolbar">
-          <div class="hh-toolbar-group">
-            <span class="section-title" style="margin-bottom:0;">Vulnerabilities</span>
-            <span class="hh-badge hh-badge-neutral">${rows.length} shown</span>
+    // Inline Lucide icons (1.5px stroke, currentColor) — pulled per the design handoffs.
+    function _lucide(name, size) {
+      const P = {
+        monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+        'message-circle': '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+        ticket: '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>',
+        check: '<path d="M20 6 9 17l-5-5"/>',
+        search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+        contrast: '<circle cx="12" cy="12" r="10"/><path d="M12 18a6 6 0 0 0 0-12v12z"/>',
+        download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+        'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+        x: '<path d="M18 6 6 18"/><path d="M6 6l12 12"/>'
+      };
+      const s = size || 16;
+      return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;flex-shrink:0;">${P[name] || ''}</svg>`;
+    }
+
+    /* ===== Vulnerability triage queue (design 1B) =====
+       Severity-grouped cards prioritized by urgency, summary tiles, pill
+       filters, an affected-hosts modal (copy-all), and the app's dark mode.
+       Reuses vulnFilter { severity, status, sla } — status pills map to
+       'open' | 'resolved' | '' and the Overdue toggle to sla 'breach'|''. */
+    const VULN_SEV_META = {
+      Critical: { fill: 'var(--hh-danger-strong)', ink: 'var(--hh-danger-ink)', bg: 'var(--hh-danger-bg)' },
+      High: { fill: 'var(--hh-coral)', ink: 'var(--hh-coral-ink)', bg: 'var(--hh-warning-bg)' },
+      Medium: { fill: 'var(--hh-amber)', ink: 'var(--hh-amber)', bg: 'var(--hh-amber-bg)' },
+      Low: { fill: 'var(--hh-mint)', ink: 'var(--hh-mint-ink)', bg: 'var(--hh-mint-100)' }
+    };
+    function _vulnSevMeta(sev) { return VULN_SEV_META[sev] || { fill: 'var(--hh-mid)', ink: 'var(--hh-mid)', bg: 'var(--surface-3)' }; }
+    function _vulnCvssColor(score) {
+      if (score == null) return 'var(--hh-mid)';
+      if (score >= 9) return 'var(--hh-danger-ink)'; if (score >= 7) return 'var(--hh-coral-ink)';
+      if (score >= 4) return 'var(--hh-amber)'; return 'var(--hh-mint-ink)';
+    }
+    // Triage-styled SLA chip (design tokens); distinct from the hh-badge vulnSlaBadge used elsewhere.
+    function _vulnSlaChip(v) {
+      const s = vulnSla(v);
+      const base = 'font-family:var(--hh-font-heading);font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:6px;white-space:nowrap;';
+      if (s.state === 'breach') return `<span style="${base}background:var(--hh-danger-bg);color:var(--hh-danger-ink);">${s.days}d over</span>`;
+      if (s.state === 'warning') return `<span style="${base}background:var(--hh-warning-bg);color:var(--hh-coral-ink);">${s.days}d left</span>`;
+      if (s.state === 'ok') return `<span style="${base}background:var(--hh-mint-100);color:var(--hh-mint-ink);">Met</span>`;
+      return '';
+    }
+    const VULN_STATUS_CHIP = {
+      'Open': 'background:var(--hh-frost-100);color:var(--hh-frost-ink);',
+      'In Progress': 'background:var(--hh-warning-bg);color:var(--hh-coral-ink);',
+      'Remediated': 'background:var(--hh-mint-100);color:var(--hh-mint-ink);',
+      'Risk Accepted': 'background:var(--hh-violet-100);color:var(--hh-violet-ink);',
+      'False Positive': 'background:var(--surface-3);color:var(--hh-text-light);'
+    };
+    function _vulnListEl() { return document.getElementById('vulnPageContent'); }
+    function setVulnSeverityFilter(sev) { vulnFilter.severity = sev; renderVulnList(_vulnListEl()); }
+    function setVulnStatusFilter(st) { vulnFilter.status = st; renderVulnList(_vulnListEl()); }
+    function toggleVulnOverdue() { vulnFilter.sla = vulnFilter.sla === 'breach' ? '' : 'breach'; renderVulnList(_vulnListEl()); }
+    function toggleVulnDark() { toggleDarkMode(); renderVulnList(_vulnListEl()); }
+
+    // Urgency sort within a severity group: breach first (most overdue), then warning (soonest), then CVSS desc.
+    function _vulnUrgencyRank(v) { const s = vulnSla(v); return s.state === 'breach' ? 0 : s.state === 'warning' ? 1 : s.state === 'ok' ? 2 : 3; }
+    function _vulnUrgencyCmp(a, b) {
+      const ra = _vulnUrgencyRank(a), rb = _vulnUrgencyRank(b);
+      if (ra !== rb) return ra - rb;
+      const sa = vulnSla(a), sb = vulnSla(b);
+      if (ra === 0) return (sb.days || 0) - (sa.days || 0);      // most days overdue first
+      if (ra === 1) return (sa.days || 0) - (sb.days || 0);      // soonest due first
+      return (b.cvssScore || 0) - (a.cvssScore || 0);
+    }
+
+    function _vulnTile(label, value, accent, numColor) {
+      return `<div style="background:var(--surface);border:1px solid var(--hh-border);border-top:3px solid ${accent};border-radius:12px;padding:16px 18px;box-shadow:var(--hh-shadow-sm);">
+        <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--hh-mid);">${label}</div>
+        <div style="font-family:var(--hh-font-accent);font-size:30px;font-weight:700;color:${numColor || 'var(--hh-dark)'};line-height:1.1;margin-top:6px;">${value}</div>
+      </div>`;
+    }
+
+    function _vulnCard(v) {
+      const meta = _vulnSevMeta(v.severity);
+      const prods = v.products || [];
+      const nc = vulnNoteCount(v);
+      const cvss = v.cvssScore != null
+        ? `<span style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;color:${_vulnCvssColor(v.cvssScore)};">CVSS ${escapeHtml(String(v.cvssScore))}</span>` : '';
+      const hostBtn = `<button onclick="openVulnHosts('${escapeHtml(v.cveId)}')" style="display:inline-flex;align-items:center;gap:4px;font-family:var(--hh-font-heading);font-size:11px;font-weight:600;color:var(--hh-frost-ink);background:var(--hh-frost-100);border:none;border-radius:6px;padding:3px 8px;cursor:pointer;">${_lucide('monitor', 13)} ${Number(v.affectedHostCount || 0).toLocaleString()} host${Number(v.affectedHostCount) === 1 ? '' : 's'}</button>`;
+      const prodChip = prods.length ? `<span style="font-family:var(--hh-font-body);font-size:11px;color:var(--hh-text-light);background:var(--surface-3);border-radius:6px;padding:3px 8px;">${escapeHtml(prods.slice(0, 2).join(', '))}${prods.length > 2 ? ' +' + (prods.length - 2) : ''}</span>` : '';
+      const statusChip = `<select class="hh-select fe-vuln-chip" style="${VULN_STATUS_CHIP[v.status] || ''}" onchange="setVulnField('${escapeHtml(v.cveId)}','status',this.value)">${VULN_STATUSES.map(s => `<option value="${s}" ${v.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`;
+      const assignChip = vulnAssigneeSelect(v);
+      return `<div style="position:relative;display:flex;gap:14px;background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:14px 16px 14px 20px;box-shadow:var(--hh-shadow-sm);transition:.15s ease;overflow:hidden;" onmouseover="this.style.borderColor='var(--hh-frost)';this.style.boxShadow='var(--hh-panel)';" onmouseout="this.style.borderColor='var(--hh-border)';this.style.boxShadow='var(--hh-shadow-sm)';">
+        <div style="position:absolute;left:0;top:0;bottom:0;width:4px;background:${meta.fill};"></div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+            <span style="font-family:var(--hh-font-heading);font-size:13px;font-weight:600;color:var(--hh-frost-ink);">${escapeHtml(v.cveId)}</span>
+            ${v.link ? `<a href="${escapeHtml(v.link)}" target="_blank" title="Reference" style="color:var(--hh-frost-ink);">↗</a>` : ''}
+            ${cvss}
+            ${_vulnSlaChip(v)}
           </div>
-          <div class="hh-toolbar-group">
-            <button class="hh-btn hh-btn-primary" id="vulnSyncBtn" onclick="syncVulnerabilities()">🔄 Sync Tanium</button>
-            ${exportMenu('exportVulnCsv', rows.length, (vulnData.vulns || []).length)}
-            ${searchBox('vulnSearchBox', f.search, 'Search CVE / title…', v => `vulnFilter.search=${v};renderVulnList(document.getElementById('vulnPageContent'))`, 180)}
-            <select class="hh-select" onchange="vulnFilter.severity=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
-              <option value="">All severities</option>${['Critical', 'High', 'Medium', 'Low', 'Informational'].map(s => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${s}</option>`).join('')}
-            </select>
-            <select class="hh-select" onchange="vulnFilter.status=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
-              <option value="open" ${f.status === 'open' ? 'selected' : ''}>Open (incl. In Progress)</option>
-              <option value="" ${f.status === '' ? 'selected' : ''}>All statuses</option>
-              ${VULN_STATUSES.map(s => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}
-            </select>
-            <select class="hh-select" onchange="vulnFilter.sla=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
-              <option value="">Any SLA</option>
-              <option value="breach" ${f.sla === 'breach' ? 'selected' : ''}>Breach</option>
-              <option value="warning" ${f.sla === 'warning' ? 'selected' : ''}>Warning</option>
-              <option value="ok" ${f.sla === 'ok' ? 'selected' : ''}>Within SLA</option>
-            </select>
-            <select class="hh-select" onchange="vulnFilter.assignee=this.value; renderVulnList(document.getElementById('vulnPageContent'))">
-              <option value="">All assignees</option>
-              <option value="__unassigned__" ${f.assignee === '__unassigned__' ? 'selected' : ''}>Unassigned</option>
-              ${teamOpts}
-            </select>
+          ${v.title ? `<div style="font-family:var(--hh-font-body);font-size:12.5px;color:var(--hh-text);line-height:1.45;max-width:640px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(v.title)}</div>` : ''}
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${prodChip}${hostBtn}
+            <span style="font-family:var(--hh-font-body);font-size:11px;color:var(--hh-mid);">Detected ${v.firstDetected ? escapeHtml(fmtDate(v.firstDetected)) : '—'}</span>
           </div>
         </div>
-        ${(vulnData.vulns || []).length === 0 ? `<div class="hh-card" style="margin-top:12px;">No vulnerability data yet. Click <strong>Sync Tanium</strong> (requires the Tanium connection in Settings).</div>` : _vulnTable(rows, true)}`;
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">${statusChip}${assignChip}</div>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button class="hh-btn hh-btn-sm" title="Notes" onclick="openVulnNotes('${escapeHtml(v.cveId)}')">${_lucide('message-circle', 13)} ${nc}</button>
+            ${v.ticketId ? `<a class="hh-badge hh-badge-info" href="${escapeHtml(v.ticketUrl || '#')}" target="_blank" title="Freshservice ticket">🎫 #${escapeHtml(String(v.ticketId))}</a>` : `<button class="hh-btn hh-btn-sm" title="Create ticket" onclick="createVulnTicket('${escapeHtml(v.cveId)}')">${_lucide('ticket', 13)} Ticket</button>`}
+            <button class="hh-btn hh-btn-sm" title="Mark reviewed" onclick="reviewVuln('${escapeHtml(v.cveId)}')">${_lucide('check', 13)}</button>
+            <button class="hh-btn hh-btn-sm" title="Mitigation research (NVD + CISA KEV)" onclick="openVulnMitigation('${escapeHtml(v.cveId)}')">${_lucide('search', 13)}</button>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function renderVulnList(c) {
+      if (!c) return;
+      const f = vulnFilter;
+      // Triage exposes only an Overdue (breach) toggle — normalize any other sla
+      // state (e.g. a 'warning' deep-link) so the list can't be silently filtered.
+      if (f.sla && f.sla !== 'breach') f.sla = '';
+      const isDark = document.body.classList.contains('dark');
+      const open = (vulnData.vulns || []).filter(vulnIsOpen);
+      const tiles = {
+        open: open.length,
+        critical: open.filter(v => v.severity === 'Critical').length,
+        overdue: open.filter(v => vulnSla(v).state === 'breach').length,
+        unassigned: open.filter(v => !v.assigned).length
+      };
+      const rows = _vulnFiltered();
+      const groups = ['Critical', 'High', 'Medium', 'Low', 'Informational'].map(sev => ({ sev, items: rows.filter(v => v.severity === sev).sort(_vulnUrgencyCmp) })).filter(g => g.items.length);
+
+      const sevPill = (key, label) => {
+        const on = (key === 'all' ? !f.severity : f.severity === key);
+        return `<button onclick="setVulnSeverityFilter('${key === 'all' ? '' : key}')" style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.18s ease;border:1px solid ${on ? 'var(--hh-frost)' : 'var(--hh-border)'};background:${on ? 'var(--hh-frost-100)' : 'var(--surface)'};color:${on ? 'var(--hh-frost-ink)' : 'var(--hh-text-light)'};">${label}</button>`;
+      };
+      const statusPill = (key, label) => {
+        const on = f.status === key;
+        return `<button onclick="setVulnStatusFilter('${key}')" style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.18s ease;border:1px solid ${on ? 'var(--hh-frost)' : 'var(--hh-border)'};background:${on ? 'var(--hh-frost-100)' : 'var(--surface)'};color:${on ? 'var(--hh-frost-ink)' : 'var(--hh-text-light)'};">${label}</button>`;
+      };
+      const overdueOn = f.sla === 'breach';
+      const overduePill = `<button onclick="toggleVulnOverdue()" style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.18s ease;border:1px solid ${overdueOn ? 'var(--hh-danger-bd)' : 'var(--hh-border)'};background:${overdueOn ? 'var(--hh-danger-bg)' : 'var(--surface)'};color:${overdueOn ? 'var(--hh-danger-ink)' : 'var(--hh-text-light)'};">Overdue only</button>`;
+
+      const outlineBtn = 'display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border:1px solid var(--hh-border);border-radius:8px;background:var(--surface);font-family:var(--hh-font-heading);font-size:12px;font-weight:600;color:var(--hh-text);cursor:pointer;transition:.15s ease;';
+
+      const body = (vulnData.vulns || []).length === 0
+        ? `<div style="background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:28px;text-align:center;color:var(--hh-text-light);font-family:var(--hh-font-body);">No vulnerability data yet. Click <strong>Sync Tanium</strong> (requires the Tanium connection in Settings).</div>`
+        : !groups.length
+          ? `<div style="background:var(--surface);border:1px solid var(--hh-border);border-radius:12px;padding:28px;text-align:center;color:var(--hh-text-light);font-family:var(--hh-font-body);">No vulnerabilities match these filters.</div>`
+          : groups.map(g => {
+              const m = _vulnSevMeta(g.sev);
+              return `<div style="display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;align-items:center;gap:9px;">
+                  <span style="width:10px;height:10px;border-radius:50%;background:${m.fill};"></span>
+                  <span style="font-family:var(--hh-font-accent);font-size:16px;font-weight:700;color:var(--hh-dark);">${g.sev}</span>
+                  <span style="font-family:var(--hh-font-heading);font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:${m.bg};color:${m.ink};">${g.items.length} open</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:10px;">${g.items.map(_vulnCard).join('')}</div>
+              </div>`;
+            }).join('<div style="height:12px;"></div>');
+
+      c.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+            <div>
+              <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--hh-coral);margin-bottom:5px;">Exposure management</div>
+              <h1 style="margin:0;font-family:var(--hh-font-accent);font-size:28px;font-weight:700;color:var(--hh-dark);line-height:1.1;">Vulnerability triage</h1>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button onclick="toggleVulnDark()" style="${outlineBtn}">${_lucide('contrast', 15)} ${isDark ? 'Light mode' : 'Dark mode'}</button>
+              <button onclick="exportVulnCsv()" style="${outlineBtn}">${_lucide('download', 15)} Export CSV</button>
+              <button id="vulnSyncBtn" onclick="syncVulnerabilities()" style="display:inline-flex;align-items:center;gap:6px;padding:8px 15px;border:none;border-radius:8px;background:var(--hh-gradient);color:#fff;font-family:var(--hh-font-heading);font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(102,199,241,.35);">${_lucide('refresh-cw', 15)} Sync Tanium</button>
+            </div>
+          </div>
+
+          <div class="fe-vuln-tiles" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;">
+            ${_vulnTile('Total open', tiles.open.toLocaleString(), 'var(--hh-frost)')}
+            ${_vulnTile('Critical', tiles.critical.toLocaleString(), 'var(--hh-danger-strong)', 'var(--hh-danger-ink)')}
+            ${_vulnTile('SLA overdue', tiles.overdue.toLocaleString(), 'var(--hh-coral)', 'var(--hh-coral-ink)')}
+            ${_vulnTile('Unassigned', tiles.unassigned.toLocaleString(), 'var(--hh-violet)', 'var(--hh-violet-ink)')}
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              ${sevPill('all', 'All')}${sevPill('Critical', 'Critical')}${sevPill('High', 'High')}${sevPill('Medium', 'Medium')}${sevPill('Low', 'Low')}
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              ${statusPill('open', 'Open + In Progress')}${statusPill('resolved', 'Resolved')}${statusPill('', 'All')}
+              <span style="width:1px;height:20px;background:var(--hh-border);"></span>${overduePill}
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:22px;">${body}</div>
+        </div>`;
+    }
+
+    // ---- Affected-hosts modal ----
+    let vulnHostsCve = null, vulnHostsCopied = false;
+    function openVulnHosts(cveId) { if (!(vulnData.vulns || []).some(x => x.cveId === cveId)) return; vulnHostsCve = cveId; vulnHostsCopied = false; renderVulnHostsModal(); const m = document.getElementById('vulnHostsModal'); if (m) m.style.display = 'flex'; }
+    function closeVulnHosts() { const m = document.getElementById('vulnHostsModal'); if (m) m.style.display = 'none'; vulnHostsCve = null; }
+    function _vulnHostList(v) { return (v && Array.isArray(v.sampleHosts)) ? v.sampleHosts : []; }
+    function copyVulnHosts() {
+      const v = (vulnData.vulns || []).find(x => x.cveId === vulnHostsCve); if (!v) return;
+      const text = _vulnHostList(v).join('\n');
+      const done = () => { vulnHostsCopied = true; renderVulnHostsModal(); setTimeout(() => { vulnHostsCopied = false; renderVulnHostsModal(); }, 1800); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => _copyFallback(text, done));
+      } else { _copyFallback(text, done); }
+    }
+    function _copyFallback(text, done) {
+      try { const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.focus(); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); }
+      catch (e) { showToast('Copy failed'); }
+    }
+    function renderVulnHostsModal() {
+      const el = document.getElementById('vulnHostsModalBody'); if (!el) return;
+      const v = (vulnData.vulns || []).find(x => x.cveId === vulnHostsCve); if (!v) return;
+      const hosts = _vulnHostList(v);
+      const total = v.affectedHostCount || hosts.length;
+      const truncated = total > hosts.length;
+      const rows = hosts.length
+        ? hosts.map(h => `<div style="display:flex;align-items:center;gap:9px;background:var(--surface-2);border:1px solid var(--hh-border-light);border-radius:8px;padding:8px 11px;"><span style="color:var(--hh-mid);flex-shrink:0;">${_lucide('monitor', 14)}</span><span style="font-family:'JetBrains Mono','SFMono-Regular',Consolas,monospace;font-size:12.5px;color:var(--hh-text);word-break:break-all;">${escapeHtml(h)}</span></div>`).join('')
+        : `<div style="color:var(--hh-text-light);font-size:13px;padding:8px 0;">No host samples available for this CVE.</div>`;
+      el.innerHTML = `
+        <div style="padding:20px 22px 14px;border-bottom:1px solid var(--hh-border-light);">
+          <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--hh-coral);margin-bottom:6px;">Affected hosts</div>
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
+            <div style="min-width:0;">
+              <div style="font-family:var(--hh-font-heading);font-size:15px;font-weight:600;color:var(--hh-frost-ink);">${escapeHtml(v.cveId)}</div>
+              ${v.title ? `<div style="font-family:var(--hh-font-body);font-size:12px;color:var(--hh-text-light);line-height:1.4;margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(v.title)}</div>` : ''}
+            </div>
+            <button onclick="closeVulnHosts()" title="Close" style="flex-shrink:0;background:none;border:none;cursor:pointer;color:var(--hh-mid);padding:2px;">${_lucide('x', 18)}</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;">
+            <span style="font-family:var(--hh-font-heading);font-size:11px;font-weight:600;padding:3px 10px;border-radius:999px;background:var(--hh-frost-100);color:var(--hh-frost-ink);">${Number(total).toLocaleString()} host${Number(total) === 1 ? '' : 's'} affected${truncated ? ` · showing ${hosts.length}` : ''}</span>
+            <button onclick="copyVulnHosts()" ${hosts.length ? '' : 'disabled'} style="display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border:1px solid ${vulnHostsCopied ? 'var(--hh-mint)' : 'var(--hh-border)'};border-radius:8px;background:${vulnHostsCopied ? 'var(--hh-mint-100)' : 'var(--surface)'};color:${vulnHostsCopied ? 'var(--hh-mint-ink)' : 'var(--hh-text)'};font-family:var(--hh-font-heading);font-size:11px;font-weight:600;cursor:pointer;transition:.15s ease;">${vulnHostsCopied ? _lucide('check', 13) + ' Copied!' : 'Copy all'}</button>
+          </div>
+        </div>
+        <div style="padding:14px 22px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
+          ${rows}
+          ${truncated ? `<div style="font-size:11px;color:var(--hh-mid);margin-top:4px;">Host list is capped at ${hosts.length} samples per CVE to keep syncs light; ${Number(total).toLocaleString()} hosts are affected in total.</div>` : ''}
+        </div>
+        <div style="padding:14px 22px;border-top:1px solid var(--hh-border-light);display:flex;justify-content:flex-end;gap:8px;">
+          <button onclick="closeVulnHosts()" style="padding:8px 15px;border:1px solid var(--hh-border);border-radius:8px;background:var(--surface);font-family:var(--hh-font-heading);font-size:12px;font-weight:600;color:var(--hh-text);cursor:pointer;">Close</button>
+          <button onclick="copyVulnHosts()" ${hosts.length ? '' : 'disabled'} style="display:inline-flex;align-items:center;gap:6px;padding:8px 15px;border:none;border-radius:8px;background:var(--hh-gradient);color:#fff;font-family:var(--hh-font-heading);font-size:12px;font-weight:600;cursor:pointer;">${_lucide('download', 14)} Export list</button>
+        </div>`;
     }
 
     function renderVulnSla(c) {
