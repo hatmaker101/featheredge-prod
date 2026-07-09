@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import Kpi from '../../components/Kpi'
-import { blobKey } from '../../lib/hooks'
+import { blobKey, recordsKey } from '../../lib/hooks'
 import { callAction } from '../../lib/api'
 import {
   DEFAULT_VULN_FILTER,
-  VULN_BLOB,
+  VULN_META_ID,
+  VULN_RECORD_TYPE,
   cvssColor,
   exportVulnCsv,
   fmtDate,
@@ -99,7 +100,8 @@ export default function VulnList() {
     q.toast('Syncing Tanium vulnerabilities…')
     try {
       const r = await callAction<Record<string, number | boolean>>('tanium-sync')
-      await qc.invalidateQueries({ queryKey: blobKey(VULN_BLOB) })
+      await qc.invalidateQueries({ queryKey: recordsKey(VULN_RECORD_TYPE) })
+      await qc.invalidateQueries({ queryKey: blobKey(`${VULN_META_ID}.json`) })
       const parts = [`${r.fetched} fetched`]
       if (r.added) parts.push(`${r.added} new`)
       if (r.remediated) parts.push(`${r.remediated} Tanium-resolved`)

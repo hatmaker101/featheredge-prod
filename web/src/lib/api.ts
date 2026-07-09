@@ -55,6 +55,32 @@ export async function saveBlob<T>(blob: string, data: T): Promise<void> {
   if (!res.ok) throw new ApiError(res.status, `Save failed: HTTP ${res.status}`)
 }
 
+/**
+ * Per-record document store (for large datasets that would blow the 2 MB
+ * single-item Cosmos cap, e.g. vulnerabilities). Each record is its own Cosmos
+ * item `{ id, type, ... }`; the backend's generic handler already supports
+ * query-by-type, upsert-by-id, and delete-by-id.
+ */
+export async function listRecords<T>(type: string): Promise<T[]> {
+  const res = await fetch(`${DB}?filter_field=type&filter_value=${encodeURIComponent(type)}`)
+  if (!res.ok) throw new ApiError(res.status)
+  return (await res.json()) as T[]
+}
+
+export async function upsertRecord<T extends { id: string }>(doc: T): Promise<void> {
+  const res = await fetch(`${DB}?id=${encodeURIComponent(doc.id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(doc),
+  })
+  if (!res.ok) throw new ApiError(res.status, `Save failed: HTTP ${res.status}`)
+}
+
+export async function deleteRecord(id: string): Promise<void> {
+  const res = await fetch(`${DB}?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok && res.status !== 404) throw new ApiError(res.status, `Delete failed: HTTP ${res.status}`)
+}
+
 export interface ActionOptions {
   /** Query params appended to `?action=<name>` (already-encoded values are re-encoded safely). */
   params?: Record<string, string | number | boolean | undefined>

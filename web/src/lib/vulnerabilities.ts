@@ -2,7 +2,7 @@
  * Vulnerabilities domain model + helpers, ported from index.html.
  * Blob: vulnerability-data.json (Tanium Comply CVE tracking + business-day SLA).
  */
-import { useBlob } from './hooks'
+import { useBlob, useRecords } from './hooks'
 import { downloadCsv, csvDate, type ExportScope } from './csv'
 
 export const VULN_BLOB = 'vulnerability-data.json'
@@ -122,11 +122,55 @@ function normalize(d: VulnData | undefined): VulnData | undefined {
   }
 }
 
-/** Load vulnerability-data.json. Returns empty on absent (null); undefined while pending/error. */
+/**
+ * Per-CVE document id in the record store: one Cosmos item per CVE keeps each
+ * item tiny, sidestepping the 2 MB single-item cap the old whole-blob hit.
+ */
+export const VULN_RECORD_TYPE = 'vuln'
+export const VULN_META_ID = 'vulnerability-meta'
+export const vulnDocId = (cveId: string) => `vuln:${cveId}`
+
+/** Wrapper doc as stored in Cosmos: the CVE lives under `.v` so its own fields are untouched. */
+export interface VulnDoc {
+  id: string
+  type: 'vuln'
+  v: Vuln
+}
+
+/** Small metadata item (config + bounded history) — always well under the item cap. */
+export interface VulnMeta {
+  id: string
+  config?: VulnConfig
+  history?: VulnHistoryPoint[]
+  syncHistory?: VulnSyncEntry[]
+}
+
+/**
+ * Load vulnerabilities from the per-CVE record store + the small meta item, and
+ * assemble the VulnData the pages expect. Preserves the safeLoad 3-state
+ * contract across BOTH reads: transient error on either surfaces as isError
+ * (never "empty"); genuine absence (null) seeds empty.
+ */
 export function useVulnData() {
-  const q = useBlob<VulnData>(VULN_BLOB)
-  const data = q.data === null ? emptyVulnData() : normalize(q.data)
-  return { ...q, data }
+  const recs = useRecords<VulnDoc>(VULN_RECORD_TYPE)
+  const meta = useBlob<VulnMeta>(`${VULN_META_ID}.json`)
+
+  const isError = recs.isError || meta.isError
+  const isPending = recs.isPending || meta.isPending
+  const vulns = (recs.data || []).map((d) => d.v).filter(Boolean)
+  const m = meta.data && meta.data !== null ? meta.data : undefined
+  const data = normalize({
+    vulns,
+    config: (m?.config as VulnConfig) || ({} as VulnConfig),
+    history: m?.history || [],
+    syncHistory: m?.syncHistory || [],
+  })
+
+  const refetch = () => {
+    recs.refetch()
+    meta.refetch()
+  }
+  return { data, isError, isPending, refetch }
 }
 
 /* ---------------- date helpers ---------------- */

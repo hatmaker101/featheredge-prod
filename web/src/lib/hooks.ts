@@ -13,9 +13,19 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from '@tanstack/react-query'
-import { callAction, loadBlob, saveBlob, type ActionOptions } from './api'
+import { callAction, listRecords, loadBlob, saveBlob, type ActionOptions } from './api'
 
 export const blobKey = (blob: string) => ['blob', blob] as const
+export const recordsKey = (type: string) => ['records', type] as const
+
+/** Load all per-record documents of a given `type` (see api.listRecords). */
+export function useRecords<T>(type: string, enabled = true): UseQueryResult<T[]> {
+  return useQuery({
+    queryKey: recordsKey(type),
+    queryFn: () => listRecords<T>(type),
+    enabled,
+  })
+}
 export const actionKey = (action: string, params?: ActionOptions['params']) =>
   ['action', action, params ?? null] as const
 

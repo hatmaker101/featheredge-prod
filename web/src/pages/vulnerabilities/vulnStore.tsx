@@ -1,22 +1,27 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react'
-import { useAction, useSaveBlob } from '../../lib/hooks'
+import { useQueryClient } from '@tanstack/react-query'
+import { useAction, blobKey, recordsKey } from '../../lib/hooks'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
-import { callAction } from '../../lib/api'
+import { callAction, deleteRecord, upsertRecord } from '../../lib/api'
 import { genId } from '../../lib/util'
 import {
-  VULN_BLOB,
+  VULN_META_ID,
+  VULN_RECORD_TYPE,
   buildKevSets,
   emptyVulnData,
   fmtDate,
   noteThread,
   useVulnData,
+  vulnDocId,
   vulnIsOpen,
   type KevResponse,
   type KevSets,
   type TeamMember,
   type Vuln,
   type VulnData,
+  type VulnDoc,
+  type VulnMeta,
 } from '../../lib/vulnerabilities'
 import VulnModals from './modals/VulnModals'
 
@@ -65,7 +70,7 @@ export function useVuln(): VulnCtx {
 
 export function VulnProvider({ children }: { children: React.ReactNode }) {
   const q = useVulnData()
-  const saveBlob = useSaveBlob<VulnData>(VULN_BLOB)
+  const qc = useQueryClient()
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const status = useAction<Record<string, { configured?: boolean }>>('token-status')
@@ -82,18 +87,49 @@ export function VulnProvider({ children }: { children: React.ReactNode }) {
   )
   const kev = useMemo(() => buildKevSets(kevQuery.data), [kevQuery.data])
 
+  // Per-record write path: diff the mutated draft against current state and
+  // upsert only changed/new CVE docs (each its own tiny Cosmos item — no 2 MB
+  // cap), delete removed ones, and persist the small meta item when config/
+  // history changed. Keeps the whole-VulnData mutator API the pages already use.
   const save = useCallback(
     async (mutator: (draft: VulnData) => void) => {
-      const draft: VulnData = structuredClone(q.data ?? emptyVulnData())
+      const prev: VulnData = q.data ?? emptyVulnData()
+      const draft: VulnData = structuredClone(prev)
       mutator(draft)
       try {
-        await saveBlob.mutateAsync(draft)
+        const prevByCve = new Map(prev.vulns.map((v) => [v.cveId, v]))
+        const draftCves = new Set(draft.vulns.map((v) => v.cveId))
+        for (const v of draft.vulns) {
+          const before = prevByCve.get(v.cveId)
+          if (!before || JSON.stringify(before) !== JSON.stringify(v)) {
+            await upsertRecord<VulnDoc>({ id: vulnDocId(v.cveId), type: 'vuln', v })
+          }
+        }
+        for (const v of prev.vulns) {
+          if (!draftCves.has(v.cveId)) await deleteRecord(vulnDocId(v.cveId))
+        }
+        const metaChanged =
+          JSON.stringify([prev.config, prev.history, prev.syncHistory]) !==
+          JSON.stringify([draft.config, draft.history, draft.syncHistory])
+        const meta: VulnMeta = {
+          id: VULN_META_ID,
+          config: draft.config,
+          history: draft.history,
+          syncHistory: draft.syncHistory,
+        }
+        if (metaChanged) await upsertRecord<VulnMeta>(meta)
+        // Reflect immediately in the caches useVulnData reads from.
+        qc.setQueryData(
+          recordsKey(VULN_RECORD_TYPE),
+          draft.vulns.map((v) => ({ id: vulnDocId(v.cveId), type: 'vuln', v })),
+        )
+        qc.setQueryData(blobKey(`${VULN_META_ID}.json`), meta)
       } catch {
         toast('Save failed (temporary) — your changes were not persisted. Try again.')
         throw new Error('save-failed')
       }
     },
-    [q.data, saveBlob, toast],
+    [q.data, qc, toast],
   )
 
   const setField = useCallback(
