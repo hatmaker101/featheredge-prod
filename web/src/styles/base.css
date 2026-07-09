@@ -52,3 +52,23 @@ h1, h2, h3, h4, h5, h6 { font-family: var(--hh-font-heading); color: var(--hh-da
 .hh-table tr:hover td { background: #f9fafb; }
 body.dark .hh-table th { background: #252a3a; }
 body.dark .hh-table tr:hover td { background: rgba(255,255,255,0.03); }
+
+/* List toolbar */
+.hh-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.hh-toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 768px) { .hh-toolbar { flex-direction: column; align-items: stretch; } }
+
+/* Empty / loading states */
+.hh-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 60px 20px; text-align: center; color: var(--hh-text-light); }
+.hh-spinner { width: 36px; height: 36px; border: 3px solid var(--hh-border); border-top-color: var(--hh-frost); border-radius: 50%; animation: hh-spin 0.8s linear infinite; margin-bottom: 12px; }
+@keyframes hh-spin { to { transform: rotate(360deg); } }
+
+/* Text utilities */
+.mono { font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 12px; color: var(--hh-text); }
+.truncate { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
+
+/* Platform pills (firewall) */
+.platform-pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+.platform-s1 { background: #eef2ff; color: #3730a3; }
+.platform-azure { background: #ecfeff; color: #155e75; }
+.platform-zscaler { background: #fef3c7; color: #92400e; }

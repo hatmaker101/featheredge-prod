@@ -1,6 +1,7 @@
 import { createHashRouter, Navigate, useParams } from 'react-router-dom'
 import AppShell from './AppShell'
 import Placeholder from '../pages/Placeholder'
+import { pageElement } from '../pages/registry'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
 import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
 
@@ -31,16 +32,16 @@ function ProductIndex() {
   if (!p) return <Navigate to="/" replace />
   const page = restoredPage(p)
   if (page) return <Navigate to={`/${product}/${page}`} replace />
-  return <Placeholder product={product} />
+  return pageElement(product) ?? <Placeholder product={product} />
 }
 
-/** `/:product/:page` → the sub-page (Placeholder until Phase 2). */
+/** `/:product/:page` → the ported page, or Placeholder until Phase 2 ports it. */
 function PageRoute() {
   const { product = '', page = '' } = useParams()
   const p = PRODUCT_BY_ID[product]
   if (!p) return <Navigate to="/" replace />
   if (!p.pages.some((sp) => sp.id === page)) return <Navigate to={`/${product}`} replace />
-  return <Placeholder product={product} page={page} />
+  return pageElement(product, page) ?? <Placeholder product={product} page={page} />
 }
 
 /** Rewrite a legacy `#product/subpage` (no leading slash) to `#/product/subpage`. */
