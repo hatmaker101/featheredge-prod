@@ -7923,38 +7923,29 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const totalRoles = idData.roles.length;
       const rolesNeedReview = idData.roles.filter(r => r.compliance === 'Needs Review' || !r.compliance).length;
 
+      const gReviewed = totalGroups - needsReview, rReviewed = totalRoles - rolesNeedReview;
+      const progressCard = (title, reviewed, total, btn, page) => `<div style="background:var(--surface);border:1px solid var(--hh-border);border-radius:14px;box-shadow:var(--hh-shadow-sm);padding:18px 20px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px;"><span style="font-family:var(--hh-font-accent);font-size:16px;font-weight:700;color:var(--hh-dark);">${title}</span><span style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;color:var(--hh-text-light);">${reviewed}/${total} reviewed</span></div>
+        <div style="height:8px;border-radius:999px;background:var(--hh-track);margin-bottom:14px;"><div style="height:100%;width:${total ? Math.round(reviewed / total * 100) : 0}%;background:var(--hh-mint);border-radius:999px;"></div></div>
+        <button class="hh-btn hh-btn-sm hh-btn-primary" onclick="showIdPage('${page}')">${btn}</button>
+      </div>`;
       c.innerHTML = `
-        <div class="section-title">Identity Audit</div>
-        <div class="section-sub">Entra ID security group membership and Azure RBAC role assignment review — SOC 2 CC6.2 / CC6.3</div>
-        <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
-          <div class="hh-card stat-card stat-frost">
-            <div class="stat-label">Total Groups</div>
-            <div class="stat-value">${totalGroups}</div>
-          </div>
-          <div class="hh-card stat-card stat-warning">
-            <div class="stat-label">Groups Need Review</div>
-            <div class="stat-value">${needsReview}</div>
-          </div>
-          <div class="hh-card stat-card stat-mint">
-            <div class="stat-label">Compliant Groups</div>
-            <div class="stat-value">${compliant}</div>
-          </div>
-          <div class="hh-card stat-card stat-danger">
-            <div class="stat-label">Open Findings</div>
-            <div class="stat-value">${openFindings}</div>
-          </div>
+        ${fwHeader('Identity audit', 'Dashboard', 'Entra ID security-group membership and Azure RBAC role-assignment review — SOC 2 CC6.2 / CC6.3.')}
+        <div class="fe-fw-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px;">
+          ${_fwKpi('Total groups', totalGroups, 'var(--hh-frost)', `${totalRoles} Azure role assignments`)}
+          ${_fwKpi('Groups need review', needsReview, 'var(--hh-amber)', `${totalGroups ? Math.round(needsReview / totalGroups * 100) : 0}% of groups`, 'var(--hh-amber)')}
+          ${_fwKpi('Compliant groups', compliant, 'var(--hh-mint)', 'Reviewed &amp; approved', 'var(--hh-mint-ink)')}
+          ${_fwKpi('Open findings', openFindings, 'var(--hh-danger-strong)', 'Across identity', 'var(--hh-danger-ink)')}
         </div>
-        <div class="hh-grid hh-grid-2" style="margin-bottom:24px;">
-          <div class="hh-card stat-card stat-frost" style="cursor:pointer;" onclick="showIdPage('id-roles')">
-            <div class="stat-label">Azure Role Assignments</div>
-            <div class="stat-value">${totalRoles}</div>
-            <div style="font-size:12px;color:var(--hh-text-light);margin-top:4px;">${rolesNeedReview} need review → click to audit</div>
-          </div>
-          <div class="hh-card" style="display:flex;flex-direction:column;justify-content:center;gap:8px;padding:16px;">
-            <button class="hh-btn hh-btn-primary" onclick="showIdPage('id-groups')">👥 Review Groups</button>
-            <button class="hh-btn" onclick="showIdPage('id-roles')">🔑 Review Azure Roles</button>
-            <button class="hh-btn" onclick="showIdPage('id-external')">🌐 Review External Access</button>
-          </div>
+        <div class="fe-fw-board" style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px;">
+          ${progressCard('Security groups', gReviewed, totalGroups, '👥 Review groups', 'id-groups')}
+          ${progressCard('Azure roles', rReviewed, totalRoles, '🔑 Review Azure roles', 'id-roles')}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px;">
+          <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-external')">🌐 External access</button>
+          <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-apps')">🔑 App registrations</button>
+          <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-risk')">⚠️ Identity risk</button>
+          <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-authposture')">🛡️ Auth posture</button>
         </div>
         <div class="hh-grid hh-grid-2">
           <div class="hh-card">
@@ -8049,9 +8040,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const filtered = _idGroupsFiltered();
 
       c.innerHTML = `
+        ${fwHeader('Identity audit', 'Security Groups')}
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
-            <span class="section-title" style="margin-bottom:0;">Security Groups</span>
             <span class="hh-badge hh-badge-neutral">${idData.groups.length} total</span>
           </div>
           <div class="hh-toolbar-group">
@@ -8157,8 +8148,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         <button class="hh-btn hh-btn-sm" onclick="showIdPage('id-groups')" style="margin-bottom:16px;">← Back to groups</button>
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
           <div>
-            <div class="section-title">${escapeHtml(g.displayName)}</div>
-            <div class="section-sub">${escapeHtml(g.description || 'No description')}</div>
+            <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--hh-coral);margin-bottom:5px;">Security group</div>
+            <h1 style="margin:0;font-family:var(--hh-font-accent);font-size:26px;font-weight:700;color:var(--hh-dark);line-height:1.15;overflow-wrap:anywhere;">${escapeHtml(g.displayName)}</h1>
+            <div style="font-family:var(--hh-font-body);font-size:12.5px;color:var(--hh-text-light);margin-top:5px;">${escapeHtml(g.description || 'No description')}</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <span class="hh-badge ${compClass}">${comp}</span>
@@ -8304,8 +8296,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderIdReviewsPage(c) {
       const sorted = [...idData.reviews].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
       c.innerHTML = `
+        ${fwHeader('Identity audit', 'Review History')}
         <div class="hh-toolbar">
-          <span class="section-title" style="margin-bottom:0;">Review History</span>
           <span class="hh-badge hh-badge-neutral">${sorted.length} total</span>
         </div>
         ${sorted.length === 0
@@ -8336,9 +8328,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderIdFindingsPage(c) {
       const sorted = [...idData.findings].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
       const toolbar = `
+        ${fwHeader('Identity audit', 'Findings')}
         <div class="hh-toolbar">
-          <span class="section-title" style="margin-bottom:0;">Findings</span>
-          <div class="hh-toolbar-group">
+          <div class="hh-toolbar-group" style="margin-left:auto;">
             <button class="hh-btn hh-btn-sm ${idFindingsView==='area'?'hh-btn-primary':''}" onclick="setIdFindingsView('area')">By area</button>
             <button class="hh-btn hh-btn-sm ${idFindingsView==='flat'?'hh-btn-primary':''}" onclick="setIdFindingsView('flat')">All</button>
             <button class="hh-btn hh-btn-primary" onclick="openIdFindingModal(null)">+ New Finding</button>
@@ -8376,8 +8368,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderIdSyncPage(c) {
       const history = [...idData.syncHistory].sort((a,b)=>new Date(b.runAt)-new Date(a.runAt));
       c.innerHTML = `
-        <div class="section-title">Imports & Sync</div>
-        <div class="section-sub">Pull group membership from Microsoft Graph (Entra ID).</div>
+        ${fwHeader('Identity audit', 'Imports & Sync', 'Pull group membership, roles, guests and app registrations from Microsoft Graph / Azure ARM.')}
 
         <div class="hh-card" style="margin-bottom:24px;">
           <div class="hh-card-header"><span class="hh-card-title">📡 Graph API Sync</span></div>
@@ -8472,7 +8463,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
     function renderIdSettingsPage(c) {
       c.innerHTML = `
-        <div class="section-title">Identity Audit Settings</div>
+        ${fwHeader('Identity audit', 'Settings', 'Graph / ARM permission status and review cadence.')}
         <div class="hh-card" style="max-width:560px;">
           <div class="hh-card-header"><span class="hh-card-title">App Registration Requirements</span></div>
           <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
@@ -8756,8 +8747,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const flaggedCount = accounts.filter(a => idExtRiskFlags(a).length > 0).length;
 
       c.innerHTML = `
-        <div class="section-title">External Access</div>
-        <div class="section-sub">Azure AD B2B guest accounts — review external access for continued business need (SOC 2 CC6.2).</div>
+        ${fwHeader('Identity audit', 'External Access', 'Azure AD B2B guest accounts — review external access for continued business need (SOC 2 CC6.2).')}
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
             <span class="hh-badge hh-badge-neutral">${accounts.length} guests</span>
@@ -8978,8 +8968,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const flaggedCount = apps.filter(a => idAppRiskFlags(a).length > 0).length;
 
       c.innerHTML = `
-        <div class="section-title">App Registrations</div>
-        <div class="section-sub">Azure AD application registrations — credential expiry and over-privileged Graph permissions (SOC 2 CC6.1 / CC6.3).</div>
+        ${fwHeader('Identity audit', 'App Registrations', 'Azure AD application registrations — credential expiry and over-privileged Graph permissions (SOC 2 CC6.1 / CC6.3).')}
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
             <span class="hh-badge hh-badge-neutral">${apps.length} apps</span>
@@ -9169,9 +9158,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const activeHigh = users.filter(u => /high/i.test(u.riskLevel) && !/remediated|dismissed/i.test(u.riskState)).length;
       const last = _lastSync(idData.syncHistory, s => s.kind === 'risk');
       c.innerHTML = `
+        ${fwHeader('Identity audit', 'Identity Risk', `Entra ID Protection — risky users and recent risk detections (impossible travel, leaked credentials, anonymous IP, etc.). Requires Entra ID P2 + <code>IdentityRiskyUser.Read.All</code>/<code>IdentityRiskEvent.Read.All</code>.${last ? ` Last synced ${fmtDateTime(last.runAt)}${last.errors ? ` · ⚠ ${last.errors} error(s)` : ''}.` : ''}`)}
         <div class="hh-toolbar">
-          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Identity Risk</span>
-            <span class="hh-badge ${activeHigh ? 'hh-badge-danger' : 'hh-badge-neutral'}">${activeHigh} high-risk</span>
+          <div class="hh-toolbar-group"><span class="hh-badge ${activeHigh ? 'hh-badge-danger' : 'hh-badge-neutral'}">${activeHigh} high-risk</span>
             <span class="hh-badge hh-badge-neutral">${users.length} risky user${users.length !== 1 ? 's' : ''}</span></div>
           <div class="hh-toolbar-group">
             <button class="hh-btn hh-btn-primary" id="idRiskSyncBtn" onclick="syncIdentityRisk()">🔄 Sync Identity Risk</button>
@@ -9181,7 +9170,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" ${idRiskFilter.activeOnly ? 'checked' : ''} onchange="idRiskFilter.activeOnly=this.checked; renderIdRiskPage(document.getElementById('idPageContent'))"> Active only</label>
           </div>
         </div>
-        <div class="section-sub">Entra ID Protection — risky users and recent risk detections (impossible travel, leaked credentials, anonymous IP, etc.). Requires Entra ID P2 + <code>IdentityRiskyUser.Read.All</code>/<code>IdentityRiskEvent.Read.All</code>.${last ? ` Last synced ${fmtDateTime(last.runAt)}${last.errors ? ` · ⚠ ${last.errors} error(s)` : ''}.` : ''}</div>
         ${(idData.riskSyncErrors || []).length ? `<div class="hh-card" style="border-left:4px solid var(--hh-danger,#dc2626);margin-bottom:12px;"><div style="font-weight:600;margin-bottom:4px;">⚠ Last sync error(s)</div><ul style="margin:0;font-size:12px;color:var(--hh-danger,#dc2626);">${idData.riskSyncErrors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}</ul><div style="font-size:11px;color:var(--hh-text-light);margin-top:6px;">A 403 usually means the permission isn't consented (or the tenant lacks Entra ID P2); a partial error keeps the other list's data intact.</div></div>` : ''}
         ${users.length === 0 && det.length === 0
           ? `<div class="hh-card" style="margin-top:12px;">No identity-risk data yet. Click <strong>Sync Identity Risk</strong>. If it reports errors, the app registration needs ID Protection permissions (P2) consented.</div>`
@@ -9228,13 +9216,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const mfaPct = mfa && mfa.total ? Math.round(mfa.mfaRegistered / mfa.total * 100) : 0;
 
       c.innerHTML = `
+        ${fwHeader('Identity audit', 'Auth Posture', 'Conditional Access, MFA registration and dormant internal accounts — SOC 2 CC6.1 access controls.')}
         <div class="hh-toolbar">
-          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Auth Posture</span></div>
-          <div class="hh-toolbar-group">
+          <div class="hh-toolbar-group" style="margin-left:auto;">
             <button class="hh-btn hh-btn-primary" id="idAuthSyncBtn" onclick="syncAuthPosture()">🔄 Sync Auth Posture</button>
           </div>
         </div>
-        <div class="section-sub">Conditional Access, MFA registration and dormant internal accounts — SOC 2 CC6.1 access controls.</div>
 
         <div class="hh-card" style="margin-bottom:16px;">
           <div class="hh-card-header"><span class="hh-card-title">🛡️ Conditional Access Policies</span>
@@ -9359,9 +9346,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const principalTypes = [...new Set(idData.roles.map(r => r.principalType).filter(Boolean))].sort();
 
       c.innerHTML = `
+        ${fwHeader('Identity audit', 'Azure Roles')}
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
-            <span class="section-title" style="margin-bottom:0;">Azure Roles</span>
             <span class="hh-badge hh-badge-neutral">${idData.roles.length} ARM assignments</span>
             ${(idData.directoryRoles||[]).length ? `<span class="hh-badge hh-badge-danger">${(idData.directoryRoles||[]).filter(r=>r.isPrivileged).length} privileged dir roles</span>` : ''}
           </div>
@@ -9790,9 +9777,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       }
 
       c.innerHTML = `
+        ${fwHeader('Identity audit', 'PIM Device Assignments')}
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
-            <span class="section-title" style="margin-bottom:0;">PIM Device Assignments</span>
             <span class="hh-badge hh-badge-neutral">${users.length} PIM-eligible privileged user${users.length !== 1 ? 's' : ''}</span>
             ${pim ? `<span class="hh-badge ${atRisk.length ? 'hh-badge-danger' : 'hh-badge-success'}">${atRisk.length} with no device assigned</span>` : ''}
           </div>
