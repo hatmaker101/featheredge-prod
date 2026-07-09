@@ -7320,9 +7320,21 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
        ================================================================ */
     function getBoardData() {
       const def = {
-        period: '', subtitle: 'Microsoft Purview & Zscaler — AI and DLP progress', preparedBy: 'Information Security',
-        purview: { periodLabel: 'last 45 days', totalActivities: '', autoLabeled: '', autoLabeledPct: '', phiItems: '', manualLabeled: '', source: 'Microsoft Purview Information Protection' },
-        zscaler: { periodLabel: '', promptsInspected: '', uniqueUsers: '', departments: '', aiServices: '', blocked: '', piiFlagged: '', serviceSplit: '', topCategories: '', note: '', source: 'Zscaler Internet Access' }
+        period: 'May 2026', subtitle: 'Microsoft Purview & Zscaler — AI and DLP progress', preparedBy: 'Information Security',
+        purview: {
+          periodLabel: 'last 45 days', totalActivities: '46.98K', autoLabeled: '35.58K', autoLabeledPct: '76% applied automatically',
+          phiItems: '3,388', manualLabeled: '11.4K', source: 'Microsoft Purview Information Protection',
+          chart1: [['PHI', 3388], ['Confidential', 995], ['Public', 300], ['PII', 212], ['Personal', 143], ['Restricted', 38], ['PHI De-id', 19]],
+          chart2: [['Exchange', 31104], ['Endpoint', 15475], ['SharePoint', 444], ['OneDrive', 108], ['Power BI', 93]]
+        },
+        zscaler: {
+          periodLabel: 'May 1–28, 2026', promptsInspected: '16,463', uniqueUsers: '105', departments: '18', aiServices: '3',
+          blocked: '31', piiFlagged: '590', serviceSplit: '90% Claude · 10% ChatGPT · <1% Gemini',
+          note: 'Zscaler DLP testing phase 2 began May 2026, which includes 13 high-use Claude accounts. Full rollout expected by June 19th.',
+          footnote: '*Harmful Content reflects auto-classification of prompts (e.g. security/exploit questions); all are reviewed.',
+          source: 'Zscaler Internet Access',
+          chart3: [['Source Code', 1677], ['Code Generation', 1266], ['Harmful Content*', 823], ['PII', 590], ['Corporate Finance', 263], ['Corporate Legal', 115]]
+        }
       };
       let saved = {};
       try { saved = JSON.parse(localStorage.getItem('fe_board_update') || '{}') || {}; } catch (e) {}
@@ -7355,7 +7367,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const split = Object.entries(apps).sort((a, b) => b[1] - a[1]).slice(0, 4)
         .map(([k, v]) => { const pct = Math.round(v / total * 100); return `${pct < 1 ? '<1' : pct}% ${k}`; }).join(' · ');
       const cats = {}; n.forEach(x => { if (x.cls) cats[x.cls] = (cats[x.cls] || 0) + 1; });
-      const categories = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} (${v})`).join(', ');
+      const categoryPairs = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 6);
       return {
         prompts: n.length,
         users: uniq(n.map(x => x.user)),
@@ -7364,7 +7376,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         split,
         blocked: n.filter(x => x.status === 'flagged' || x.status === 'escalated').length,
         pii: n.filter(x => /pii|personal/i.test(x.cls) || /pii/i.test(x.dlp)).length,
-        categories
+        categoryPairs
       };
     }
 
@@ -7384,7 +7396,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       d.zscaler.blocked = String(m.blocked);
       d.zscaler.piiFlagged = String(m.pii);
       if (m.split) d.zscaler.serviceSplit = m.split;
-      if (m.categories) d.zscaler.topCategories = m.categories;
+      if (m.categoryPairs && m.categoryPairs.length) d.zscaler.chart3 = m.categoryPairs;
       setBoardData(d);
       renderBoardUpdate();
       const note = m.prompts ? `Auto-filled Zscaler metrics from ${m.prompts} AI prompt records. Verify against the official Zscaler report; enter Purview figures manually.`
@@ -7400,9 +7412,50 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       </div>`;
     }
 
+    // Labelled horizontal bar-list — used for the two Purview charts + the Zscaler
+    // category chart in the slide preview. PHI/Harmful highlighted red, PII coral.
+    function boardChart(title, data, accent) {
+      const rows = (data || []).filter(r => Array.isArray(r) && r[0] != null);
+      if (!rows.length) return '';
+      const max = Math.max(1, ...rows.map(r => Number(r[1]) || 0));
+      return `<div style="padding:2px 22px 6px;">
+        <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:5px;">${escapeHtml(title)}</div>
+        ${rows.map(([lbl, val]) => {
+          const v = Number(val) || 0, w = Math.round(v / max * 100);
+          const col = /phi\b|harmful/i.test(lbl) ? '#dc2626' : /pii/i.test(lbl) ? '#f47e51' : accent;
+          return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;font-size:10px;">
+            <span style="width:96px;text-align:right;color:#475569;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(String(lbl))}</span>
+            <span style="flex:1;height:11px;background:#eef2f6;border-radius:3px;overflow:hidden;"><span style="display:block;height:100%;width:${w}%;background:${col};"></span></span>
+            <span style="width:54px;color:#334155;font-weight:600;flex-shrink:0;">${v.toLocaleString()}</span>
+          </div>`;
+        }).join('')}
+      </div>`;
+    }
+    // Chart data is entered/imported as "Label: value" lines; parse back to [[label,num],…].
+    function onBoardChartInput(el) {
+      const d = getBoardData(), sec = el.dataset.section, key = el.dataset.key;
+      const arr = el.value.split('\n').map(line => {
+        const i = line.lastIndexOf(':'); if (i < 0) return null;
+        const label = line.slice(0, i).trim();
+        const num = parseInt(line.slice(i + 1).replace(/[^0-9-]/g, ''), 10);
+        return (label && !isNaN(num)) ? [label, num] : null;
+      }).filter(Boolean);
+      d[sec][key] = arr; setBoardData(d);
+      const pv = document.getElementById('boardPreview');
+      if (pv) pv.innerHTML = boardPreviewHtml(d);
+    }
+    function boardChartField(section, key, label, help) {
+      const d = getBoardData();
+      const arr = (d[section][key] || []).filter(r => Array.isArray(r));
+      const text = arr.map(r => `${r[0]}: ${r[1]}`).join('\n');
+      return `<div class="hh-field" style="margin-bottom:10px;"><label class="hh-label" style="font-size:12px;">${escapeHtml(label)}</label>
+        ${help ? `<div style="font-size:11px;color:var(--hh-text-light);margin-bottom:4px;">${escapeHtml(help)}</div>` : ''}
+        <textarea class="hh-textarea" style="min-height:${Math.max(60, arr.length * 20)}px;" data-section="${section}" data-key="${key}" oninput="onBoardChartInput(this)" placeholder="Label: value (one per line)">${escapeHtml(text)}</textarea></div>`;
+    }
+
     function boardPreviewHtml(d) {
       const NAVY = '#1e2130', FROST = '#2e9bd6', MINT = '#3fb68b';
-      const slide = inner => `<div style="aspect-ratio:16/9;border-radius:10px;overflow:hidden;border:1px solid var(--hh-border-light,#e2e8f0);margin-bottom:16px;box-shadow:0 1px 5px rgba(0,0,0,.1);background:#fff;">${inner}</div>`;
+      const slide = (inner, auto) => `<div style="${auto ? '' : 'aspect-ratio:16/9;overflow:hidden;'}border-radius:10px;border:1px solid var(--hh-border-light,#e2e8f0);margin-bottom:16px;box-shadow:0 1px 5px rgba(0,0,0,.1);background:#fff;">${inner}</div>`;
       const header = (title, sub, accent) => `
         <div style="background:${NAVY};padding:16px 22px 12px;border-bottom:3px solid ${accent};">
           <div style="font-size:19px;font-weight:800;color:#fff;">${escapeHtml(title)}</div>
@@ -7418,28 +7471,32 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         <div style="font-size:12px;color:#94a3b8;margin-top:26px;">${escapeHtml(d.period || '[reporting period]')}   •   Prepared by ${escapeHtml(d.preparedBy)}</div>
       </div>`);
 
-      const s2 = slide(`${header('Microsoft Purview — Information Protection', 'Sensitivity labeling at scale across the enterprise', FROST)}
-        <div style="display:flex;gap:10px;padding:18px 22px;">
+      const s2 = slide(`${header('Microsoft Purview — Information Protection', `Sensitivity labeling at scale across the enterprise (${pv.periodLabel})`, FROST)}
+        <div style="display:flex;gap:10px;padding:14px 22px 8px;">
           ${boardStatCard(pv.totalActivities, 'Total Label Activities', 'across all workloads', FROST)}
           ${boardStatCard(pv.autoLabeled, 'Auto-Labeled', pv.autoLabeledPct || 'applied automatically', FROST)}
           ${boardStatCard(pv.phiItems, 'PHI Items Labeled', 'HIPAA-protected data secured', '#dc2626')}
           ${boardStatCard(pv.manualLabeled, 'Manually Labeled', 'user-labeled items', FROST)}
         </div>
-        ${footer(`Source: ${pv.source} · Reporting period: ${pv.periodLabel}`)}`);
+        <div style="display:flex;gap:6px;">
+          <div style="flex:1;">${boardChart('Labels Applied (excluding General)', pv.chart1, FROST)}</div>
+          <div style="flex:1;">${boardChart('Coverage by Workload', pv.chart2, FROST)}</div>
+        </div>
+        ${footer(`Source: ${pv.source} · Reporting period: ${pv.periodLabel}`)}`, true);
 
-      const s3 = slide(`${header('Zscaler — AI Prompt Inspection & DLP', 'Every AI prompt inspected, classified, and enforced at the edge', MINT)}
-        <div style="display:flex;gap:10px;padding:16px 22px 8px;">
+      const s3 = slide(`${header('Zscaler — AI Prompt Inspection & DLP', `Every AI prompt inspected, classified, and enforced at the edge (${z.periodLabel || '[period]'})`, MINT)}
+        <div style="display:flex;gap:10px;padding:14px 22px 8px;">
           ${boardStatCard(z.promptsInspected, 'AI Prompts Inspected', '100% SSL-inspected', MINT)}
           ${boardStatCard(z.uniqueUsers, 'Unique Users', `across ${z.departments || '—'} departments`, MINT)}
           ${boardStatCard(z.aiServices, 'AI Services in Use', z.serviceSplit || '', MINT)}
         </div>
-        <div style="padding:0 22px;display:flex;gap:28px;font-size:12px;color:#334155;">
-          <div><strong style="font-size:17px;color:#dc2626;">${escapeHtml(z.blocked || '—')}</strong> prompts blocked &amp; archived</div>
-          <div><strong style="font-size:17px;color:#b45309;">${escapeHtml(z.piiFlagged || '—')}</strong> flagged as PII for triage</div>
+        <div style="padding:2px 22px 4px;font-size:11px;color:#334155;line-height:1.5;">
+          <div><strong style="color:#dc2626;">${escapeHtml(z.blocked || '—')}</strong> prompts containing sensitive content were blocked and archived for security review.</div>
+          <div><strong style="color:#f47e51;">${escapeHtml(z.piiFlagged || '—')}</strong> prompts flagged as PII — visible to security for risk triage and policy tuning.</div>
         </div>
-        ${z.topCategories ? `<div style="padding:8px 22px 0;font-size:11px;color:#475569;">Top categories: ${escapeHtml(z.topCategories)}</div>` : ''}
-        ${z.note ? `<div style="padding:4px 22px 0;font-size:10px;color:#64748b;font-style:italic;">${escapeHtml(z.note)}</div>` : ''}
-        ${footer(`Source: ${z.source} · Reporting period: ${z.periodLabel || '[period]'}`)}`);
+        ${boardChart('Top Sensitive Categories Detected', z.chart3, MINT)}
+        ${z.note ? `<div style="padding:4px 22px 0;font-size:10px;color:#475569;">${escapeHtml(z.note)}</div>` : ''}
+        ${footer(`Source: ${z.source} · Reporting period: ${z.periodLabel || '[period]'}${z.footnote ? ' · ' + z.footnote : ''}`)}`, true);
 
       return s1 + s2 + s3;
     }
@@ -7460,18 +7517,17 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const d = getBoardData();
       const pptxReady = typeof PptxGenJS !== 'undefined';
       c.innerHTML = `
-        <div class="hh-toolbar">
+        ${fwHeader('Executive dashboard', 'Board Update', "The data-security board briefing — Title · Microsoft Purview · Zscaler. Zscaler/AI figures auto-derive from FeatherEdge's GenAI queue; Purview volumes and chart figures come from the Purview report. Saved to this browser.")}
+        <div class="hh-toolbar" style="margin-top:4px;">
           <div class="hh-toolbar-group">
             <button class="hh-btn" onclick="renderExecDashboard()">← Dashboard</button>
-            <span class="section-title" style="margin-bottom:0;">Board Update</span>
           </div>
-          <div class="hh-toolbar-group">
+          <div class="hh-toolbar-group" style="margin-left:auto;">
             <button class="hh-btn" onclick="boardAutofill()">🔄 Auto-fill from data</button>
             <button class="hh-btn" onclick="window.print()">🖨️ Print</button>
             <button class="hh-btn hh-btn-primary" ${pptxReady ? '' : 'disabled title="PowerPoint library failed to load"'} onclick="exportBoardPptx()">⬇ Export .pptx</button>
           </div>
         </div>
-        <div class="section-sub">Build the data-security board briefing. AI/DLP figures auto-derive from FeatherEdge's Zscaler queue; Purview activity volumes are entered from the Purview report. Saved to this browser.</div>
         <div style="display:grid;grid-template-columns:minmax(320px,380px) 1fr;gap:24px;align-items:start;">
           <div>
             <div class="hh-card" style="margin-bottom:14px;">
@@ -7489,6 +7545,8 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               ${boardField('purview', 'phiItems', 'PHI items labeled', 'e.g. 3,388')}
               ${boardField('purview', 'manualLabeled', 'Manually labeled', 'e.g. 11.4K')}
               ${boardField('purview', 'periodLabel', 'Reporting period label', 'e.g. last 45 days')}
+              ${boardChartField('purview', 'chart1', 'Chart — Labels applied (excluding General)', 'From the Purview report chart. One “Label: value” per line.')}
+              ${boardChartField('purview', 'chart2', 'Chart — Coverage by workload', 'One “Workload: count” per line.')}
             </div>
             <div class="hh-card">
               <div class="hh-card-header"><span class="hh-card-title">🤖 Zscaler — AI & DLP</span></div>
@@ -7500,9 +7558,10 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               ${boardField('zscaler', 'serviceSplit', 'AI service split', 'e.g. 90% Claude · 10% ChatGPT · <1% Gemini')}
               ${boardField('zscaler', 'blocked', 'Prompts blocked', 'e.g. 31')}
               ${boardField('zscaler', 'piiFlagged', 'Prompts flagged as PII', 'e.g. 590')}
-              ${boardField('zscaler', 'topCategories', 'Top sensitive categories', 'e.g. PII (590), Source Code (12)', true)}
+              ${boardChartField('zscaler', 'chart3', 'Chart — Top sensitive categories detected', 'Auto-filled from the GenAI queue; edit as needed. One “Category: count” per line.')}
               ${boardField('zscaler', 'periodLabel', 'Reporting period label', 'e.g. May 1–28, 2026')}
               ${boardField('zscaler', 'note', 'Status / rollout note', 'e.g. Phase 2 testing began May 2026…', true)}
+              ${boardField('zscaler', 'footnote', 'Chart footnote', 'e.g. *Harmful Content reflects auto-classification…', true)}
             </div>
           </div>
           <div id="boardPreview">${boardPreviewHtml(d)}</div>
@@ -7525,13 +7584,24 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         s.addText(sub, { x: 0.7, y: 0.78, w: 12, h: 0.35, fontSize: 13, color: LIGHT });
       };
       const statRow = (s, stats, accent) => {
-        const n = stats.length, gap = 0.3, margin = 0.7, totalW = 13.333 - 2 * margin, w = (totalW - (n - 1) * gap) / n, y = 2.1;
+        const n = stats.length, gap = 0.3, margin = 0.7, totalW = 13.333 - 2 * margin, w = (totalW - (n - 1) * gap) / n, y = 1.55;
         stats.forEach((st, i) => {
           const x = margin + i * (w + gap);
-          s.addShape(pptx.ShapeType.roundRect, { x, y, w, h: 2.0, fill: { color: 'F8FAFC' }, line: { color: 'E2E8F0', width: 1 }, rectRadius: 0.08 });
-          s.addText((st[1] || '').toUpperCase(), { x, y: y + 0.18, w, h: 0.3, fontSize: 10, color: SLATE, align: 'center', charSpacing: 1 });
-          s.addText(String(st[0] || '—'), { x, y: y + 0.52, w, h: 0.75, fontSize: 32, bold: true, color: accent, align: 'center' });
-          s.addText(st[2] || '', { x, y: y + 1.38, w, h: 0.5, fontSize: 10, color: '475569', align: 'center', valign: 'top' });
+          s.addShape(pptx.ShapeType.roundRect, { x, y, w, h: 1.6, fill: { color: 'F8FAFC' }, line: { color: 'E2E8F0', width: 1 }, rectRadius: 0.08 });
+          s.addText((st[1] || '').toUpperCase(), { x, y: y + 0.14, w, h: 0.3, fontSize: 10, color: SLATE, align: 'center', charSpacing: 1 });
+          s.addText(String(st[0] || '—'), { x, y: y + 0.44, w, h: 0.65, fontSize: 28, bold: true, color: st[3] || accent, align: 'center' });
+          s.addText(st[2] || '', { x, y: y + 1.14, w, h: 0.4, fontSize: 9, color: '475569', align: 'center', valign: 'top' });
+        });
+      };
+      // Native horizontal bar chart (barDir:'bar') from [[label,value],…].
+      const barChart = (s, title, data, color, x, y, w, h) => {
+        const rows = (data || []).filter(r => Array.isArray(r) && r[0] != null);
+        if (!rows.length) return;
+        s.addText(title, { x, y: y - 0.32, w, h: 0.3, fontSize: 11, bold: true, color: '334155' });
+        s.addChart(pptx.ChartType.bar, [{ name: title, labels: rows.map(r => String(r[0])), values: rows.map(r => Number(r[1]) || 0) }], {
+          x, y, w, h, barDir: 'bar', chartColors: [color], showLegend: false, showTitle: false,
+          showValue: true, dataLabelColor: '334155', dataLabelFontSize: 7, dataLabelPosition: 'outEnd',
+          catAxisLabelFontSize: 8, catAxisLabelColor: '475569', valAxisHidden: true, catAxisOrientation: 'maxMin', barGapWidthPct: 40
         });
       };
 
@@ -7549,10 +7619,12 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       statRow(s, [
         [pv.totalActivities, 'Total Label Activities', 'across all workloads'],
         [pv.autoLabeled, 'Auto-Labeled', pv.autoLabeledPct || 'applied automatically'],
-        [pv.phiItems, 'PHI Items Labeled', 'HIPAA-protected data secured'],
+        [pv.phiItems, 'PHI Items Labeled', 'HIPAA-protected data secured', 'DC2626'],
         [pv.manualLabeled, 'Manually Labeled', 'user-labeled items']
       ], FROST);
-      s.addText(`Source: ${pv.source} · Reporting period: ${pv.periodLabel}`, { x: 0.7, y: 6.95, w: 12, h: 0.3, fontSize: 9, color: SLATE, italic: true });
+      barChart(s, 'Labels Applied (excluding General)', pv.chart1, FROST, 0.7, 4.05, 6.0, 2.7);
+      barChart(s, 'Coverage by Workload', pv.chart2, FROST, 7.0, 4.05, 5.6, 2.7);
+      s.addText(`Source: ${pv.source} · Reporting period: ${pv.periodLabel}`, { x: 0.7, y: 7.05, w: 12, h: 0.3, fontSize: 9, color: SLATE, italic: true });
 
       // Slide 3 — Zscaler
       const z = d.zscaler;
@@ -7563,11 +7635,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
         [z.uniqueUsers, 'Unique Users', `across ${z.departments || '—'} departments`],
         [z.aiServices, 'AI Services in Use', z.serviceSplit || '']
       ], MINT);
-      s.addText([{ text: `${z.blocked || '—'}  `, options: { bold: true, color: 'DC2626', fontSize: 20 } }, { text: 'prompts blocked & archived for review', options: { fontSize: 12, color: SLATE } }], { x: 0.7, y: 4.55, w: 12, h: 0.4 });
-      s.addText([{ text: `${z.piiFlagged || '—'}  `, options: { bold: true, color: 'B45309', fontSize: 20 } }, { text: 'prompts flagged as PII for triage', options: { fontSize: 12, color: SLATE } }], { x: 0.7, y: 5.05, w: 12, h: 0.4 });
-      if (z.topCategories) s.addText(`Top sensitive categories: ${z.topCategories}`, { x: 0.7, y: 5.6, w: 12, h: 0.4, fontSize: 11, color: '334155' });
-      if (z.note) s.addText(z.note, { x: 0.7, y: 6.1, w: 12, h: 0.6, fontSize: 10, color: SLATE, italic: true });
-      s.addText(`Source: ${z.source} · Reporting period: ${z.periodLabel || ''}`, { x: 0.7, y: 6.95, w: 12, h: 0.3, fontSize: 9, color: SLATE, italic: true });
+      s.addText([{ text: `${z.blocked || '—'}  `, options: { bold: true, color: 'DC2626', fontSize: 18 } }, { text: 'prompts containing sensitive content were blocked and archived for security review.', options: { fontSize: 12, color: SLATE } }], { x: 0.7, y: 3.5, w: 12, h: 0.4 });
+      s.addText([{ text: `${z.piiFlagged || '—'}  `, options: { bold: true, color: 'F47E51', fontSize: 18 } }, { text: 'prompts flagged as PII — visible to security for risk triage and policy tuning.', options: { fontSize: 12, color: SLATE } }], { x: 0.7, y: 3.95, w: 12, h: 0.4 });
+      barChart(s, 'Top Sensitive Categories Detected', z.chart3, MINT, 0.7, 4.9, 7.3, 1.85);
+      if (z.note) s.addText(z.note, { x: 8.2, y: 4.9, w: 4.4, h: 1.8, fontSize: 11, color: '475569', valign: 'top' });
+      s.addText(`Source: ${z.source} · Reporting period: ${z.periodLabel || ''}${z.footnote ? ' · ' + z.footnote : ''}`, { x: 0.7, y: 7.05, w: 12, h: 0.3, fontSize: 9, color: SLATE, italic: true });
 
       const fname = `HH_Board_Update_DataSecurity_${(d.period || new Date().toISOString().slice(0, 10)).replace(/[^\w]+/g, '_')}.pptx`;
       pptx.writeFile({ fileName: fname }).then(() => showToast('Board deck exported (.pptx)')).catch(e => showToast('Export failed: ' + e.message));
