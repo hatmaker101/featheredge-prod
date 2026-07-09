@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom'
 import PageHeader from '../../components/PageHeader'
 import Kpi from '../../components/Kpi'
-import { useFirewallData, platformShort, platformClass } from '../../lib/firewall'
+import { platformShort, platformClass } from '../../lib/firewall'
 import type { Change } from '../../lib/firewall'
+import { useFirewall } from './firewallStore'
 
 const boardCard = (inner: React.ReactNode) => (
   <div
@@ -62,7 +63,7 @@ const MiniStat = ({ label, value, color }: { label: string; value: number; color
 )
 
 export default function FirewallDashboard() {
-  const q = useFirewallData()
+  const q = useFirewall()
 
   if (q.isError)
     return (
@@ -238,6 +239,7 @@ export default function FirewallDashboard() {
                   <th>Direction</th>
                   <th>Source → Destination</th>
                   <th>Action</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -275,6 +277,11 @@ export default function FirewallDashboard() {
                       >
                         {r.action}
                       </span>
+                    </td>
+                    <td>
+                      <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => q.openReview(r.id)}>
+                        Review
+                      </button>
                     </td>
                   </tr>
                 ))}

@@ -1,16 +1,12 @@
 /**
- * Registry of ported pages, keyed by `product/page` (single-page products use
- * just `product`). Routes render the registered component, or Placeholder if a
- * page hasn't been ported yet. Phase 2 adds entries here as products land.
+ * Registry of ported pages for the GENERIC product routes, keyed by
+ * `product/page`. Products with their own route subtree + provider (e.g.
+ * firewall) are wired directly in routes.tsx and are not listed here.
+ * Routes render the registered component, or Placeholder if not yet ported.
  */
 import type { ReactElement } from 'react'
-import FirewallDashboard from './firewall/FirewallDashboard'
-import FirewallRules from './firewall/FirewallRules'
 
-const REGISTRY: Record<string, ReactElement> = {
-  'firewall/dashboard': <FirewallDashboard />,
-  'firewall/rules': <FirewallRules />,
-}
+const REGISTRY: Record<string, ReactElement> = {}
 
 export function pageElement(product: string, page?: string): ReactElement | null {
   const key = page ? `${product}/${page}` : product

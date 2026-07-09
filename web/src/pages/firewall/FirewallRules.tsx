@@ -1,9 +1,9 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import PageHeader from '../../components/PageHeader'
 import SearchBox from '../../components/ui/SearchBox'
 import ExportMenu from '../../components/ui/ExportMenu'
 import {
-  useFirewallData,
   filterRules,
   platformShort,
   platformClass,
@@ -14,6 +14,7 @@ import {
   DEFAULT_RULES_FILTER,
   type RulesFilter,
 } from '../../lib/firewall'
+import { useFirewall } from './firewallStore'
 
 const SORTABLE: Record<string, boolean> = {
   platform: true,
@@ -50,7 +51,7 @@ function SortHeader({
 }
 
 export default function FirewallRules() {
-  const q = useFirewallData()
+  const q = useFirewall()
   const [filter, setFilter] = useState<RulesFilter>(DEFAULT_RULES_FILTER)
 
   const sort = (col: string) => {
@@ -127,6 +128,9 @@ export default function FirewallRules() {
             allCount={all.length}
             onExport={(scope) => exportRulesCsv(scope, all, filtered, reviews)}
           />
+          <button className="hh-btn hh-btn-primary" onClick={() => q.openRule()}>
+            + Add Rule
+          </button>
         </div>
       </div>
 
@@ -151,6 +155,7 @@ export default function FirewallRules() {
                   <SortHeader col="compliance" label="Compliance" filter={filter} onSort={sort} />
                   <th>Review Status</th>
                   <SortHeader col="owner" label="Owner" filter={filter} onSort={sort} />
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -164,7 +169,9 @@ export default function FirewallRules() {
                           {platformShort(r.platform)}
                         </span>
                       </td>
-                      <td className="mono">{r.ruleId}</td>
+                      <td className="mono">
+                        <Link to={`/firewall/rule-detail/${r.id}`}>{r.ruleId}</Link>
+                      </td>
                       <td>
                         <strong>{r.name || ''}</strong>
                         {r.notes && (
@@ -214,6 +221,14 @@ export default function FirewallRules() {
                         )}
                       </td>
                       <td>{r.owner || '—'}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <button className="hh-btn hh-btn-sm" onClick={() => q.openReview(r.id)}>
+                          Review
+                        </button>{' '}
+                        <button className="hh-btn hh-btn-sm" onClick={() => q.openRule(r.id)}>
+                          Edit
+                        </button>
+                      </td>
                     </tr>
                   )
                 })}

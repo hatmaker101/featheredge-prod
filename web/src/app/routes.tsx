@@ -2,6 +2,12 @@ import { createHashRouter, Navigate, useParams } from 'react-router-dom'
 import AppShell from './AppShell'
 import Placeholder from '../pages/Placeholder'
 import { pageElement } from '../pages/registry'
+import {
+  FirewallIndex,
+  FirewallLayout,
+  FirewallPage,
+  FirewallRuleDetail,
+} from '../pages/firewall/FirewallRoutes'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
 import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
 
@@ -61,6 +67,15 @@ export const router = createHashRouter([
     element: <AppShell />,
     children: [
       { index: true, element: <RootRedirect /> },
+      {
+        path: 'firewall',
+        element: <FirewallLayout />,
+        children: [
+          { index: true, element: <FirewallIndex /> },
+          { path: 'rule-detail/:id', element: <FirewallRuleDetail /> },
+          { path: ':page', element: <FirewallPage /> },
+        ],
+      },
       { path: ':product', element: <ProductIndex /> },
       { path: ':product/:page', element: <PageRoute /> },
       { path: '*', element: <Navigate to="/" replace /> },

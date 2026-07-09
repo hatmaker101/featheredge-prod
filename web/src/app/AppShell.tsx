@@ -24,7 +24,10 @@ export default function AppShell() {
   useEffect(() => {
     if (!activeProduct) return
     localStorage.setItem('fe_product', activeProduct.id)
-    if (activeProduct.restoreKey && page) localStorage.setItem(activeProduct.restoreKey, page)
+    // Only persist real sidebar pages (skip drill-ins like rule-detail).
+    if (activeProduct.restoreKey && page && activeProduct.pages.some((p) => p.id === page)) {
+      localStorage.setItem(activeProduct.restoreKey, page)
+    }
   }, [activeProduct, page])
 
   const hasSidebar = !!activeProduct && activeProduct.pages.length > 0

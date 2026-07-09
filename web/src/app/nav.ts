@@ -35,6 +35,7 @@ export const PRODUCTS: Product[] = [
       { id: 'changes', label: '📝 Change Requests' },
       { id: 'reviews', label: '📚 Review History' },
       { id: 'imports', label: '📥 Imports & Sync' },
+      { id: 'settings', label: '⚙️ Settings' },
     ],
   },
   {
