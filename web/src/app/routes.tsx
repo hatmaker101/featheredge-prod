@@ -8,6 +8,15 @@ import {
   FirewallPage,
   FirewallRuleDetail,
 } from '../pages/firewall/FirewallRoutes'
+import { VulnIndex, VulnLayout, VulnPage } from '../pages/vulnerabilities/VulnRoutes'
+import {
+  IdentityGroupDetail,
+  IdentityIndex,
+  IdentityLayout,
+  IdentityPage,
+} from '../pages/identity/IdentityRoutes'
+import { DlpIndex, DlpLayout, DlpPage } from '../pages/dlp/DlpRoutes'
+import BoardUpdate from '../pages/board/BoardUpdate'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
 import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
 
@@ -76,6 +85,32 @@ export const router = createHashRouter([
           { path: ':page', element: <FirewallPage /> },
         ],
       },
+      {
+        path: 'vulnerabilities',
+        element: <VulnLayout />,
+        children: [
+          { index: true, element: <VulnIndex /> },
+          { path: ':page', element: <VulnPage /> },
+        ],
+      },
+      {
+        path: 'identity',
+        element: <IdentityLayout />,
+        children: [
+          { index: true, element: <IdentityIndex /> },
+          { path: 'group-detail/:groupId', element: <IdentityGroupDetail /> },
+          { path: ':page', element: <IdentityPage /> },
+        ],
+      },
+      {
+        path: 'dlp',
+        element: <DlpLayout />,
+        children: [
+          { index: true, element: <DlpIndex /> },
+          { path: ':page', element: <DlpPage /> },
+        ],
+      },
+      { path: 'board', element: <BoardUpdate /> },
       { path: ':product', element: <ProductIndex /> },
       { path: ':product/:page', element: <PageRoute /> },
       { path: '*', element: <Navigate to="/" replace /> },

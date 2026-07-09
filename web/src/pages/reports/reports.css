@@ -1,0 +1,49 @@
+/* Report styles ported from index.html (not in base.css). Scoped to the Reports page. */
+.fe-report { background: white; padding: 32px; max-width: 8.5in; margin: 0 auto; }
+.fe-report h1 { font-family: var(--hh-font-accent); font-size: 28px; color: var(--hh-dark); margin-bottom: 4px; }
+.fe-report h2 { font-family: var(--hh-font-accent); font-size: 20px; color: var(--hh-dark); margin: 24px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--hh-frost); }
+.fe-report h3 { font-size: 15px; color: var(--hh-text); margin: 16px 0 8px; }
+.fe-report p { font-size: 14px; line-height: 1.6; margin-bottom: 10px; color: var(--hh-text); }
+.fe-report-meta { font-size: 13px; color: var(--hh-text-light); margin-bottom: 16px; }
+.fe-report-attestation { background: #f9fafb; border-left: 4px solid var(--hh-frost); padding: 16px 20px; margin: 20px 0; font-size: 13px; }
+.fe-report-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0 24px; }
+.fe-report-stat { border: 1px solid var(--hh-border); border-radius: 6px; padding: 12px; }
+.fe-report-stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--hh-text-light); }
+.fe-report-stat-value { font-size: 24px; font-weight: 700; color: var(--hh-dark); margin-top: 4px; }
+.fe-report-section { margin-bottom: 28px; }
+.fe-report-empty { padding: 16px; background: #f9fafb; border-radius: 6px; font-size: 13px; color: var(--hh-text-light); text-align: center; }
+.fe-report-control { margin-bottom: 20px; }
+.fe-report-control-header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+.fe-report-control-id { font-family: var(--hh-font-mono); font-size: 11px; background: #f0f4ff; color: #3730a3; border-radius: 4px; padding: 2px 7px; font-weight: 600; white-space: nowrap; }
+.fe-report-control-title { font-size: 14px; font-weight: 600; color: var(--hh-dark); }
+.fe-report-control p { font-size: 13px; color: var(--hh-text-light); margin-bottom: 8px; }
+.fe-report-type-card { border: 2px solid var(--hh-border); border-radius: 8px; padding: 14px 16px; cursor: pointer; transition: border-color 0.15s, background 0.15s; text-align: left; background: var(--hh-white); width: 100%; }
+.fe-report-type-card:hover { border-color: var(--hh-frost); background: #f0f9ff; }
+.fe-report-type-card.active { border-color: var(--hh-frost); background: #e0f2fe; }
+.fe-report-type-card-title { font-weight: 600; font-size: 13px; margin-bottom: 3px; }
+.fe-report-type-card-desc { font-size: 11px; color: var(--hh-text-light); margin-bottom: 8px; line-height: 1.4; }
+.fe-report-type-card-badges { display: flex; gap: 4px; flex-wrap: wrap; }
+.fe-report-framework-badge { font-size: 10px; font-family: var(--hh-font-mono); background: #f0f4ff; color: #3730a3; border-radius: 3px; padding: 1px 6px; }
+
+@media (max-width: 900px) {
+  .fe-reports-grid { grid-template-columns: 1fr !important; }
+}
+
+/* dark-mode variants (ported) */
+body.dark .fe-report { background: #1e2130; }
+body.dark .fe-report-attestation { background: #252a3a; }
+body.dark .fe-report-empty { background: #252a3a; }
+body.dark .fe-report-type-card { background: transparent; }
+body.dark .fe-report-type-card:hover { background: #252a3a; }
+body.dark .fe-report-type-card.active { background: rgba(102,199,241,0.12); }
+body.dark .fe-report-control-id { background: rgba(102,199,241,0.15); color: #93c5fd; }
+body.dark .fe-report-framework-badge { background: rgba(102,199,241,0.12); color: #93c5fd; }
+
+/* print — only the report body prints */
+@media print {
+  body.fe-printing .fe-no-print { display: none !important; }
+  body.fe-printing .fe-report { box-shadow: none; border: none; padding: 0; }
+  body.fe-printing .fe-report-section { page-break-inside: avoid; break-inside: avoid; }
+  body.fe-printing h1, body.fe-printing h2, body.fe-printing h3 { page-break-after: avoid; break-after: avoid; }
+  body.fe-printing table { font-size: 11px; }
+}

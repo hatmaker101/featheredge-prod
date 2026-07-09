@@ -1,0 +1,311 @@
+import { createContext, useCallback, useContext, useMemo, useState } from 'react'
+import { useAction, useSaveBlob } from '../../lib/hooks'
+import { useCurrentUser } from '../../lib/auth'
+import { useToast } from '../../components/ToastProvider'
+import { callAction } from '../../lib/api'
+import { genId } from '../../lib/util'
+import {
+  VULN_BLOB,
+  buildKevSets,
+  emptyVulnData,
+  fmtDate,
+  noteThread,
+  useVulnData,
+  vulnIsOpen,
+  type KevResponse,
+  type KevSets,
+  type TeamMember,
+  type Vuln,
+  type VulnData,
+} from '../../lib/vulnerabilities'
+import VulnModals from './modals/VulnModals'
+
+/** Which modal is open + its payload. */
+export type VulnModal =
+  | { kind: 'notes'; cveId: string }
+  | { kind: 'mitigation'; cveId: string }
+  | { kind: 'hosts'; cveId: string }
+  | null
+
+interface VulnCtx {
+  data: VulnData
+  isPending: boolean
+  isError: boolean
+  userEmail: string
+  userName: string
+  me: TeamMember | null
+  taniumConfigured: boolean
+  freshserviceConfigured: boolean
+  kev: KevSets | null
+  kevError: string | null
+  /** Apply a mutation to a cloned draft, persist it, and update the cache. */
+  save: (mutator: (draft: VulnData) => void) => Promise<void>
+  toast: (m: string) => void
+  /* row-level mutations (persist + toast) */
+  setField: (cveId: string, field: keyof Vuln, value: unknown) => Promise<void>
+  setAssignee: (cveId: string, email: string) => Promise<void>
+  review: (cveId: string) => Promise<void>
+  addNote: (cveId: string, text: string) => Promise<void>
+  clearTicket: (cveId: string) => Promise<void>
+  createTicket: (cveId: string) => Promise<void>
+  modal: VulnModal
+  openNotes: (cveId: string) => void
+  openMitigation: (cveId: string) => void
+  openHosts: (cveId: string) => void
+  close: () => void
+}
+
+const Ctx = createContext<VulnCtx | null>(null)
+
+export function useVuln(): VulnCtx {
+  const c = useContext(Ctx)
+  if (!c) throw new Error('useVuln must be used within VulnProvider')
+  return c
+}
+
+export function VulnProvider({ children }: { children: React.ReactNode }) {
+  const q = useVulnData()
+  const saveBlob = useSaveBlob<VulnData>(VULN_BLOB)
+  const { data: user } = useCurrentUser()
+  const toast = useToast()
+  const status = useAction<Record<string, { configured?: boolean }>>('token-status')
+  // CISA KEV overlay — fetched once; stamps kev/kevRansomware on vulns for badges/tiles.
+  const kevQuery = useAction<KevResponse>('cisa-kev')
+  const [modal, setModal] = useState<VulnModal>(null)
+
+  const data = q.data ?? emptyVulnData()
+  const userEmail = user?.email ?? 'local-user'
+  const userName = user?.name ?? userEmail
+  const me = useMemo<TeamMember | null>(
+    () => (userEmail ? { name: userName, email: userEmail } : null),
+    [userEmail, userName],
+  )
+  const kev = useMemo(() => buildKevSets(kevQuery.data), [kevQuery.data])
+
+  const save = useCallback(
+    async (mutator: (draft: VulnData) => void) => {
+      const draft: VulnData = structuredClone(q.data ?? emptyVulnData())
+      mutator(draft)
+      try {
+        await saveBlob.mutateAsync(draft)
+      } catch {
+        toast('Save failed (temporary) — your changes were not persisted. Try again.')
+        throw new Error('save-failed')
+      }
+    },
+    [q.data, saveBlob, toast],
+  )
+
+  const setField = useCallback(
+    async (cveId: string, field: keyof Vuln, value: unknown) => {
+      const now = new Date().toISOString()
+      await save((d) => {
+        const v = d.vulns.find((x) => x.cveId === cveId)
+        if (!v) return
+        ;(v as unknown as Record<string, unknown>)[field as string] = value
+        v.updatedAt = now
+        v.updatedBy = userEmail
+        if (field === 'status') {
+          v.manualStatus = true
+          if (value === 'Remediated' && !v.remediatedAt) v.remediatedAt = now
+        }
+      })
+    },
+    [save, userEmail],
+  )
+
+  const setAssignee = useCallback(
+    async (cveId: string, email: string) => {
+      const src =
+        me && me.email.toLowerCase() === email.toLowerCase()
+          ? me
+          : (data.config.team || []).find((t) => t.email.toLowerCase() === email.toLowerCase())
+      const now = new Date().toISOString()
+      await save((d) => {
+        const v = d.vulns.find((x) => x.cveId === cveId)
+        if (!v) return
+        v.assigned = email || ''
+        v.assignedName = email ? (src && src.name) || email : ''
+        v.updatedAt = now
+        v.updatedBy = userEmail
+      })
+    },
+    [save, userEmail, me, data.config.team],
+  )
+
+  const review = useCallback(
+    async (cveId: string) => {
+      const now = new Date().toISOString()
+      await save((d) => {
+        const v = d.vulns.find((x) => x.cveId === cveId)
+        if (!v) return
+        v.reviewedAt = now
+        v.reviewedBy = userEmail
+      })
+      toast('Reviewed ' + cveId)
+    },
+    [save, userEmail, toast],
+  )
+
+  // TODO(parity): legacy reloadVuln()s before appending so concurrent notes from
+  // other users aren't clobbered; here we clone the current query cache instead.
+  const addNote = useCallback(
+    async (cveId: string, text: string) => {
+      const now = new Date().toISOString()
+      await save((d) => {
+        const v = d.vulns.find((x) => x.cveId === cveId)
+        if (!v) return
+        v.noteThread = noteThread(v)
+        delete v.notes
+        v.noteThread.push({ id: genId(), at: now, by: userEmail, byName: userName, text })
+        v.updatedAt = now
+      })
+    },
+    [save, userEmail, userName],
+  )
+
+  const clearTicket = useCallback(
+    async (cveId: string) => {
+      await save((d) => {
+        const v = d.vulns.find((x) => x.cveId === cveId)
+        if (!v) return
+        delete v.ticketId
+        delete v.ticketUrl
+        delete v.ticketStatus
+        delete v.ticketCreatedAt
+        v.updatedAt = new Date().toISOString()
+      })
+      toast('Ticket link cleared for ' + cveId)
+    },
+    [save, toast],
+  )
+
+  // Create a Freshservice ticket for a CVE, auto-attaching mitigation research
+  // (best-effort) and the note thread, then persist the returned ticket refs.
+  const createTicket = useCallback(
+    async (cveId: string) => {
+      const v = data.vulns.find((x) => x.cveId === cveId)
+      if (!v) return
+      if (v.ticketId) {
+        if (v.ticketUrl) window.open(v.ticketUrl, '_blank')
+        return
+      }
+      toast('Creating Freshservice ticket…')
+      try {
+        const notes = noteThread(v).map((n) => ({ by: n.byName || n.by || 'unknown', at: fmtDate(n.at), text: n.text }))
+        // Pull mitigation research (best-effort) to enrich the ticket.
+        let mit:
+          | {
+              summary?: { text?: string }
+              kev?: { exploited?: boolean; requiredAction?: string; dueDate?: string; ransomware?: string }
+              references?: Record<string, { url: string }[]>
+            }
+          | undefined
+        try {
+          mit = await callAction('vuln-mitigation', { params: { cve: cveId } })
+        } catch {
+          /* best-effort */
+        }
+        const aiRemediation = mit?.summary?.text || ''
+        const kev = mit?.kev?.exploited ? mit.kev : null
+        const mitRefs: { type: string; url: string }[] = []
+        if (mit?.references)
+          for (const t of ['patch', 'vendor', 'mitigation'])
+            for (const r of (mit.references[t] || []).slice(0, 8)) mitRefs.push({ type: t, url: r.url })
+        const payload = await callAction<{ id: string | number; url?: string; status?: string; createdAt?: string; error?: string }>(
+          'freshservice-ticket',
+          {
+            body: {
+              findingId: cveId,
+              subject: `[Vulnerability] ${cveId} ${(v.title || '').slice(0, 80)}`.trim(),
+              description: `${cveId} — ${v.title || ''}\nSeverity: ${v.severity}${
+                v.cvssScore != null ? ' (CVSS ' + v.cvssScore + ')' : ''
+              }\nFirst detected: ${fmtDate(v.firstDetected)}`,
+              recommendation: aiRemediation || 'Remediate per Tanium Comply guidance and the org vulnerability SLA.',
+              kev: kev ? { requiredAction: kev.requiredAction, dueDate: kev.dueDate, ransomware: kev.ransomware } : null,
+              mitigationRefs: mitRefs,
+              reference: v.link || '',
+              products: v.products || [],
+              hosts: v.sampleHosts || [],
+              hostsTotal: v.affectedHostCount,
+              notes,
+              risk: v.severity,
+              product: 'Vulnerabilities',
+              entity: cveId,
+              requesterEmail: userEmail,
+            },
+          },
+        )
+        if (payload.error) throw new Error(payload.error)
+        await save((d) => {
+          const t = d.vulns.find((x) => x.cveId === cveId)
+          if (!t) return
+          t.ticketId = payload.id
+          t.ticketUrl = payload.url
+          t.ticketStatus = payload.status
+          t.ticketCreatedAt = payload.createdAt
+          if (vulnIsOpen(t) && t.status === 'Open') t.status = 'In Progress'
+        })
+        toast('Ticket #' + payload.id + ' created')
+      } catch (e) {
+        toast('Ticket creation failed — ' + (e as Error).message)
+      }
+    },
+    [data.vulns, save, toast, userEmail],
+  )
+
+  const value = useMemo<VulnCtx>(
+    () => ({
+      data,
+      isPending: q.isPending,
+      isError: q.isError,
+      userEmail,
+      userName,
+      me,
+      taniumConfigured: !!status.data?.tanium?.configured,
+      freshserviceConfigured: !!status.data?.freshservice?.configured,
+      kev,
+      kevError: kevQuery.isError ? 'CISA KEV overlay unavailable' : null,
+      save,
+      toast,
+      setField,
+      setAssignee,
+      review,
+      addNote,
+      clearTicket,
+      createTicket,
+      modal,
+      openNotes: (cveId) => setModal({ kind: 'notes', cveId }),
+      openMitigation: (cveId) => setModal({ kind: 'mitigation', cveId }),
+      openHosts: (cveId) => setModal({ kind: 'hosts', cveId }),
+      close: () => setModal(null),
+    }),
+    [
+      data,
+      q.isPending,
+      q.isError,
+      userEmail,
+      userName,
+      me,
+      status.data,
+      kev,
+      kevQuery.isError,
+      save,
+      toast,
+      setField,
+      setAssignee,
+      review,
+      addNote,
+      clearTicket,
+      createTicket,
+      modal,
+    ],
+  )
+
+  return (
+    <Ctx.Provider value={value}>
+      {children}
+      <VulnModals />
+    </Ctx.Provider>
+  )
+}
