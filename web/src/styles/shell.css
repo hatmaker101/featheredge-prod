@@ -1,0 +1,40 @@
+/* ============================================================
+   App shell — header, top product tabs, sidebar. Ported from
+   index.html (.hh-header / .fe-toptabs / .hh-sidebar).
+   ============================================================ */
+
+/* Header */
+.hh-header { background: var(--hh-gradient); padding: 0 24px; height: 57px; display: flex; align-items: center; justify-content: space-between; box-shadow: 0 2px 8px rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 100; }
+.hh-header-logo { height: 36px; object-fit: contain; border-radius: 8px; }
+.hh-header-title { font-family: var(--hh-font-accent); font-size: 18px; font-weight: 700; color: white; margin-left: 16px; }
+.hh-header-left { display: flex; align-items: center; }
+.hh-header-right { display: flex; align-items: center; gap: 12px; color: white; font-size: 13px; }
+.hh-header-darktoggle { background: none; border: none; cursor: pointer; font-size: 18px; line-height: 1; padding: 4px; color: white; opacity: 0.85; transition: opacity 0.2s; }
+.hh-header-darktoggle:hover { opacity: 1; }
+
+/* Top product tabs */
+.fe-toptabs { background: var(--hh-white); border-bottom: 1px solid var(--hh-border); padding: 0 24px; display: flex; gap: 4px; align-items: stretch; position: sticky; top: 57px; z-index: 90; overflow-x: auto; }
+.fe-toptab { padding: 12px 18px; font-size: 14px; font-weight: 500; color: var(--hh-text); background: none; border: none; border-bottom: 3px solid transparent; cursor: pointer; font-family: inherit; white-space: nowrap; transition: all var(--hh-transition); display: flex; align-items: center; gap: 8px; text-decoration: none; }
+.fe-toptab:hover { background: var(--hh-bg); color: var(--hh-frost); }
+.fe-toptab.active { color: var(--hh-frost); border-bottom-color: var(--hh-frost); }
+
+/* Sidebar layout */
+.hh-layout-sidebar { display: grid; grid-template-columns: 220px 1fr; min-height: calc(100vh - 114px); }
+.hh-layout-single { min-height: calc(100vh - 114px); }
+.hh-sidebar { background: var(--hh-white); border-right: 1px solid var(--hh-border); padding: 20px 0; }
+.hh-sidebar-section { padding: 0 16px; margin-bottom: 24px; }
+.hh-sidebar-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--hh-text-light); padding: 0 12px; margin-bottom: 8px; }
+.hh-sidebar-link { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--hh-radius); font-size: 14px; color: var(--hh-text); cursor: pointer; transition: all var(--hh-transition); border: none; background: none; width: 100%; text-align: left; font-family: inherit; text-decoration: none; }
+.hh-sidebar-link:hover { background: var(--hh-bg); }
+.hh-sidebar-link.active { background: rgba(102,199,241,0.1); color: var(--hh-frost); font-weight: 500; }
+.hh-sidebar-content { padding: 24px; overflow-y: auto; max-width: 100%; }
+
+@media (max-width: 768px) {
+  .hh-header { padding: 0 12px; }
+  .hh-header-title { font-size: 15px; }
+  .hh-header-logo { height: 28px; }
+  .fe-toptabs { padding: 0 12px; }
+  .fe-toptab { padding: 10px 12px; font-size: 13px; }
+  .hh-layout-sidebar { grid-template-columns: 1fr; }
+  .hh-sidebar { display: none; }
+}

@@ -1,0 +1,62 @@
+import { createHashRouter, Navigate, useParams } from 'react-router-dom'
+import AppShell from './AppShell'
+import Placeholder from '../pages/Placeholder'
+import { PRODUCT_BY_ID, restoredPage } from './nav'
+
+/**
+ * Routing. HashRouter (`#/product/page`) preserves the legacy `#product/subpage`
+ * deep links used by Teams/email alerts — see normalizeLegacyHash() which adds
+ * the leading slash so `#firewall/rules` still resolves. Root and product-index
+ * routes reproduce the legacy last-page restore (fe_product + per-product keys).
+ */
+
+/** `/` → restore the last product + its last sub-page (fallback firewall). */
+function RootRedirect() {
+  const saved = localStorage.getItem('fe_product') || 'firewall'
+  const product = PRODUCT_BY_ID[saved] ? saved : 'firewall'
+  const page = restoredPage(PRODUCT_BY_ID[product])
+  return <Navigate to={page ? `/${product}/${page}` : `/${product}`} replace />
+}
+
+/** `/:product` → redirect multi-page products to their restored sub-page; render single-page products. */
+function ProductIndex() {
+  const { product = '' } = useParams()
+  const p = PRODUCT_BY_ID[product]
+  if (!p) return <Navigate to="/" replace />
+  const page = restoredPage(p)
+  if (page) return <Navigate to={`/${product}/${page}`} replace />
+  return <Placeholder product={product} />
+}
+
+/** `/:product/:page` → the sub-page (Placeholder until Phase 2). */
+function PageRoute() {
+  const { product = '', page = '' } = useParams()
+  const p = PRODUCT_BY_ID[product]
+  if (!p) return <Navigate to="/" replace />
+  if (!p.pages.some((sp) => sp.id === page)) return <Navigate to={`/${product}`} replace />
+  return <Placeholder product={product} page={page} />
+}
+
+/** Rewrite a legacy `#product/subpage` (no leading slash) to `#/product/subpage`. */
+export function normalizeLegacyHash() {
+  const h = window.location.hash
+  if (h.length > 1 && h[1] !== '/') {
+    window.location.hash = '#/' + h.slice(1)
+  }
+}
+
+// MUST run before createHashRouter reads the initial location, so legacy
+// deep links (`#firewall/rules`) resolve on first load.
+normalizeLegacyHash()
+
+export const router = createHashRouter([
+  {
+    element: <AppShell />,
+    children: [
+      { index: true, element: <RootRedirect /> },
+      { path: ':product', element: <ProductIndex /> },
+      { path: ':product/:page', element: <PageRoute /> },
+      { path: '*', element: <Navigate to="/" replace /> },
+    ],
+  },
+])
