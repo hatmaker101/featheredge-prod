@@ -70,7 +70,7 @@
     @media (max-width: 900px) { .fe-exec-cockpit { grid-template-columns: 1fr !important; } .fe-exec-cockpit > div:first-child { border-right: none !important; border-bottom: 1px solid var(--hh-border); } }
     @media print { .fe-exec-cockpit { box-shadow: none !important; } }
     .fe-vuln-chip { font-family: var(--hh-font-heading); font-size: 11px !important; font-weight: 600; padding: 4px 8px !important; border-radius: 8px !important; border: 1px solid transparent !important; max-width: 150px; cursor: pointer; }
-    @media (max-width: 900px) { .fe-vuln-tiles { grid-template-columns: 1fr 1fr !important; } .fe-mq-grid { grid-template-columns: 1fr !important; } .fe-fw-board { grid-template-columns: 1fr !important; } .fe-fw-detail { grid-template-columns: 1fr !important; } .fe-fw-kpis { grid-template-columns: 1fr 1fr !important; } }
+    @media (max-width: 900px) { .fe-vuln-tiles { grid-template-columns: 1fr 1fr !important; } .fe-mq-grid { grid-template-columns: 1fr !important; } .fe-fw-board { grid-template-columns: 1fr !important; } .fe-fw-detail { grid-template-columns: 1fr !important; } .fe-fw-kpis { grid-template-columns: 1fr 1fr !important; } .fe-reports-grid { grid-template-columns: 1fr !important; } }
     body.dark .hh-table th { background: #252a3a; }
     body.dark .hh-table tr:hover td { background: rgba(255,255,255,0.03); }
     body.dark .hh-modal-overlay { background: rgba(0,0,0,0.7); }
@@ -2378,6 +2378,47 @@
       } finally { if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync ticket statuses'; } renderMyQueue(); }
     }
 
+    // Report builder — live-preview + format state + one-click packs.
+    let reportFormat = 'pdf';
+    function setReportFormat(v) { reportFormat = v; } // inline onchange runs in global scope — can't touch the lexical `let` directly
+    const REPORT_PREVIEW = {
+      quarterly:  { summary: 'A full-quarter view of firewall reviews, findings opened/resolved, change requests and MTTR.', sections: ['Executive summary', 'Review activity', 'Findings opened & resolved', 'Change requests', 'Open backlog & MTTR'] },
+      soc2:       { summary: 'Per-control evidence for the SOC 2 Trust Services Criteria in scope.', sections: ['CC6.1 — Logical access controls', 'CC6.6 — Network boundary protection', 'CC7.2 — Change / drift monitoring', 'CC8.1 — Change management'] },
+      hipaa:      { summary: 'HIPAA Technical Safeguards evidence — access control, audit controls, transmission security.', sections: ['§164.312(a) — Access control', '§164.312(b) — Audit controls', '§164.312(e) — Transmission security'] },
+      inventory:  { summary: 'Current snapshot of every firewall rule with compliance state and ownership.', sections: ['Rule inventory', 'Compliance breakdown', 'Ownership coverage'] },
+      identity:   { summary: 'Entra ID security-group membership and Azure RBAC role-assignment review.', sections: ['Security groups', 'Azure role assignments', 'Directory roles', 'External access'] },
+      exceptions: { summary: 'All rules with approved exceptions or open non-compliant findings.', sections: ['Approved exceptions', 'Non-compliant rules', 'Open findings'] }
+    };
+    function _reportFwColor(fw) { return /HIPAA|§164/i.test(fw) ? ['var(--hh-mint-100)', 'var(--hh-mint-ink)'] : /SOC 2|CC\d/i.test(fw) ? ['var(--hh-violet-100)', 'var(--hh-violet-ink)'] : ['var(--hh-frost-100)', 'var(--hh-frost-ink)']; }
+    function _reportPreviewMock(reportType, year, quarter) {
+      const rt = REPORT_TYPES.find(r => r.id === reportType) || REPORT_TYPES[0];
+      const pv = REPORT_PREVIEW[reportType] || { summary: rt.desc, sections: [] };
+      const period = rt.dateRange !== false ? `${year} · Q${quarter}` : 'Current-state snapshot';
+      const fwBadges = rt.frameworks.map(f => { const [bg, ink] = _reportFwColor(f); return `<span style="background:${bg};color:${ink};font-family:var(--hh-font-heading);font-size:10px;font-weight:600;padding:2px 8px;border-radius:6px;">${escapeHtml(f)}</span>`; }).join(' ');
+      return `<div style="background:var(--surface-2);border:1px solid var(--hh-border);border-radius:14px;padding:20px;">
+          <div style="background:var(--hh-white);border:1px solid var(--hh-border);border-radius:8px;box-shadow:var(--hh-shadow-sm);padding:22px 24px;">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;"><img src="assets/featheredge-logo.png" alt="" onerror="this.style.display='none'" style="height:20px;width:auto;"><span style="font-family:var(--hh-font-accent);font-size:15px;font-weight:700;color:var(--hh-dark);">FeatherEdge</span></div>
+            <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--hh-coral);">Compliance evidence</div>
+            <h2 style="margin:4px 0 8px;font-family:var(--hh-font-accent);font-size:22px;font-weight:700;color:var(--hh-dark);line-height:1.2;">${escapeHtml(rt.title)}</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${fwBadges}</div>
+            <div style="font-family:var(--hh-font-body);font-size:12px;color:var(--hh-text-light);">${escapeHtml(period)} · generated by ${escapeHtml((currentUser && currentUser.email) || '—')}</div>
+            <p style="font-family:var(--hh-font-body);font-size:13px;color:var(--hh-text);margin:12px 0;line-height:1.5;">${escapeHtml(pv.summary)}</p>
+            ${pv.sections.length ? `<div style="font-family:var(--hh-font-heading);font-size:11px;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:var(--hh-mid);margin-bottom:6px;">Contents</div><ol style="margin:0;padding-left:20px;font-family:var(--hh-font-body);font-size:13px;color:var(--hh-text);line-height:1.7;">${pv.sections.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ol>` : ''}
+            <div style="margin-top:16px;border-top:2px solid var(--hh-frost);padding-top:8px;font-family:var(--hh-font-body);font-size:10px;color:var(--hh-mid);">Confidential — Hummingbird Healthcare · generated from the FeatherEdge audit workflow.</div>
+          </div>
+        </div>`;
+    }
+    // Generate = apply period/type (rebuild the report below); PDF opens the print
+    // dialog, PPTX/CSV point to where those exports live today (no per-report
+    // generator for them yet).
+    function generateReport() {
+      const fmt = (document.getElementById('reportFormat') || {}).value || reportFormat;
+      reportFormat = fmt;
+      reloadReport();
+      if (fmt === 'pdf') setTimeout(printReport, 80);
+      else if (fmt === 'pptx') showToast('PPTX export is available from the Board Update pack (Exec Dashboard).');
+      else if (fmt === 'csv') showToast('CSV export is available via Export on each product page.');
+    }
     function renderReportsPage(c, params) {
       const now = new Date();
       const reportType = (params && params.reportType) || 'quarterly';
@@ -2387,47 +2428,45 @@
       for (let y = now.getFullYear() - 2; y <= now.getFullYear() + 1; y++) years.push(y);
       const needsDateRange = (REPORT_TYPES.find(r => r.id === reportType) || {}).dateRange !== false;
 
-      const typeSelector = `
-        <div class="fe-report-type-grid">
-          ${REPORT_TYPES.map(rt => `
-            <button class="fe-report-type-card ${rt.id === reportType ? 'active' : ''}"
-              onclick="renderReportsPage(document.getElementById('reportsPageContent'),{reportType:'${rt.id}',year:${year},quarter:${quarter}})">
-              <div class="fe-report-type-card-title">${rt.icon} ${rt.title}</div>
-              <div class="fe-report-type-card-desc">${rt.desc}</div>
-              <div class="fe-report-type-card-badges">
-                ${rt.frameworks.map(f => `<span class="fe-report-framework-badge">${f}</span>`).join('')}
-              </div>
-            </button>
-          `).join('')}
-        </div>
-      `;
+      const rr = (t) => `renderReportsPage(document.getElementById('reportsPageContent'),{reportType:'${t}',year:${year},quarter:${quarter}})`;
+      const pack = (icon, label, onclick) => `<button class="hh-btn" onclick="${onclick}" style="display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:10px;">${icon} ${label}</button>`;
+      const packs = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px;">
+        ${pack('📋', 'Quarterly audit', rr('quarterly'))}
+        ${pack('🔐', 'SOC 2 attestation', rr('soc2'))}
+        ${pack('👥', 'Access review', rr('identity'))}
+        ${pack('📊', 'Board update', "showProduct('exec'); openBoardUpdate();")}
+      </div>`;
 
-      const dateControls = needsDateRange ? `
-        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:16px;">
-          <div>
-            <label class="hh-label">Year</label>
-            <select class="hh-select" id="reportYear" style="width:110px;">
-              ${years.map(y => `<option value="${y}" ${y === year ? 'selected' : ''}>${y}</option>`).join('')}
-            </select>
-          </div>
-          <div>
-            <label class="hh-label">Quarter</label>
-            <select class="hh-select" id="reportQuarter" style="width:140px;">
-              <option value="1" ${quarter===1?'selected':''}>Q1 (Jan–Mar)</option>
-              <option value="2" ${quarter===2?'selected':''}>Q2 (Apr–Jun)</option>
-              <option value="3" ${quarter===3?'selected':''}>Q3 (Jul–Sep)</option>
-              <option value="4" ${quarter===4?'selected':''}>Q4 (Oct–Dec)</option>
-            </select>
-          </div>
-          <button class="hh-btn hh-btn-primary" onclick="reloadReport()">Load Report</button>
-          <button class="hh-btn" onclick="printReport()">🖨️ Print / Save as PDF</button>
-        </div>
-      ` : `
-        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px;">
-          <span style="font-size:13px;color:var(--hh-text-light);">Current-state snapshot — no date range required.</span>
-          <button class="hh-btn" onclick="printReport()">🖨️ Print / Save as PDF</button>
-        </div>
-      `;
+      const typeList = `<div style="display:flex;flex-direction:column;gap:10px;margin-bottom:18px;">
+        ${REPORT_TYPES.map(rt => `
+          <button class="fe-report-type-card ${rt.id === reportType ? 'active' : ''}" onclick="${rr(rt.id)}">
+            <div class="fe-report-type-card-title">${rt.icon} ${escapeHtml(rt.title)}</div>
+            <div class="fe-report-type-card-desc">${escapeHtml(rt.desc)}</div>
+            <div class="fe-report-type-card-badges">${rt.frameworks.map(f => `<span class="fe-report-framework-badge">${escapeHtml(f)}</span>`).join('')}</div>
+          </button>`).join('')}
+      </div>`;
+
+      const periodControl = needsDateRange ? `
+        <div><label class="hh-label">Period</label><div style="display:flex;gap:8px;">
+          <select class="hh-select" id="reportQuarter" style="width:130px;">
+            <option value="1" ${quarter===1?'selected':''}>Q1 (Jan–Mar)</option>
+            <option value="2" ${quarter===2?'selected':''}>Q2 (Apr–Jun)</option>
+            <option value="3" ${quarter===3?'selected':''}>Q3 (Jul–Sep)</option>
+            <option value="4" ${quarter===4?'selected':''}>Q4 (Oct–Dec)</option>
+          </select>
+          <select class="hh-select" id="reportYear" style="width:100px;">${years.map(y => `<option value="${y}" ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select>
+        </div></div>`
+        : `<div style="font-size:13px;color:var(--hh-text-light);align-self:flex-end;padding-bottom:8px;">Current-state snapshot — no period.</div><input type="hidden" id="reportYear" value="${year}"><input type="hidden" id="reportQuarter" value="${quarter}">`;
+
+      const params2 = `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">
+        ${periodControl}
+        <div><label class="hh-label">Format</label><select class="hh-select" id="reportFormat" style="width:100px;" onchange="setReportFormat(this.value)">
+          <option value="pdf" ${reportFormat === 'pdf' ? 'selected' : ''}>PDF</option>
+          <option value="pptx" ${reportFormat === 'pptx' ? 'selected' : ''}>PPTX</option>
+          <option value="csv" ${reportFormat === 'csv' ? 'selected' : ''}>CSV</option>
+        </select></div>
+        <button class="hh-btn hh-btn-primary" onclick="generateReport()">Generate report</button>
+      </div>`;
 
       let reportHtml = '';
       if      (reportType === 'quarterly')  reportHtml = buildQuarterlyReport(year, quarter, now);
@@ -2439,11 +2478,27 @@
 
       c.innerHTML = `
         <div class="fe-no-print">
-          ${fwHeader('Compliance', 'Reports', 'Generate SOC 2 and HIPAA compliance evidence from your audit workflow. Print or Save as PDF from your browser.')}
-          <div class="hh-card" style="margin-bottom:20px;">
-            <div class="hh-card-header"><span class="hh-card-title">Select Report Type</span></div>
-            ${typeSelector}
-            ${dateControls}
+          ${fwHeader('Compliance', 'Reports', 'Build SOC 2 / HIPAA evidence and board materials — preview, then export to PDF, PPTX or CSV.')}
+          ${packs}
+          <div class="fe-reports-grid" style="display:grid;grid-template-columns:1.1fr 1fr;gap:16px;align-items:start;margin-bottom:18px;">
+            <div class="hh-card">
+              <div class="hh-card-header"><span class="hh-card-title">Report type</span></div>
+              ${typeList}
+              <div class="hh-card-header" style="border-top:1px solid var(--hh-border-light);padding-top:14px;"><span class="hh-card-title">Parameters</span></div>
+              ${params2}
+            </div>
+            <div>
+              <div class="hh-card-header" style="padding:0 2px 10px;"><span class="hh-card-title">Preview</span></div>
+              ${_reportPreviewMock(reportType, year, quarter)}
+              <div class="hh-card" style="margin-top:16px;">
+                <div class="hh-card-header"><span class="hh-card-title">Recent reports</span></div>
+                <div style="font-size:13px;color:var(--hh-text-light);">Generated reports aren't tracked yet — generate one and use Print / Save as PDF.</div>
+              </div>
+            </div>
+          </div>
+          <div class="hh-card" style="margin-bottom:8px;">
+            <div class="hh-card-header"><span class="hh-card-title">🗓️ Scheduled Reports</span><button class="hh-btn hh-btn-sm" disabled title="Automated scheduling is coming soon" style="opacity:.55;cursor:not-allowed;">+ New schedule</button></div>
+            <div class="hh-state" style="padding:20px;"><span>No scheduled reports yet. Automated recurring delivery is coming soon — for now, generate and print/save on demand above.</span></div>
           </div>
         </div>
         <div class="fe-report" id="feReport">${reportHtml}</div>
