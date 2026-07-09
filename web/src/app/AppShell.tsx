@@ -3,6 +3,7 @@ import { Link, Outlet, useLocation } from 'react-router-dom'
 import { PRODUCTS, PRODUCT_BY_ID, restoredPage } from './nav'
 import { useCurrentUser } from '../lib/auth'
 import { useDarkMode } from '../lib/theme'
+import FEVault from './FEVault'
 
 /** Where a top tab points: single-page products go to `/id`, multi-page to their restored sub-page. */
 function tabTarget(productId: string): string {
@@ -30,6 +31,7 @@ export default function AppShell() {
 
   return (
     <>
+      <FEVault />
       <header className="hh-header">
         <div className="hh-header-left">
           <img className="hh-header-logo" src="/featheredge-logo.png" alt="Hummingbird" />

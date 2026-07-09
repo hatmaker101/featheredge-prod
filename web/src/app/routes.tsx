@@ -2,6 +2,7 @@ import { createHashRouter, Navigate, useParams } from 'react-router-dom'
 import AppShell from './AppShell'
 import Placeholder from '../pages/Placeholder'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
+import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
 
 /**
  * Routing. HashRouter (`#/product/page`) preserves the legacy `#product/subpage`
@@ -10,8 +11,13 @@ import { PRODUCT_BY_ID, restoredPage } from './nav'
  * routes reproduce the legacy last-page restore (fe_product + per-product keys).
  */
 
-/** `/` → restore the last product + its last sub-page (fallback firewall). */
+/**
+ * `/` → on a fresh session with no deep link, land on the Executive Dashboard
+ * (behind the vault intro), matching the legacy behavior. Otherwise restore the
+ * last product + its last sub-page (fallback firewall).
+ */
 function RootRedirect() {
+  if (FRESH_SESSION && !HAS_DEEP_LINK) return <Navigate to="/exec" replace />
   const saved = localStorage.getItem('fe_product') || 'firewall'
   const product = PRODUCT_BY_ID[saved] ? saved : 'firewall'
   const page = restoredPage(PRODUCT_BY_ID[product])
