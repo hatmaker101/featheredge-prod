@@ -1,0 +1,61 @@
+/* ============================================================
+   FeatherEdge design tokens — ported 1:1 from index.html :root
+   (Hummingbird board design). Dark mode via `body.dark`, driven
+   by the fe_dark localStorage key (see lib/theme.ts). Keep values
+   in sync with the legacy app until cutover.
+   ============================================================ */
+:root {
+  --hh-frost: #66c7f1;
+  --hh-mint: #43b873;
+  --hh-violet: #5f60ab;
+  --hh-coral: #f47e51;
+  --hh-frost-ink: #1a7fa8; --hh-frost-50: #f0f9fe; --hh-frost-100: rgba(102,199,241,0.12); --hh-frost-200: rgba(102,199,241,0.25);
+  --hh-mint-ink: #277a4a; --hh-mint-100: rgba(67,184,115,0.10);
+  --hh-violet-ink: #43447a; --hh-violet-100: rgba(95,96,171,0.10);
+  --hh-coral-ink: #8a3e1a; --hh-coral-100: rgba(244,126,81,0.10); --hh-coral-200: rgba(244,126,81,0.30);
+  --hh-warning-bg: rgba(244,126,81,0.10); --hh-warning-ink: #8a3e1a;
+  --hh-navy: #0a1033; --hh-mid: #8888aa; --hh-border-blue: #dde8f0; --hh-track: #eceef2;
+  --hh-danger-ink: #b02a2a; --hh-danger-bg: rgba(214,69,69,0.10); --hh-danger-bd: rgba(214,69,69,0.28); --hh-danger-strong: #d64545;
+  --surface: #ffffff; --surface-2: #fafbfc; --surface-3: #f4f6f8;
+  --hh-amber: #b7791f; --hh-amber-bg: rgba(183,121,31,0.12); --hh-amber-bd: rgba(183,121,31,0.30);
+  --hh-shadow-sm: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
+  --hh-gradient: linear-gradient(to right, #66c7f1 0%, #66c7f1 70%, #43b873 100%);
+  --hh-gradient-mark: linear-gradient(135deg, #66c7f1 0%, #43b873 100%);
+  --hh-panel: 0 4px 24px rgba(102,199,241,0.12), 0 1px 4px rgba(0,0,0,0.06);
+  --hh-font-heading: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+  --hh-font-body: 'Figtree', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --hh-font-accent: 'Besley', Georgia, serif;
+  --hh-dark: #1a1a2e;
+  --hh-text: #333340;
+  --hh-text-light: #6b7280;
+  --hh-bg: #f8f9fb;
+  --hh-white: #ffffff;
+  --hh-border: #e5e7eb;
+  --hh-border-light: #f0f1f3;
+  --hh-success: #43b873;
+  --hh-warning: #f59e0b;
+  --hh-danger: #ef4444;
+  --hh-radius: 8px;
+  --hh-radius-lg: 12px;
+  --hh-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06);
+  --hh-shadow-md: 0 4px 12px rgba(0,0,0,0.1);
+  --hh-transition: 0.2s ease;
+}
+
+body.dark {
+  --hh-dark: #e2e8f0;
+  --hh-text: #cbd5e1;
+  --hh-text-light: #64748b;
+  --hh-bg: #0f1117;
+  --hh-white: #1e2130;
+  --hh-border: #2d3348;
+  --hh-border-light: #252a3a;
+  --hh-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3);
+  --hh-shadow-md: 0 4px 12px rgba(0,0,0,0.5);
+  --hh-navy: #e2e8f0; --hh-mid: #8b93a7; --hh-track: #252a3a; --hh-border-blue: #2d3348; --hh-frost-50: rgba(102,199,241,0.08);
+  --hh-frost-ink: #7cc9ee; --hh-mint-ink: #5fcf93; --hh-coral-ink: #f0a07f; --hh-violet-ink: #9a9be0; --hh-danger-ink: #f08a8a; --hh-warning-ink: #f0a07f;
+  --hh-panel: 0 4px 24px rgba(0,0,0,0.4), 0 1px 4px rgba(0,0,0,0.3);
+  --surface: #161c29; --surface-2: #1b2231; --surface-3: #232b3d;
+  --hh-amber: #d8a13f; --hh-amber-bg: rgba(183,121,31,0.22); --hh-amber-bd: rgba(183,121,31,0.45);
+  --hh-shadow-sm: 0 1px 3px rgba(0,0,0,0.4), 0 1px 2px rgba(0,0,0,0.3);
+}
