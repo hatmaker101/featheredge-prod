@@ -70,7 +70,7 @@
     @media (max-width: 900px) { .fe-exec-cockpit { grid-template-columns: 1fr !important; } .fe-exec-cockpit > div:first-child { border-right: none !important; border-bottom: 1px solid var(--hh-border); } }
     @media print { .fe-exec-cockpit { box-shadow: none !important; } }
     .fe-vuln-chip { font-family: var(--hh-font-heading); font-size: 11px !important; font-weight: 600; padding: 4px 8px !important; border-radius: 8px !important; border: 1px solid transparent !important; max-width: 150px; cursor: pointer; }
-    @media (max-width: 900px) { .fe-vuln-tiles { grid-template-columns: 1fr 1fr !important; } .fe-mq-grid { grid-template-columns: 1fr !important; } }
+    @media (max-width: 900px) { .fe-vuln-tiles { grid-template-columns: 1fr 1fr !important; } .fe-mq-grid { grid-template-columns: 1fr !important; } .fe-fw-board { grid-template-columns: 1fr !important; } .fe-fw-detail { grid-template-columns: 1fr !important; } .fe-fw-kpis { grid-template-columns: 1fr 1fr !important; } }
     body.dark .hh-table th { background: #252a3a; }
     body.dark .hh-table tr:hover td { background: rgba(255,255,255,0.03); }
     body.dark .hh-modal-overlay { background: rgba(0,0,0,0.7); }
@@ -1512,6 +1512,23 @@
     /* ============================================================
        DASHBOARD
        ============================================================ */
+    // Shared operational-board page header for the Firewall Audit product
+    // (eyebrow + Besley title + optional HTML sub). Matches the exec/vuln/workqueue
+    // redesigns. `sub` is treated as HTML (may contain links/strong).
+    function fwHeader(eyebrow, title, sub) {
+      return `<div style="margin-bottom:18px;">
+        <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:var(--hh-coral);margin-bottom:5px;">${escapeHtml(eyebrow)}</div>
+        <h1 style="margin:0;font-family:var(--hh-font-accent);font-size:28px;font-weight:700;color:var(--hh-dark);line-height:1.1;overflow-wrap:anywhere;">${escapeHtml(title)}</h1>
+        ${sub ? `<p style="margin:6px 0 0;font-family:var(--hh-font-body);font-size:12.5px;color:var(--hh-text-light);max-width:820px;">${sub}</p>` : ''}
+      </div>`;
+    }
+    function _fwKpi(label, val, accent, sub, numColor) {
+      return `<div style="background:var(--surface);border:1px solid var(--hh-border);border-top:3px solid ${accent};border-radius:12px;padding:16px 18px;box-shadow:var(--hh-shadow-sm);">
+        <div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--hh-mid);">${label}</div>
+        <div style="font-family:var(--hh-font-accent);font-size:30px;font-weight:700;color:${numColor || 'var(--hh-dark)'};line-height:1.1;margin-top:6px;">${val}</div>
+        <div style="font-family:var(--hh-font-body);font-size:12px;color:var(--hh-text-light);margin-top:3px;">${sub}</div>
+      </div>`;
+    }
     function renderDashboard(c) {
       const total = data.rules.length;
       const needsReview = data.rules.filter(r => r.compliance === 'Needs Review').length;
@@ -1523,61 +1540,37 @@
 
       // Platform breakdown
       const byPlatform = data.rules.reduce((acc, r) => { acc[r.platform] = (acc[r.platform] || 0) + 1; return acc; }, {});
+      const plats = [['SentinelOne', 'var(--hh-violet)', byPlatform['SentinelOne'] || 0], ['Azure NSG', 'var(--hh-frost)', byPlatform['Azure NSG'] || 0], ['Zscaler', 'var(--hh-amber)', byPlatform['Zscaler'] || 0]];
+      const maxP = Math.max(1, ...plats.map(p => p[2]));
+      const thisMonthReviews = data.reviews.filter(r => { const d = new Date(r.createdAt); const n = new Date(); return d.getMonth() === n.getMonth() && d.getFullYear() === n.getFullYear(); }).length;
 
       // Rules needing review (table)
       const reviewQueue = data.rules.filter(r => r.compliance === 'Needs Review').slice(0, 20);
 
+      const miniStat = (label, val, color) => `<div><div style="font-family:var(--hh-font-heading);font-size:10px;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:var(--hh-mid);">${label}</div><div style="font-family:var(--hh-font-accent);font-size:24px;font-weight:700;color:${color};line-height:1.1;margin-top:3px;">${val}</div></div>`;
+      const panelTitle = t => `<div style="font-family:var(--hh-font-accent);font-size:16px;font-weight:700;color:var(--hh-dark);margin-bottom:14px;">${t}</div>`;
+      const boardCard = inner => `<div style="background:var(--surface);border:1px solid var(--hh-border);border-radius:14px;box-shadow:var(--hh-shadow-sm);padding:18px 20px;">${inner}</div>`;
+
       c.innerHTML = `
-        <div class="section-title">Dashboard</div>
-        <div class="section-sub">Overview of firewall rule posture across SentinelOne, Azure NSG, and Zscaler.</div>
+        ${fwHeader('Firewall audit', 'Dashboard', 'Firewall rule posture across SentinelOne, Azure NSG, and Zscaler.')}
 
         <div id="tokenWarningBanner" style="display:none; margin-bottom: 20px;"></div>
 
-        <div class="hh-grid hh-grid-4" style="margin-bottom: 24px;">
-          <div class="hh-card stat-frost">
-            <div class="stat-label">Total Rules</div>
-            <div class="stat-value">${total}</div>
-            <div class="stat-sub">${(byPlatform['SentinelOne']||0)} S1 · ${(byPlatform['Azure NSG']||0)} NSG · ${(byPlatform['Zscaler']||0)} Zscaler</div>
-          </div>
-          <div class="hh-card stat-warning">
-            <div class="stat-label">Needs Review</div>
-            <div class="stat-value">${needsReview}</div>
-            <div class="stat-sub">${total > 0 ? Math.round(needsReview/total*100) : 0}% of all rules</div>
-          </div>
-          <div class="hh-card stat-mint">
-            <div class="stat-label">Compliant</div>
-            <div class="stat-value">${compliant}</div>
-            <div class="stat-sub">Reviewed and approved</div>
-          </div>
-          <div class="hh-card stat-danger">
-            <div class="stat-label">Open Findings</div>
-            <div class="stat-value">${openFindings}</div>
-            <div class="stat-sub">${critFindings} critical/high</div>
-          </div>
+        <div class="fe-fw-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px;">
+          ${_fwKpi('Total rules', total, 'var(--hh-frost)', `${(byPlatform['SentinelOne'] || 0)} S1 · ${(byPlatform['Azure NSG'] || 0)} NSG · ${(byPlatform['Zscaler'] || 0)} Zscaler`)}
+          ${_fwKpi('Needs review', needsReview, 'var(--hh-amber)', `${total > 0 ? Math.round(needsReview / total * 100) : 0}% of all rules`, 'var(--hh-amber)')}
+          ${_fwKpi('Compliant', compliant, 'var(--hh-mint)', 'Reviewed &amp; approved', 'var(--hh-mint-ink)')}
+          ${_fwKpi('Open findings', openFindings, 'var(--hh-danger-strong)', `${critFindings} critical/high`, 'var(--hh-danger-ink)')}
         </div>
 
-        <div class="hh-grid hh-grid-2" style="margin-bottom: 24px;">
-          <div class="hh-card">
-            <div class="hh-card-header"><span class="hh-card-title">📝 Change Requests</span></div>
-            <div style="display:flex; gap:24px;">
-              <div><div class="stat-label">Pending</div><div style="font-size:24px;font-weight:700;color:var(--hh-warning);">${data.changes.filter(c=>c.cabStatus==='Pending').length}</div></div>
-              <div><div class="stat-label">Approved</div><div style="font-size:24px;font-weight:700;color:var(--hh-frost);">${data.changes.filter(c=>c.cabStatus==='Approved').length}</div></div>
-              <div><div class="stat-label">Completed</div><div style="font-size:24px;font-weight:700;color:var(--hh-mint);">${data.changes.filter(c=>c.cabStatus==='Completed').length}</div></div>
-            </div>
-            <div style="margin-top: 16px;">
-              <button class="hh-btn" onclick="showPage('changes')">View all change requests →</button>
-            </div>
-          </div>
-          <div class="hh-card">
-            <div class="hh-card-header"><span class="hh-card-title">📚 Review Activity</span></div>
-            <div style="display:flex; gap:24px;">
-              <div><div class="stat-label">Total Reviews</div><div style="font-size:24px;font-weight:700;color:var(--hh-violet);">${data.reviews.length}</div></div>
-              <div><div class="stat-label">This Month</div><div style="font-size:24px;font-weight:700;color:var(--hh-frost);">${data.reviews.filter(r => { const d = new Date(r.createdAt); const n = new Date(); return d.getMonth() === n.getMonth() && d.getFullYear() === n.getFullYear(); }).length}</div></div>
-            </div>
-            <div style="margin-top: 16px;">
-              <button class="hh-btn" onclick="showPage('reviews')">View review history →</button>
-            </div>
-          </div>
+        <div style="display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:14px;margin-bottom:20px;" class="fe-fw-board">
+          ${boardCard(panelTitle('Rules by platform') + `<div style="display:flex;flex-direction:column;gap:11px;">${plats.map(([name, color, n]) => `
+            <div>
+              <div style="display:flex;justify-content:space-between;font-family:var(--hh-font-heading);font-size:12px;font-weight:600;margin-bottom:4px;"><span style="color:var(--hh-text);">${platformShort(name)}</span><span style="color:var(--hh-text-light);">${n}</span></div>
+              <div style="height:7px;border-radius:999px;background:var(--hh-track);"><div style="height:100%;width:${Math.round(n / maxP * 100)}%;background:${color};border-radius:999px;"></div></div>
+            </div>`).join('')}</div>`)}
+          ${boardCard(panelTitle('Change requests') + `<div style="display:flex;gap:22px;">${miniStat('Pending', data.changes.filter(c => c.cabStatus === 'Pending').length, 'var(--hh-amber)')}${miniStat('Approved', data.changes.filter(c => c.cabStatus === 'Approved').length, 'var(--hh-frost-ink)')}${miniStat('Completed', data.changes.filter(c => c.cabStatus === 'Completed').length, 'var(--hh-mint-ink)')}</div><div style="margin-top:16px;"><button class="hh-btn hh-btn-sm" onclick="showPage('changes')">View all →</button></div>`)}
+          ${boardCard(panelTitle('Review activity') + `<div style="display:flex;gap:22px;">${miniStat('Total', data.reviews.length, 'var(--hh-violet-ink)')}${miniStat('This month', thisMonthReviews, 'var(--hh-frost-ink)')}</div><div style="margin-top:16px;"><button class="hh-btn hh-btn-sm" onclick="showPage('reviews')">View history →</button></div>`)}
         </div>
 
         <div class="hh-card">
@@ -1719,8 +1712,7 @@
       const filtered = _rulesFiltered();
 
       c.innerHTML = `
-        <div class="section-title">Firewall Rules</div>
-        <div class="section-sub">All rules across SentinelOne, Azure NSG, and Zscaler. Use filters to narrow the list.</div>
+        ${fwHeader('Firewall audit', 'Firewall Rules', 'All rules across SentinelOne, Azure NSG, and Zscaler. Use filters to narrow the list.')}
 
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
@@ -1848,14 +1840,8 @@
       const changes = data.changes.filter(ch => (ch.ruleIds || '').includes(r.ruleId));
 
       c.innerHTML = `
-        <button class="hh-btn" onclick="showPage('rules')" style="margin-bottom: 16px;">← Back to rules</button>
-
-        <div class="section-title">${escapeHtml(r.ruleId)} — ${escapeHtml(r.name || '')}</div>
-        <div class="section-sub">
-          <span class="platform-pill ${platformClass(r.platform)}">${platformShort(r.platform)}</span>
-          ${complianceBadge(r.compliance)}
-          <span style="margin-left:8px;">${escapeHtml(r.notes || '')}</span>
-        </div>
+        <button class="hh-btn" onclick="showPage('rules')" style="margin-bottom: 14px;">← Back to rules</button>
+        ${fwHeader('Firewall rule', r.ruleId + (r.name ? ' — ' + r.name : ''), `<span class="platform-pill ${platformClass(r.platform)}">${platformShort(r.platform)}</span> ${complianceBadge(r.compliance)}${r.notes ? ` <span style="margin-left:6px;">${escapeHtml(r.notes)}</span>` : ''}`)}
 
         <div class="hh-grid hh-grid-2" style="margin-bottom: 24px;">
           <div class="hh-card">
@@ -1929,8 +1915,7 @@
     function setFwFindingsView(v) { fwFindingsView = v; showPage('findings'); }
     function renderFindingsPage(c) {
       const toolbar = `
-        <div class="section-title">Audit Findings</div>
-        <div class="section-sub">Issues identified during firewall reviews and audits.</div>
+        ${fwHeader('Firewall audit', 'Audit Findings', 'Issues identified during firewall reviews and audits.')}
 
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
@@ -2091,8 +2076,7 @@
        ============================================================ */
     function renderChangesPage(c) {
       c.innerHTML = `
-        <div class="section-title">Change Requests</div>
-        <div class="section-sub">FreshService change tickets tied to firewall rule modifications.</div>
+        ${fwHeader('Firewall audit', 'Change Requests', 'FreshService change tickets tied to firewall rule modifications.')}
 
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
@@ -2149,8 +2133,7 @@
     function renderReviewsPage(c) {
       const sorted = [...data.reviews].sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt));
       c.innerHTML = `
-        <div class="section-title">Review History</div>
-        <div class="section-sub">Complete history of firewall rule reviews — every conclusion, justification, and decision.</div>
+        ${fwHeader('Firewall audit', 'Review History', 'Complete history of firewall rule reviews — every conclusion, justification, and decision.')}
 
         ${sorted.length === 0 ? `
           <div class="hh-card"><div class="hh-state"><div style="font-size:40px;margin-bottom:8px;">📚</div><p>No reviews recorded yet. Go to Firewall Rules → click "Review" on any rule to start.</p></div></div>
@@ -2170,7 +2153,7 @@
                       <td>${escapeHtml(rv.createdBy || '—')}</td>
                       <td class="mono">${rule ? `<a href="#" onclick="event.preventDefault();showPage('rule-detail',{id:'${rule.id}'});">${escapeHtml(rv.ruleId)}</a>` : escapeHtml(rv.ruleId)}</td>
                       <td><span class="platform-pill ${platformClass(rv.platform)}">${platformShort(rv.platform || '—')}</span></td>
-                      <td><strong>${escapeHtml(rv.outcome)}</strong></td>
+                      <td><span class="hh-badge ${outcomeBadgeClass(rv.outcome)}">${escapeHtml(rv.outcome)}</span></td>
                       <td><span class="hh-badge risk-${(rv.risk||'').toLowerCase()}">${escapeHtml(rv.risk || '—')}</span></td>
                       <td><span class="truncate" title="${escapeHtml(rv.conclusion || '')}">${escapeHtml((rv.conclusion||'').slice(0,100))}${(rv.conclusion||'').length>100?'…':''}</span></td>
                       <td style="white-space:nowrap;font-size:12px;">
@@ -3266,8 +3249,7 @@
 
     function renderSettingsPage(c) {
       c.innerHTML = `
-        <div class="section-title">Settings</div>
-        <div class="section-sub">App configuration and integrations.</div>
+        ${fwHeader('Firewall audit', 'Settings', 'Integrations, API tokens, review cadence, and data management.')}
 
         <div class="hh-card" style="margin-bottom: 20px;" id="tokenStatusCard">
           <div class="hh-card-header"><span class="hh-card-title">🔑 API Token Status</span></div>
@@ -3311,6 +3293,14 @@
           <p style="font-size:12px;color:var(--hh-text-light);margin-top:8px;">
             <strong>How it works:</strong> The proxy maps FeatherEdge change-request fields to FreshService's <code>/api/v2/changes</code> schema, defaults change_type to <strong>Standard</strong>, and maps risk to FreshService's risk/priority/impact codes. The API key is stored in SWA app settings — never in this page or in browser storage.
           </p>
+        </div>
+
+        <div class="hh-card" style="margin-bottom: 20px;">
+          <div class="hh-card-header"><span class="hh-card-title">🗓️ Review Cadence</span></div>
+          <p style="font-size:14px;color:var(--hh-text-light);margin-bottom:12px;">How often firewall rules should be re-reviewed — drives the “overdue for review” flags across the app.</p>
+          <select class="hh-select" style="width:220px;" onchange="setReviewCadence(this.value); showToast('Review cadence set to ' + this.value + ' days');">
+            ${[30, 60, 90, 180, 365].map(d => `<option value="${d}" ${getReviewCadence() === d ? 'selected' : ''}>Every ${d} days</option>`).join('')}
+          </select>
         </div>
 
         <div class="hh-card" style="margin-bottom: 20px;">
@@ -3478,8 +3468,7 @@
       };
 
       c.innerHTML = `
-        <div class="section-title">Imports & Sync</div>
-        <div class="section-sub">Bring firewall rules in from each source. File uploads work today. API sync requires the corresponding proxy to be enabled by IT (see Settings).</div>
+        ${fwHeader('Firewall audit', 'Imports & Sync', 'Bring firewall rules in from each source. File uploads work today. API sync requires the corresponding proxy to be enabled by IT (see Settings).')}
 
         <div class="hh-card" style="margin-bottom: 20px; background: #fffbeb; border-color: #fde68a;">
           <div style="display:flex;gap:12px;align-items:flex-start;">
