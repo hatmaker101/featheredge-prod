@@ -5951,8 +5951,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const due = getReviewsDue();
 
       c.innerHTML = `
-        <div class="section-title">Activity Log</div>
-        <div class="section-sub">Append-only audit trail of every review, finding, change request and sync across all products — SOC 2 evidence of control operation.</div>
+        ${fwHeader('Cross-product', 'Activity Log', 'Append-only audit trail of every review, finding, change request and sync across all products — SOC 2 evidence of control operation.')}
         <div class="hh-card" style="margin-bottom:16px;">
           <div class="hh-card-header">
             <span class="hh-card-title">🔁 Re-attestation</span>
@@ -5975,6 +5974,9 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
               </div>`).join('')}
           </div>` : ''}
         </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          ${['', 'Firewall', 'Identity', 'DLP', 'Vulnerabilities', 'Platform'].map(p => { const on = (activityFilter.product || '') === p; return `<button onclick="activityFilter.product='${p}'; renderActivityLog()" style="font-family:var(--hh-font-heading);font-size:12px;font-weight:600;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.18s ease;border:1px solid ${on ? 'var(--hh-frost)' : 'var(--hh-border)'};background:${on ? 'var(--hh-frost-100)' : 'var(--surface)'};color:${on ? 'var(--hh-frost-ink)' : 'var(--hh-text-light)'};">${p || 'All'}</button>`; }).join('')}
+        </div>
         <div class="hh-toolbar">
           <div class="hh-toolbar-group">
             <span class="hh-badge hh-badge-neutral">${total} events</span>
@@ -5983,12 +5985,6 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
           <div class="hh-toolbar-group">
             ${exportMenu('exportActivityCsv', filteredCount, total)}
             ${searchBox('activitySearchBox', activityFilter.search, 'Search…', v => `activityFilter.search=${v};renderActivityLog()`, 200)}
-            <select class="hh-select" style="width:140px;" onchange="activityFilter.product=this.value; renderActivityLog()">
-              <option value="" ${!activityFilter.product ? 'selected' : ''}>All products</option>
-              <option value="Firewall" ${activityFilter.product === 'Firewall' ? 'selected' : ''}>Firewall</option>
-              <option value="Identity" ${activityFilter.product === 'Identity' ? 'selected' : ''}>Identity</option>
-              <option value="DLP" ${activityFilter.product === 'DLP' ? 'selected' : ''}>DLP</option>
-            </select>
             <select class="hh-select" style="width:160px;" onchange="activityFilter.action=this.value; renderActivityLog()">
               <option value="" ${!activityFilter.action ? 'selected' : ''}>All actions</option>
               ${actions.map(a => `<option value="${escapeHtml(a)}" ${activityFilter.action === a ? 'selected' : ''}>${escapeHtml(a)}</option>`).join('')}
@@ -6003,7 +5999,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
                 <tr>
                   <td style="white-space:nowrap;font-size:12px;">${fmtDateTime(r.ts)}</td>
                   <td style="font-size:12px;">${escapeHtml(r.actor)}</td>
-                  <td><span class="hh-badge hh-badge-neutral">${escapeHtml(r.product)}</span></td>
+                  <td>${_mqProductChip(r.product)}</td>
                   <td style="font-size:13px;">${escapeHtml(r.action)}</td>
                   <td>${activitySeverityBadge(r.severity)}</td>
                   <td style="font-size:12px;">${escapeHtml(String(r.entity))}</td>
@@ -7611,12 +7607,20 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const blobs = computeBlobSizes();
       const LIMIT_KB = VULN_BLOB_LIMIT_KB;
 
+      let hHealthy = 0, hWarn = 0, hError = 0;
+      for (const s of sources) { const fr = _freshness(s.last && s.last.runAt); if (s.last && s.last.errors) hError++; else if (!s.last || fr.label === 'Stale') hWarn++; else hHealthy++; }
+      if (s1.level === 'expired' || s1.level === 'critical') hError++; else if (s1.level === 'warning') hWarn++;
+
       c.innerHTML = `
-        <div class="hh-toolbar">
-          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Sync Health</span>${staleCount ? `<span class="hh-badge hh-badge-danger">${staleCount} stale</span>` : '<span class="hh-badge hh-badge-success">All current</span>'}</div>
-          <div class="hh-toolbar-group"><button class="hh-btn" onclick="renderSyncHealth()">🔄 Refresh</button></div>
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+          ${fwHeader('Cross-product', 'Sync Health', 'Integration connectivity, data freshness, credential expiry and storage headroom.')}
+          <button class="hh-btn" onclick="renderSyncHealth()" style="margin-bottom:18px;">🔄 Refresh</button>
         </div>
-        <div class="section-sub">Integration connectivity, data freshness, credential expiry and storage headroom.</div>
+        <div class="fe-fw-kpis" style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:20px;">
+          ${_fwKpi('Healthy', hHealthy, 'var(--hh-mint)', 'sources current', 'var(--hh-mint-ink)')}
+          ${_fwKpi('Warning', hWarn, 'var(--hh-amber)', 'stale / expiring', 'var(--hh-amber)')}
+          ${_fwKpi('Error', hError, 'var(--hh-danger-strong)', 'sync errors / expired', 'var(--hh-danger-ink)')}
+        </div>
 
         <div class="hh-grid hh-grid-2" style="margin-bottom:16px;">
           <div class="hh-card">
