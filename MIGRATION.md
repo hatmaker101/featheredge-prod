@@ -1,9 +1,15 @@
 # FeatherEdge — Migration to a React app
 
-**Status:** planned (not started) · Drafted 2026-07-08
+**Status:** planned (not started) · Drafted 2026-07-08 · Ready to start
 
 Moving off the single-file `index.html` (~11k lines) to a proper React + TypeScript app,
 componentized with a real build step. The backend (`api/db`) is reused unchanged at first.
+
+> **Port target:** the design rework is **complete** (all top-level views + all 6 products +
+> the Board Update builder are on the unified Hummingbird board design, as of 2026-07-08). The
+> React rebuild reproduces this **reworked** UI — the current `index.html` and the
+> `design/*-preview.html` mockups are the visual source of truth, **not** the pre-rework pages.
+> Design being finalized is the natural point to lock the old app for a **teammate feature freeze**.
 
 ## Locked decisions
 | Decision | Choice |
@@ -61,9 +67,10 @@ Reuse the shared table/toolbar with the `_xFiltered()` + `exportXCsv(view|all)` 
 
 ## Prep before starting
 1. ✅ Stack/host/scope/style decided (above).
-2. ☐ Teammate freeze/coordination agreed.
-3. ✅ Parity inventory generated (below).
-4. ☐ Phase 0 scaffold on a `rebuild` branch.
+2. ✅ Design rework complete (2026-07-08) — the reworked UI is the frozen port target.
+3. ☐ Teammate freeze/coordination agreed. ← **next action** (design is done, so lock the old app now).
+4. ✅ Parity inventory generated (below).
+5. ☐ Phase 0 scaffold on a `rebuild` branch.
 
 ---
 
@@ -75,7 +82,7 @@ Generated from `index.html` on 2026-07-08. Every item must reach parity before c
 - **identity** (`identityLayout`): id-dashboard, id-groups (+ id-group-detail), id-external, id-apps, id-roles, id-authposture, id-risk, id-pim-devices, id-findings, id-reviews, id-sync, id-settings
 - **dlp** (`dlpLayout`): dlp-dashboard, dlp-policies, dlp-infoprotection, dlp-findings, dlp-reviews, dlp-genai-queue, dlp-manual-import, dlp-sync, dlp-settings
 - **vulnerabilities** (`vulnerabilitiesLayout`): vuln-dashboard, vuln-list, vuln-sla, vuln-patches, vuln-settings
-- **exec** (`execLayout`): Executive Dashboard (customizable section layout → `fe_exec_layout`) + Board Update builder/PPTX
+- **exec** (`execLayout`): Executive Dashboard ("operational cockpit" rework — risk rail + Critical Exposures + Posture table + stacked detail; the old Customize/reorder system was **dropped**, so `fe_exec_layout` is dead — do not port) + Board Update builder/PPTX (now includes the 2 Purview charts + Zscaler category chart, native PPTX bar charts)
 - **reports** (`reportsLayout`): report generation (attestations, quarterly, etc.)
 - **myqueue** (`myQueueLayout`): cross-product Work Queue
 - **activity** (`activityLayout`): Activity Log
@@ -118,5 +125,5 @@ CSV: firewall rules, vuln, patch, activity, groups, ARM roles, directory roles, 
 
 ## localStorage / sessionStorage keys to preserve or migrate
 `fe_dark`, `fe_product`, `fe_page`, `fe_idpage`, `fe_dlppage`, `fe_vulnpage`, `fe_vuln_trend_range`,
-`fe_privrole_cadence`, `fe_review_cadence`, `fe_notif_seen`, `fe_exec_layout`, `fe_board_update`,
-`fe_vault_seen` (session).
+`fe_privrole_cadence`, `fe_review_cadence`, `fe_notif_seen`, `fe_board_update`,
+`fe_vault_seen` (session). (`fe_exec_layout` is **dead** post-rework — exec Customize/reorder dropped; skip it.)
