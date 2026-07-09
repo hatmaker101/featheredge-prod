@@ -4997,6 +4997,7 @@
         if (r.remediated) parts.push(`${r.remediated} Tanium-resolved`);
         if (r.kevExploited) parts.push(`🚨 ${r.kevExploited} exploited (KEV)`);
         if (r.pendingTicket) parts.push(`${r.pendingTicket} awaiting ticket`);
+        if (r.celebrated) parts.push(`🎉 open down ${r.celebrated}%`);
         if (r.breaches) parts.push(`⚠ ${r.breaches} breach`);
         showToast('Vulnerabilities synced: ' + parts.join(', ') + (r.deferred ? ' (partial — changes deferred)' : ''));
       } catch (e) { console.error(e); showToast('Tanium sync failed — ' + e.message); }

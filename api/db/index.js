@@ -3056,6 +3056,11 @@ async function handleTaniumSync(context, req) {
     try { enrichVulnsWithKev(store.vulns, await getCisaKev()); r.kevExploited = (store.vulns || []).filter(v => v.kev && (v.status === 'Open' || v.status === 'In Progress')).length; } catch (e) {}
     const alerts = computeVulnSlaAlerts(store, now);
     recordVulnSnapshot(store, now);
+    try {
+      const todaySnap = (store.history || [])[(store.history || []).length - 1];
+      const cel = (!r.incomplete && todaySnap) ? maybeCelebrateVulnDrop(store, now, todaySnap.totalOpen) : null;
+      if (cel) { r.celebrated = cel.dropPct; await _sendCelebrationAlert(cel); }
+    } catch (e) {}
     if (alerts.breaches.length) {
       await _sendEntityAlert(`${alerts.breaches.length} vulnerability SLA breach(es)`,
         'Open vulnerabilities past their remediation SLA:',
@@ -3899,6 +3904,34 @@ async function _sendEntityAlert(title, lead, lines, route) {
   const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
   try { if (process.env.TEAMS_WORKFLOW_URL) await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, lines, baseUrl, route)); } catch (e) { /* non-fatal */ }
   try { if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, route)); } catch (e) { /* non-fatal */ }
+}
+
+// Celebrate a meaningful (>=10%) day-over-day drop in OPEN vulnerabilities.
+// Compares the current open count to the most recent prior-DAY posture snapshot;
+// fires at most once per day (store.lastCelebratedDate). Returns the drop details
+// or null. Caller guards on a complete run so a partial fetch can't fake a drop.
+const VULN_CELEBRATE_PCT = 10;
+function maybeCelebrateVulnDrop(store, now, curOpen) {
+  const today = now.slice(0, 10);
+  const hist = store.history || [];
+  let prev = null;
+  for (let i = hist.length - 1; i >= 0; i--) { if (hist[i].date !== today) { prev = hist[i]; break; } }
+  if (!prev) return null;
+  const prevOpen = prev.totalOpen || 0;
+  if (prevOpen <= 0 || curOpen >= prevOpen) return null;
+  const dropPct = Math.round(((prevOpen - curOpen) / prevOpen) * 100);
+  if (dropPct < VULN_CELEBRATE_PCT) return null;
+  if (store.lastCelebratedDate === today) return null; // once per day
+  store.lastCelebratedDate = today;
+  return { prevOpen, curOpen, dropPct, prevDate: prev.date };
+}
+async function _sendCelebrationAlert(c) {
+  const fewer = (c.prevOpen - c.curOpen);
+  await _sendEntityAlert(
+    `🎉 Open vulnerabilities down ${c.dropPct}%`,
+    `Nice work — open vulnerabilities dropped from ${c.prevOpen.toLocaleString()} to ${c.curOpen.toLocaleString()} (−${c.dropPct}%) since ${c.prevDate}.`,
+    [`${fewer.toLocaleString()} fewer open vulnerabilities.`, `Now tracking ${c.curOpen.toLocaleString()} open.`, 'Thanks to everyone driving remediation. 🙌'],
+    'vulnerabilities/vuln-dashboard');
 }
 
 // Fire a sample alert through the real Teams + email path and report per-channel
