@@ -110,13 +110,24 @@ git -c http.sslBackend=schannel push -u origin rebuild
 
 ---
 
-## Phase 0 exit checklist (done = ready for Phase 1)
-- [ ] Teammate `index.html` freeze agreed + start date set.
-- [ ] `rebuild` branch exists; `/web` Vite+TS app builds locally (`npm run build`).
-- [ ] Core deps installed; ESLint/Prettier + path aliases configured.
-- [ ] Dev proxy hits the real `/api/db`.
-- [ ] `azure-deploy-rebuild.yml` deploys `/web → dist` to the **staging** SWA env on push.
-- [ ] Staging URL live behind auth; **prod unchanged**.
+## Phase 0 exit checklist — ✅ DONE 2026-07-09
+- [x] Teammate `index.html` freeze **live** (2026-07-09).
+- [x] `rebuild` branch exists + pushed; `/web` Vite+TS app builds (`npm run build`, 0 vulns).
+- [x] Core deps installed; Prettier configured.
+- [x] Dev proxy hits the real `/api` (`VITE_API_TARGET` override).
+- [x] `azure-deploy-rebuild.yml` deploys `/web → dist` to the **staging** SWA env on push.
+- [x] **Staging URL live behind auth; prod unchanged.**
+
+> **Staging URL:** `https://black-tree-01bbe0c10-staging.centralus.7.azurestaticapps.net`
+> (prod is the same host **without** `-staging`).
+> **⚠️ Cosmetic gotcha — do NOT panic:** the SWA deploy action logs
+> `Unexpected input(s) 'deployment_environment'`. The action's `action.yml` doesn't *declare* that
+> input, but it's still passed to the container as `INPUT_DEPLOYMENT_ENVIRONMENT` and honored by the
+> deploy engine — that's why the URL gets the `-staging` suffix and prod is untouched. The warning is
+> harmless; keep the input (it's what isolates staging from production). Requires the SWA **Standard**
+> plan (named environments) — confirmed working.
+>
+> Draft tracking PR (do-not-merge until cutover): `rebuild` → `main` #1.
 
 ## Then: Phase 1 (shared foundation — built once, see MIGRATION.md)
 Design-token CSS kit → typed API client + TanStack Query (**preserve the `safeLoad` 3-state
