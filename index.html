@@ -10501,11 +10501,11 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const imp = ipData.imported;
       const lastSync = (ipData.syncHistory && ipData.syncHistory.length) ? ipData.syncHistory[ipData.syncHistory.length - 1] : null;
       c.innerHTML = `
+        ${fwHeader('DLP audit', 'Information Protection', `Microsoft Purview sensitivity labels (published taxonomy via Graph). Requires <strong>InformationProtectionPolicy.Read.All</strong> admin consent.${lastSync ? ' · Last sync ' + fmtDateTime(lastSync.runAt) : ''}`)}
         <div class="hh-toolbar">
-          <div class="hh-toolbar-group"><span class="section-title" style="margin-bottom:0;">Information Protection</span><span class="hh-badge hh-badge-neutral">${labels.length} labels</span></div>
+          <div class="hh-toolbar-group"><span class="hh-badge hh-badge-neutral">${labels.length} labels</span></div>
           <div class="hh-toolbar-group"><button class="hh-btn hh-btn-primary" id="ipSyncBtn" onclick="syncSensitivityLabels()">🔄 Sync Labels</button></div>
         </div>
-        <div class="section-sub">Microsoft Purview sensitivity labels (published taxonomy via Graph). Requires <strong>InformationProtectionPolicy.Read.All</strong> admin consent.${lastSync ? ' · Last sync ' + fmtDateTime(lastSync.runAt) : ''}</div>
         ${labels.length === 0
           ? '<div class="hh-state"><span>No labels synced yet — click Sync Labels. (Only published labels are returned by the API.)</span></div>'
           : `<div style="overflow-x:auto;"><table class="hh-table">
@@ -10595,26 +10595,39 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const recentReviews = [...dlpData.reviews].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt)).slice(0,5);
       const stale = dlpData.policies.filter(p => p.compliance === 'Stale').length;
 
+      // GenAI prompt-audit band — metadata only (prompt text/urlPath already stripped
+      // on import). Combines the GenAI queue + the active manual-import path.
+      const grecs = [...(gqData.records || []), ...(paData.records || [])];
+      const gg = grecs.map(r => ({
+        app: r.application || r.app_name || '',
+        cls: String(r.promptClassification || r.prompt_classification || '').toLowerCase(),
+        disp: (r.disposition && r.disposition.status) || '',
+        appStatus: String(r.applicationStatus || r.app_status || '').toLowerCase(),
+        pri: Number(r.priority_score || r.priorityScore || 0)
+      }));
+      const gAudited = gg.length;
+      const gFlagged = gg.filter(x => x.disp === 'flagged' || x.disp === 'escalated').length;
+      const gHigh = gg.filter(x => x.pri >= 70 || /phi|pii/.test(x.cls)).length;
+      const gUnsanct = new Set(gg.filter(x => x.appStatus.includes('unsanctioned')).map(x => x.app).filter(Boolean)).size;
+      const boardHead = (label, btn, page) => `<div style="display:flex;justify-content:space-between;align-items:center;margin:2px 0 10px;"><span style="font-family:var(--hh-font-accent);font-size:16px;font-weight:700;color:var(--hh-dark);">${label}</span><button class="hh-btn hh-btn-sm" onclick="showDlpPage('${page}')">${btn}</button></div>`;
+
       c.innerHTML = `
-        <div class="section-title">DLP Audit Dashboard</div>
-        <div class="section-sub">Zscaler ZIA Web DLP policy posture and review status.</div>
-        <div class="hh-grid hh-grid-4" style="margin-bottom:16px;">
-          <div class="hh-card stat-card stat-frost" style="cursor:pointer;" onclick="showDlpPage('dlp-policies')">
-            <div class="stat-label">Total Policies</div>
-            <div class="stat-value">${total}</div>
-          </div>
-          <div class="hh-card stat-card stat-warning" style="cursor:pointer;" onclick="showDlpPage('dlp-policies')">
-            <div class="stat-label">Needs Review</div>
-            <div class="stat-value">${needsReview}</div>
-          </div>
-          <div class="hh-card stat-card stat-mint">
-            <div class="stat-label">Compliant</div>
-            <div class="stat-value">${compliant}</div>
-          </div>
-          <div class="hh-card stat-card stat-danger" style="cursor:pointer;" onclick="showDlpPage('dlp-findings')">
-            <div class="stat-label">Open Findings</div>
-            <div class="stat-value">${openFindings}</div>
-          </div>
+        ${fwHeader('DLP audit', 'Dashboard', 'Zscaler AI/DLP prompt-audit queue and Web DLP policy governance.')}
+
+        ${boardHead('🤖 GenAI prompt audit', 'View queue →', 'dlp-genai-queue')}
+        <div class="fe-fw-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px;">
+          ${_fwKpi('Prompts audited', gAudited.toLocaleString(), 'var(--hh-frost)', 'Queue + manual import (metadata only)')}
+          ${_fwKpi('Flagged / escalated', gFlagged.toLocaleString(), 'var(--hh-danger-strong)', 'Need follow-up', 'var(--hh-danger-ink)')}
+          ${_fwKpi('High priority', gHigh.toLocaleString(), 'var(--hh-coral)', 'PHI/PII or high score', 'var(--hh-coral-ink)')}
+          ${_fwKpi('Unsanctioned apps', gUnsanct.toLocaleString(), 'var(--hh-violet)', 'Distinct AI services', 'var(--hh-violet-ink)')}
+        </div>
+
+        ${boardHead('🛡️ Web DLP policies', 'View policies →', 'dlp-policies')}
+        <div class="fe-fw-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px;">
+          ${_fwKpi('Total policies', total, 'var(--hh-frost)', `${aiCoverage} AI/GenAI app rules`)}
+          ${_fwKpi('Needs review', needsReview, 'var(--hh-amber)', `${total ? Math.round(needsReview / total * 100) : 0}% of policies`, 'var(--hh-amber)')}
+          ${_fwKpi('Block / Quarantine', blocking, 'var(--hh-coral)', 'Enforcing rules', 'var(--hh-coral-ink)')}
+          ${_fwKpi('Open findings', openFindings, 'var(--hh-danger-strong)', `${stale} stale policies`, 'var(--hh-danger-ink)')}
         </div>
         <div class="hh-grid hh-grid-2" style="margin-bottom:20px;">
           <div class="hh-card">
@@ -10670,8 +10683,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
       const filtered = _dlpPoliciesFiltered();
 
       c.innerHTML = `
-        <div class="section-title">DLP Policies</div>
-        <div class="section-sub">${dlpData.policies.length} policies from Zscaler ZIA Web DLP.</div>
+        ${fwHeader('DLP audit', 'DLP Policies', `${dlpData.policies.length} policies from Zscaler ZIA Web DLP.`)}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;align-items:center;">
           ${searchBox('dlpPoliciesSearchBox', dlpPoliciesFilter.search, 'Search…', v => `dlpPoliciesFilter.search=${v};renderDlpPoliciesPage(document.getElementById('dlpPageContent'))`, 220)}
           <select class="hh-select" style="width:160px;" onchange="dlpPoliciesFilter.compliance=this.value;renderDlpPoliciesPage(document.getElementById('dlpPageContent'))">
@@ -10791,7 +10803,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderDlpFindingsPage(c) {
       const findings = [...dlpData.findings].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
       const toolbar = `
-        <div class="section-title">DLP Findings</div>
+        ${fwHeader('DLP audit', 'DLP Findings')}
         <div style="margin-bottom:16px;display:flex;gap:6px;align-items:center;">
           <button class="hh-btn hh-btn-sm ${dlpFindingsView==='area'?'hh-btn-primary':''}" onclick="setDlpFindingsView('area')">By area</button>
           <button class="hh-btn hh-btn-sm ${dlpFindingsView==='flat'?'hh-btn-primary':''}" onclick="setDlpFindingsView('flat')">All</button>
@@ -10889,8 +10901,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderDlpReviewsPage(c) {
       const reviews = [...dlpData.reviews].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
       c.innerHTML = `
-        <div class="section-title">Review History</div>
-        <div class="section-sub">${reviews.length} review(s) on record.</div>
+        ${fwHeader('DLP audit', 'Review History', `${reviews.length} review(s) on record.`)}
         ${reviews.length === 0
           ? '<div class="hh-state"><span>No reviews yet. Use the Policies page to review and mark policies.</span></div>'
           : `<table class="hh-table">
@@ -10912,8 +10923,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
     function renderDlpSyncPage(c) {
       const history = [...dlpData.syncHistory].sort((a,b) => new Date(b.runAt)-new Date(a.runAt));
       c.innerHTML = `
-        <div class="section-title">Imports &amp; Sync</div>
-        <div class="section-sub">Pull DLP policies from Zscaler ZIA Web DLP API.</div>
+        ${fwHeader('DLP audit', 'Imports & Sync', 'Pull DLP policies from Zscaler ZIA Web DLP, sync Purview labels, and manage the GenAI queue.')}
         <div class="hh-card" style="margin-bottom:24px;">
           <div class="hh-card-header"><span class="hh-card-title">🔌 Zscaler ZIA DLP Sync</span></div>
           <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:16px;">
@@ -11068,7 +11078,7 @@ $out | ConvertTo-Json -Depth 6 | Out-File purview-export.json
 
     function renderDlpSettingsPage(c) {
       c.innerHTML = `
-        <div class="section-title">DLP Audit Settings</div>
+        ${fwHeader('DLP audit', 'Settings', 'Integration status and review cadence.')}
         <div class="hh-card" style="max-width:560px;">
           <div class="hh-card-header"><span class="hh-card-title">ZIA API Requirements</span></div>
           <p style="font-size:13px;color:var(--hh-text-light);margin-bottom:12px;">
