@@ -20,6 +20,6 @@
   },
   "navigationFallback": {
     "rewrite": "/index.html",
-    "exclude": ["/assets/*", "/api/*", "*.css", "*.js", "*.jpg", "*.jpeg", "*.png", "*.gif", "*.svg", "*.ico", "*.woff", "*.woff2", "*.ttf", "*.json"]
+    "exclude": ["/legacy/*", "/assets/*", "/api/*", "*.css", "*.js", "*.jpg", "*.jpeg", "*.png", "*.gif", "*.svg", "*.ico", "*.woff", "*.woff2", "*.ttf", "*.json"]
   }
 }
