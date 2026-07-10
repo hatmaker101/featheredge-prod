@@ -52,6 +52,9 @@ export default function VulnTable({ rows }: { rows: Vuln[] }) {
                   {v.title && (
                     <div style={{ color: 'var(--hh-text-light)', maxWidth: 280 }}>{v.title.slice(0, 100)}</div>
                   )}
+                  <div style={{ marginTop: 4 }}>
+                    <ExcludeButton v={v} />
+                  </div>
                 </td>
                 <td style={{ maxWidth: 180 }}>
                   {prods.length ? (
@@ -115,8 +118,7 @@ export default function VulnTable({ rows }: { rows: Vuln[] }) {
                     onClick={() => openMitigation(v.cveId)}
                   >
                     🔎
-                  </button>{' '}
-                  <ExcludeButton v={v} />
+                  </button>
                 </td>
               </tr>
             )

@@ -25,6 +25,7 @@ import {
   type VulnFilter,
 } from '../../lib/vulnerabilities'
 import { useVuln } from './vulnStore'
+import { ExcludeButton } from './VulnControls'
 import { StatusSelect, AssigneeSelect } from './VulnControls'
 import './vuln.css'
 
@@ -313,6 +314,7 @@ function VulnCard({ v }: { v: Vuln }) {
               ↗
             </a>
           )}
+          <ExcludeButton v={v} />
           {v.kev && (
             <span
               title={`In the CISA Known Exploited Vulnerabilities catalog — actively exploited in the wild${
