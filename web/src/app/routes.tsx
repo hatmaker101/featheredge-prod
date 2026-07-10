@@ -1,25 +1,40 @@
+import { lazy } from 'react'
 import { createHashRouter, Navigate, useParams } from 'react-router-dom'
 import AppShell from './AppShell'
 import Placeholder from '../pages/Placeholder'
 import { pageElement } from '../pages/registry'
-import {
-  FirewallIndex,
-  FirewallLayout,
-  FirewallPage,
-  FirewallRuleDetail,
-} from '../pages/firewall/FirewallRoutes'
-import { VulnIndex, VulnLayout, VulnPage } from '../pages/vulnerabilities/VulnRoutes'
-import {
-  IdentityGroupDetail,
-  IdentityIndex,
-  IdentityLayout,
-  IdentityPage,
-} from '../pages/identity/IdentityRoutes'
-import { DlpIndex, DlpLayout, DlpPage } from '../pages/dlp/DlpRoutes'
-import BoardUpdate from '../pages/board/BoardUpdate'
-import AdminPanel from '../pages/admin/AdminPanel'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
 import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
+
+/**
+ * Lazy route chunks: each product + the heavy single-page views load on demand
+ * (recharts/pptxgenjs/xlsx no longer ship in the initial bundle). A Suspense
+ * boundary around the shell's Outlet shows a spinner while a chunk downloads.
+ */
+type Mod = Record<string, React.ComponentType<unknown>>
+const lz = (loader: () => Promise<Mod>, key: string) =>
+  lazy(() => loader().then((m) => ({ default: m[key] })))
+
+const FW = () => import('../pages/firewall/FirewallRoutes')
+const FirewallLayout = lz(FW, 'FirewallLayout')
+const FirewallIndex = lz(FW, 'FirewallIndex')
+const FirewallPage = lz(FW, 'FirewallPage')
+const FirewallRuleDetail = lz(FW, 'FirewallRuleDetail')
+const VR = () => import('../pages/vulnerabilities/VulnRoutes')
+const VulnLayout = lz(VR, 'VulnLayout')
+const VulnIndex = lz(VR, 'VulnIndex')
+const VulnPage = lz(VR, 'VulnPage')
+const IR = () => import('../pages/identity/IdentityRoutes')
+const IdentityLayout = lz(IR, 'IdentityLayout')
+const IdentityIndex = lz(IR, 'IdentityIndex')
+const IdentityPage = lz(IR, 'IdentityPage')
+const IdentityGroupDetail = lz(IR, 'IdentityGroupDetail')
+const DR = () => import('../pages/dlp/DlpRoutes')
+const DlpLayout = lz(DR, 'DlpLayout')
+const DlpIndex = lz(DR, 'DlpIndex')
+const DlpPage = lz(DR, 'DlpPage')
+const BoardUpdate = lazy(() => import('../pages/board/BoardUpdate'))
+const AdminPanel = lazy(() => import('../pages/admin/AdminPanel'))
 
 /**
  * Routing. HashRouter (`#/product/page`) preserves the legacy `#product/subpage`

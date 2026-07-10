@@ -1,10 +1,20 @@
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { PRODUCTS, PRODUCT_BY_ID, restoredPage } from './nav'
 import { useCurrentUser } from '../lib/auth'
 import { useDarkMode } from '../lib/theme'
 import FEVault from './FEVault'
 import ErrorBoundary from '../components/ErrorBoundary'
+
+/** Fallback shown while a lazily-loaded route chunk downloads. */
+function PageLoading() {
+  return (
+    <div className="hh-state">
+      <div className="hh-spinner" />
+      <span>Loading…</span>
+    </div>
+  )
+}
 
 /** Where a top tab points: single-page products go to `/id`, multi-page to their restored sub-page. */
 function tabTarget(productId: string): string {
@@ -84,14 +94,18 @@ export default function AppShell() {
           </nav>
           <main className="hh-sidebar-content">
             <ErrorBoundary key={pathname}>
-              <Outlet />
+              <Suspense fallback={<PageLoading />}>
+                <Outlet />
+              </Suspense>
             </ErrorBoundary>
           </main>
         </div>
       ) : (
         <main className="hh-layout-single hh-sidebar-content">
           <ErrorBoundary key={pathname}>
-            <Outlet />
+            <Suspense fallback={<PageLoading />}>
+              <Outlet />
+            </Suspense>
           </ErrorBoundary>
         </main>
       )}
