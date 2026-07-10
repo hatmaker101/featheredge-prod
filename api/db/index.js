@@ -4313,8 +4313,11 @@ async function loadIdentity(container) {
   const base = (await loadStore(container, 'identity-data')) || { id: 'identity-data' };
   for (const s of IDENTITY_SHARDS) {
     const shard = await loadStore(container, s.blob);
-    if (shard && Array.isArray(shard[s.field])) base[s.field] = shard[s.field]; // shard authoritative
-    // else keep base[s.field] from the monolith (pre-migration self-adopt)
+    const shardArr = shard && Array.isArray(shard[s.field]) ? shard[s.field] : null;
+    const monoArr = Array.isArray(base[s.field]) ? base[s.field] : null;
+    // Prefer the shard, but NEVER let an empty shard shadow a populated monolith
+    // (protects against a bad/partial write; self-adopts before migration).
+    if (shardArr && (shardArr.length || !(monoArr && monoArr.length))) base[s.field] = shardArr;
   }
   return base;
 }
@@ -4334,14 +4337,16 @@ async function handleIdentityMigrate(context) {
   const { container, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
   try {
-    const base = await loadStore(container, 'identity-data');
-    if (!base) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: 0, note: 'no identity-data blob found' }) }; return; }
+    // Use loadIdentity (not raw loadStore) so we split from the FULL current
+    // state — recovering from the monolith if a shard is empty, and never
+    // overwriting a populated shard with empty.
+    const base = await loadIdentity(container);
     const counts = {};
     for (const s of IDENTITY_SHARDS) {
       await container.items.upsert({ id: s.blob, [s.field]: base[s.field] || [] });
       counts[s.field] = (base[s.field] || []).length;
     }
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: counts, note: 'shards written; identity-data left intact (trims on next sync/save)' }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: counts, note: 'shards written from full current state (recovering + non-destructive)' }) };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
