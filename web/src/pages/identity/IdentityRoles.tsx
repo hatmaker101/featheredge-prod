@@ -319,6 +319,25 @@ export default function IdentityRoles() {
           {markedCount > 0 && (
             <button className="hh-btn" style={{ background: '#b45309', color: '#fff' }} onClick={removalScript}>🧾 Removal Script ({markedCount})</button>
           )}
+          {markedCount > 0 && (
+            <button
+              className="hh-btn"
+              style={{ background: '#b45309', color: '#fff' }}
+              title="Expert-reviewed Azure Cloud Shell command to delete the marked role assignments"
+              onClick={() => {
+                const marked = roles.filter((r) => r.pendingRemoval)
+                q.openAzureRemoval(
+                  {
+                    kind: 'arm-roles',
+                    items: marked.map((r) => ({ id: r.assignmentId, label: r.principalName, detail: r.roleName })),
+                  },
+                  `Delete ${marked.length} Azure role assignment(s)`,
+                )
+              }}
+            >
+              ☁️ Azure command ({markedCount})
+            </button>
+          )}
           <SearchBox value={filter.search} placeholder="Search roles…" width={200} onSubmit={(v) => setFilter((f) => ({ ...f, search: v }))} />
           <select className="hh-select" style={{ width: 150 }} value={filter.compliance} onChange={(e) => setFilter((f) => ({ ...f, compliance: e.target.value }))}>
             <option value="">All compliance</option>

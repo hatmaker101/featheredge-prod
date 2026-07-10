@@ -77,6 +77,31 @@ export default function IdentityExternal() {
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={runSync}>
             {syncing ? '⏳ Syncing…' : '🔄 Sync Guests'}
           </button>
+          {(() => {
+            const flaggedForRemoval = accounts.filter((a) => (a.compliance || 'Needs Review') === 'Non-Compliant')
+            return flaggedForRemoval.length ? (
+              <button
+                className="hh-btn"
+                style={{ background: '#b45309', color: '#fff' }}
+                title="Expert-reviewed Azure Cloud Shell command to remove the flagged guest accounts"
+                onClick={() =>
+                  q.openAzureRemoval(
+                    {
+                      kind: 'external-guests',
+                      items: flaggedForRemoval.map((a) => ({
+                        id: a.accountId,
+                        label: a.displayName,
+                        detail: a.userPrincipalName || a.mail,
+                      })),
+                    },
+                    `Remove ${flaggedForRemoval.length} flagged guest account(s)`,
+                  )
+                }
+              >
+                ☁️ Azure removal ({flaggedForRemoval.length})
+              </button>
+            ) : null
+          })()}
           <ExportMenu viewCount={filtered.length} allCount={accounts.length} onExport={(scope) => exportExternalCsv(scope, accounts, filtered, q.data.reviews)} />
           <SearchBox value={filter.search} placeholder="Search guests…" width={200} onSubmit={(v) => setFilter((f) => ({ ...f, search: v }))} />
           <select className="hh-select" style={{ width: 150 }} value={filter.compliance} onChange={(e) => setFilter((f) => ({ ...f, compliance: e.target.value }))}>
