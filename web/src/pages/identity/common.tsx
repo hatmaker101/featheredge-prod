@@ -1,6 +1,40 @@
 import { useIdentity } from './identityStore'
+import type { RemovalRequest } from '../../lib/azureRemoval'
 
 export const EYEBROW = 'Identity audit'
+
+/**
+ * Always-visible "generate Azure Cloud Shell removal command" button. Disabled
+ * (with a hint) when nothing is marked for removal, so the action is
+ * discoverable even at zero. Used across groups / roles / dir-roles / external.
+ */
+export function AzureRemovalButton({
+  request,
+  title,
+  label = 'Azure removal',
+}: {
+  request: RemovalRequest
+  title: string
+  label?: string
+}) {
+  const { openAzureRemoval } = useIdentity()
+  const n = request.items.length
+  return (
+    <button
+      className="hh-btn"
+      disabled={n === 0}
+      style={n ? { background: '#b45309', color: '#fff' } : {}}
+      title={
+        n
+          ? 'Generate an expert-reviewed Azure Cloud Shell command to remove the marked principals'
+          : 'Mark one or more principals for removal (⨯ Remove) to enable'
+      }
+      onClick={() => openAzureRemoval(request, title)}
+    >
+      ☁️ {label} ({n})
+    </button>
+  )
+}
 
 /** Shared 3-state gate: isError BEFORE isPending. Returns null when data is ready. */
 export function LoadGate() {

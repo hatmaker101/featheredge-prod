@@ -9,7 +9,7 @@ import {
   riskBadgeClass,
   type GroupMember,
 } from '../../lib/identity'
-import { LoadGate } from './common'
+import { AzureRemovalButton, LoadGate } from './common'
 import { useIdentity } from './identityStore'
 
 function statePill(state?: string) {
@@ -238,29 +238,17 @@ export default function IdentityGroupDetail() {
           <button className="hh-btn" disabled={ticketing} onClick={pushTicket} title="Create a FreshService ticket with the full member roster">
             {ticketing ? '⏳…' : '📤 FreshService'}
           </button>
-          {(() => {
-            const flagged = (g.members || []).filter((m) => (g.memberStates || {})[m.id] === 'remove')
-            return flagged.length ? (
-              <button
-                className="hh-btn"
-                style={{ background: '#b45309', color: '#fff' }}
-                title="Generate an expert-reviewed Azure Cloud Shell command to remove the flagged members"
-                onClick={() =>
-                  q.openAzureRemoval(
-                    {
-                      kind: 'group-members',
-                      groupId: g.groupId,
-                      groupName: g.displayName,
-                      items: flagged.map((m) => ({ id: m.id, label: m.displayName, detail: m.upn || m.mail })),
-                    },
-                    `Remove ${flagged.length} member(s) from “${g.displayName}”`,
-                  )
-                }
-              >
-                ☁️ Azure removal ({flagged.length})
-              </button>
-            ) : null
-          })()}
+          <AzureRemovalButton
+            request={{
+              kind: 'group-members',
+              groupId: g.groupId,
+              groupName: g.displayName,
+              items: (g.members || [])
+                .filter((m) => (g.memberStates || {})[m.id] === 'remove')
+                .map((m) => ({ id: m.id, label: m.displayName, detail: m.upn || m.mail })),
+            }}
+            title={`Remove flagged member(s) from “${g.displayName}”`}
+          />
         </div>
       </div>
 
