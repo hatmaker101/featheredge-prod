@@ -3052,6 +3052,14 @@ const VULN_RECORD_TYPE = 'vuln';
 const VULN_META_ID = 'vulnerability-meta';
 const vulnDocId = (cveId) => 'vuln:' + cveId;
 
+// Upsert many items with bounded concurrency — sequential awaits blow the
+// ~45s SWA function timeout once there are a few hundred CVEs.
+async function upsertMany(container, docs, concurrency = 25) {
+  for (let i = 0; i < docs.length; i += concurrency) {
+    await Promise.all(docs.slice(i, i + concurrency).map((d) => container.items.upsert(d)));
+  }
+}
+
 // Load the working `store` shape from per-record docs + meta. Falls back to the
 // legacy whole blob on first run (so an un-migrated tenant self-adopts on the
 // next sync — reading an oversized item is fine; only writing it fails).
@@ -3075,9 +3083,10 @@ async function loadVulnStore(container) {
 // Persist the store: per-CVE docs + meta (authoritative), plus a best-effort
 // trimmed legacy blob (sample hosts stripped so it fits under the item cap).
 async function persistVulnStore(container, store) {
-  for (const v of store.vulns) {
-    await container.items.upsert({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v });
-  }
+  await upsertMany(
+    container,
+    store.vulns.filter((v) => v && v.cveId).map((v) => ({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v })),
+  );
   await container.items.upsert({ id: VULN_META_ID, type: 'vuln-meta', config: store.config || {}, history: store.history || [], syncHistory: store.syncHistory || [] });
   try {
     const legacyVulns = store.vulns.map(v => { const { sampleHosts, ...rest } = v; return rest; });
@@ -3100,10 +3109,10 @@ async function handleVulnMigrate(context) {
       context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: 0, note: 'no legacy vulnerability-data blob found' }) };
       return;
     }
-    let n = 0;
-    for (const v of legacy.vulns) { if (v && v.cveId) { await container.items.upsert({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v }); n++; } }
+    const docs = legacy.vulns.filter((v) => v && v.cveId).map((v) => ({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v }));
+    await upsertMany(container, docs);
     await container.items.upsert({ id: VULN_META_ID, type: 'vuln-meta', config: legacy.config || {}, history: legacy.history || [], syncHistory: legacy.syncHistory || [] });
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: n, meta: true, note: 'legacy blob left intact (non-destructive)' }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: docs.length, meta: true, note: 'legacy blob left intact (non-destructive)' }) };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
