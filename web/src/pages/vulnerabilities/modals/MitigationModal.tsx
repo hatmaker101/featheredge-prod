@@ -382,6 +382,16 @@ function ScriptBlock({
       >
         {state.script}
       </pre>
+      <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--hh-text-light)', lineHeight: 1.5 }}>
+        <strong>Deploy in Tanium:</strong> download the <code>.ps1</code> → create a Package and{' '}
+        <strong>upload the file</strong> → set the package command line to{' '}
+        <code>
+          powershell.exe -ExecutionPolicy Bypass -NoProfile -File remediate-
+          {cveId.replace(/[^A-Za-z0-9-]/g, '')}.ps1
+        </code>{' '}
+        (also shown at the top of the script) → target a small <strong>pilot group</strong>, verify, then roll out.
+        The next Tanium scan clears the CVE and FeatherEdge moves it to <em>Tanium Resolved – Pending</em> → closed.
+      </div>
     </>
   )
 }
