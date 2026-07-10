@@ -3415,6 +3415,36 @@ Respond with ONLY minified JSON, no markdown, no preamble:
   } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
 }
 
+// ---- Azure removal command — Microsoft Azure expert review -------------------
+// We build the Cloud Shell command deterministically on the client (correct
+// az/Graph shapes per flagged principal); this runs an independent Azure
+// identity-admin expert review that can annotate/correct it and flag risk.
+// POST { kind, command }.
+async function handleAzureRemovalReview(context, req) {
+  const body = req.body || {};
+  const kind = String(body.kind || '').trim();
+  const command = String(body.command || '');
+  if (!command) { context.res = { status: 400, body: JSON.stringify({ error: 'command required' }) }; return; }
+  try {
+    const prompt = `You are a senior Microsoft Azure identity-administration expert reviewing an Azure Cloud Shell (bash + Azure CLI) command block that a security team will PASTE INTO AZURE CLOUD SHELL to remove principals flagged during an access review (kind: ${kind || 'unknown'} — e.g. group members, role assignments, or guest accounts).
+Independently review the command block below for: correct az CLI syntax and resource identifiers; correct scope/target; DESTRUCTIVE-SAFETY (irreversibility, blast radius, whether disabling/soft-delete is safer than hard delete for guest accounts); idempotency and error handling; and any missing confirmation or verification step. Produce a corrected, paste-ready version (keep it Cloud Shell bash, preserve the per-principal comments, add a safety confirmation prompt if warranted, and keep it copy-paste runnable).
+COMMAND BLOCK:
+${command}
+Respond with ONLY minified JSON, no markdown, no preamble:
+{"command":"<corrected, paste-ready Cloud Shell command block>","review":"2-6 '- ' bullet points: what you checked, what you changed, residual risk/caveats","verdict":"ok"|"caution"}`;
+    const r = await callClaude(prompt, 1500);
+    if (r.skipped) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, reviewed: false, review: 'Expert review off — set ANTHROPIC_API_KEY to enable.', verdict: 'unreviewed' }) }; return; }
+    if (r.error) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, reviewed: false, review: 'Expert review failed (' + r.error + ') — showing the generated command.', verdict: 'caution' }) }; return; }
+    let parsed = null;
+    try { parsed = JSON.parse(_stripFences(r.text || '')); } catch (e) { /* unstructured */ }
+    if (parsed && parsed.command) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: r.model, command: String(parsed.command), reviewed: true, review: parsed.review || '', verdict: parsed.verdict || 'ok', generatedAt: new Date().toISOString() }) };
+    } else {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, reviewed: false, review: 'Expert review returned unstructured output — showing the generated command. Review manually before running.', verdict: 'caution' }) };
+    }
+  } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
+}
+
 // ---- AI-drafted Tanium remediation script ------------------------------------
 // We own the Tanium package boilerplate (deterministic + correct) and let Claude
 // fill ONLY the remediation body, so the preamble/exit-code contract is never
@@ -5061,6 +5091,11 @@ module.exports = async function (context, req) {
       }
       if (action === 'cisa-kev') {
         await handleCisaKev(context);
+        return;
+      }
+      if (action === 'azure-removal-review') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: JSON.stringify({ error: 'azure-removal-review requires POST' }) }; return; }
+        await handleAzureRemovalReview(context, req);
         return;
       }
       if (action === 'vuln-exclusion') {

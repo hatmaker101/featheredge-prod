@@ -14,6 +14,7 @@ import {
   type IdentityData,
 } from '../../lib/identity'
 import IdentityModals from './modals/IdentityModals'
+import type { RemovalRequest } from '../../lib/azureRemoval'
 
 /** Finding-modal init — mirrors the many legacy entry points. */
 export interface FindingInit {
@@ -37,6 +38,7 @@ export type IdentityModal =
   | { kind: 'review'; subject: 'group' | 'guest' | 'app'; id: string }
   | { kind: 'finding'; init: FindingInit }
   | { kind: 'roleRemoval'; script: string; count: number }
+  | { kind: 'azureRemoval'; request: RemovalRequest; title: string }
   | null
 
 interface IdentityCtx {
@@ -55,6 +57,7 @@ interface IdentityCtx {
   openReview: (subject: 'group' | 'guest' | 'app', id: string) => void
   openFinding: (init?: FindingInit) => void
   openRoleRemoval: (script: string, count: number) => void
+  openAzureRemoval: (request: RemovalRequest, title: string) => void
   close: () => void
 }
 
@@ -141,6 +144,7 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
       openReview: (subject, id) => setModal({ kind: 'review', subject, id }),
       openFinding: (init) => setModal({ kind: 'finding', init: init ?? {} }),
       openRoleRemoval: (script, count) => setModal({ kind: 'roleRemoval', script, count }),
+      openAzureRemoval: (request, title) => setModal({ kind: 'azureRemoval', request, title }),
       close: () => setModal(null),
     }),
     [data, q.isPending, q.isError, userEmail, save, reload, runAutoSync, toast, modal],
