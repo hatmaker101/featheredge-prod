@@ -63,6 +63,18 @@ export interface Vuln {
   kevRansomware?: boolean
   pendingSince?: string
   taniumGoneAt?: string
+  /** Time-boxed exclusion/exemption. Suppresses SLA + hides from the open list until the date. */
+  excludedUntil?: string
+  exclusionReason?: string
+  exclusionRiskScore?: string
+  exclusionText?: string
+  excludedAt?: string
+  excludedBy?: string
+}
+
+/** True while a CVE has an active (future-dated) exclusion. */
+export function isExcluded(v: Vuln): boolean {
+  return !!v.excludedUntil && new Date(v.excludedUntil).getTime() > Date.now()
 }
 
 export interface TeamMember {
@@ -273,6 +285,8 @@ const CLOSED_STATUSES = new Set<string>([
 ])
 
 export function vulnSla(v: Vuln, config: VulnConfig): SlaStatus {
+  // An active exclusion suppresses the SLA clock everywhere (filters, exec, alerts).
+  if (isExcluded(v)) return { state: 'closed' }
   if (CLOSED_STATUSES.has(v.status)) return { state: 'closed' }
   const due = vulnSlaDue(v, config)
   if (due == null) return { state: 'none' }
@@ -305,6 +319,12 @@ export interface SlaBadge {
 }
 
 export function slaBadge(v: Vuln, config: VulnConfig): SlaBadge | null {
+  if (isExcluded(v))
+    return {
+      cls: 'hh-badge-neutral',
+      label: `Excluded → ${fmtDate(v.excludedUntil)}`,
+      title: v.exclusionReason ? `Excluded: ${v.exclusionReason}` : 'Time-boxed exclusion',
+    }
   const s = vulnSla(v, config)
   const dueTxt = s.due != null ? fmtDate(new Date(s.due).toISOString()) : ''
   if (s.state === 'breach')
@@ -487,9 +507,16 @@ export function filterVulns(data: VulnData, filter: VulnFilter, kev: KevSets | n
   return (data.vulns || [])
     .map((v) => withKev(v, kev))
     .filter((v) => {
-      if (f.status === 'open' && !vulnIsOpen(v)) return false
-      if (f.status === 'resolved' && vulnIsOpen(v)) return false
-      if (f.status && f.status !== 'open' && f.status !== 'resolved' && v.status !== f.status) return false
+      if (f.status === 'excluded') {
+        if (!isExcluded(v)) return false
+      } else if (f.status === 'open') {
+        // Active exclusions are suppressed from the default open view.
+        if (!vulnIsOpen(v) || isExcluded(v)) return false
+      } else if (f.status === 'resolved') {
+        if (vulnIsOpen(v)) return false
+      } else if (f.status) {
+        if (v.status !== f.status) return false
+      }
       if (f.severity && v.severity !== f.severity) return false
       if (f.assignee === '__unassigned__' && v.assigned) return false
       if (f.assignee && f.assignee !== '__unassigned__' && (v.assigned || '').toLowerCase() !== f.assignee.toLowerCase())

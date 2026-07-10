@@ -7,7 +7,7 @@ import {
   type Vuln,
 } from '../../lib/vulnerabilities'
 import { useVuln } from './vulnStore'
-import { StatusSelect, AssigneeSelect } from './VulnControls'
+import { StatusSelect, AssigneeSelect, ExcludeButton } from './VulnControls'
 
 /** CVE table (used on the SLA page). Rows are pre-filtered/sorted by the caller. */
 export default function VulnTable({ rows }: { rows: Vuln[] }) {
@@ -115,7 +115,8 @@ export default function VulnTable({ rows }: { rows: Vuln[] }) {
                     onClick={() => openMitigation(v.cveId)}
                   >
                     🔎
-                  </button>
+                  </button>{' '}
+                  <ExcludeButton v={v} />
                 </td>
               </tr>
             )

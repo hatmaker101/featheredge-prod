@@ -29,6 +29,7 @@ export default function IdentityGroupDetail() {
   const q = useIdentity()
   const { groupId = '' } = useParams()
   const [loading, setLoading] = useState(false)
+  const [ticketing, setTicketing] = useState(false)
 
   const gate = LoadGate()
   if (gate) return gate
@@ -73,6 +74,55 @@ export default function IdentityGroupDetail() {
       q.toast('Failed to load members: ' + (e as Error).message)
     } finally {
       setLoading(false)
+    }
+  }
+
+  // Push a FreshService ticket for this group with its full member roster
+  // (display name + UPN). Requires members to be loaded first.
+  const pushTicket = async () => {
+    const members = g.members || []
+    if (!members.length) {
+      q.toast('Load members first, then push the ticket')
+      return
+    }
+    setTicketing(true)
+    q.toast('Creating FreshService ticket…')
+    try {
+      const roster = members
+        .map((m) => `- ${m.displayName || '(no name)'}  <${m.upn || m.mail || m.id}>${m.type ? ' [' + m.type + ']' : ''}`)
+        .join('\n')
+      const owners = (g.owners || []).map((o) => `- ${o.displayName}${o.mail ? ' <' + o.mail + '>' : ''}`).join('\n')
+      const description =
+        `Security group review: ${g.displayName}\n` +
+        `Type: ${[g.securityEnabled ? 'Security' : '', g.isM365 ? 'M365' : ''].filter(Boolean).join(' / ') || '—'}\n` +
+        `Members: ${members.length} · Owners: ${(g.owners || []).length} · Compliance: ${g.compliance || 'Needs Review'}\n\n` +
+        `Owners:\n${owners || '(none)'}\n\n` +
+        `Members (display name / UPN):\n${roster}`
+      const payload = await callAction<{ id?: string | number; url?: string; error?: string }>('freshservice-ticket', {
+        body: {
+          findingId: g.groupId,
+          subject: `[Security Group] ${g.displayName} — access review`,
+          description,
+          recommendation: 'Review group membership; remove any accounts without a current business justification.',
+          risk: 'Medium',
+          product: 'Identity',
+          entity: g.displayName,
+          requesterEmail: q.userEmail,
+        },
+      })
+      if (payload.error) throw new Error(payload.error)
+      await q.save((d) => {
+        const gg = d.groups.find((x) => x.groupId === groupId)
+        if (gg) {
+          ;(gg as unknown as { ticketId?: unknown; ticketUrl?: unknown }).ticketId = payload.id
+          ;(gg as unknown as { ticketId?: unknown; ticketUrl?: unknown }).ticketUrl = payload.url
+        }
+      })
+      q.toast('FreshService ticket #' + payload.id + ' created')
+    } catch (e) {
+      q.toast('Ticket failed — ' + (e as Error).message)
+    } finally {
+      setTicketing(false)
     }
   }
 
@@ -185,6 +235,9 @@ export default function IdentityGroupDetail() {
           <span className={`hh-badge ${complianceClass(comp)}`}>{comp}</span>
           <button className="hh-btn hh-btn-primary" onClick={() => q.openReview('group', g.groupId)}>📋 Review Group</button>
           <button className="hh-btn" onClick={() => q.openFinding({ subjectMode: 'group', groupId: g.groupId })}>🔍 Raise Finding</button>
+          <button className="hh-btn" disabled={ticketing} onClick={pushTicket} title="Create a FreshService ticket with the full member roster">
+            {ticketing ? '⏳…' : '📤 FreshService'}
+          </button>
         </div>
       </div>
 
