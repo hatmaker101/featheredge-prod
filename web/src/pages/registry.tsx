@@ -1,16 +1,17 @@
 /**
  * Registry of ported pages for the GENERIC product routes, keyed by
- * `product/page` (single-page products keyed by just `product`). Products
- * with their own route subtree + provider (firewall, vulnerabilities,
- * identity, dlp) are wired directly in routes.tsx and are not listed here.
- * Routes render the registered component, or Placeholder if not yet ported.
+ * `product/page` (single-page products keyed by just `product`). Products with
+ * their own route subtree + provider (firewall, vulnerabilities, identity, dlp)
+ * are wired directly in routes.tsx. All entries are lazy so these views (and
+ * their heavy deps — recharts, xlsx) load on demand behind the shell's Suspense.
  */
-import type { ReactElement } from 'react'
-import ExecDashboard from './exec/ExecDashboard'
-import WorkQueue from './myqueue/WorkQueue'
-import ActivityLog from './activity/ActivityLog'
-import SyncHealth from './health/SyncHealth'
-import Reports from './reports/Reports'
+import { lazy, type ReactElement } from 'react'
+
+const ExecDashboard = lazy(() => import('./exec/ExecDashboard'))
+const WorkQueue = lazy(() => import('./myqueue/WorkQueue'))
+const ActivityLog = lazy(() => import('./activity/ActivityLog'))
+const SyncHealth = lazy(() => import('./health/SyncHealth'))
+const Reports = lazy(() => import('./reports/Reports'))
 
 const REGISTRY: Record<string, ReactElement> = {
   exec: <ExecDashboard />,
