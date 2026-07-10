@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Modal from '../../../components/ui/Modal'
 import { callAction } from '../../../lib/api'
 import { fmtDate, isExcluded } from '../../../lib/vulnerabilities'
@@ -22,15 +22,37 @@ function defaultUntil(): string {
 const riskCls = (r?: string) =>
   r === 'Critical' || r === 'High' ? 'hh-badge-danger' : r === 'Medium' ? 'hh-badge-warning' : 'hh-badge-info'
 
+// The backend does these in sequence; we surface them so the user sees what
+// Claude is doing rather than a bare spinner.
+const ASSESS_STEPS = [
+  '🔎 Fetching CVE details from NVD…',
+  '🛡️ Checking the CISA KEV (known-exploited) catalog…',
+  '🤖 Claude is weighing your reason against the CVE to score residual risk…',
+  '📝 Drafting the paste-ready Tanium exemption text…',
+]
+
 export default function ExclusionModal({ cveId }: { cveId: string }) {
   const { data, save, close, toast, userEmail } = useVuln()
   const v = data.vulns.find((x) => x.cveId === cveId)
   const [until, setUntil] = useState(v?.excludedUntil?.slice(0, 10) || defaultUntil())
   const [reason, setReason] = useState(v?.exclusionReason || '')
   const [assessing, setAssessing] = useState(false)
+  const [step, setStep] = useState(0)
   const [a, setA] = useState<Assessment | null>(
     v?.exclusionText ? { riskScore: v.exclusionRiskScore, exemptionText: v.exclusionText } : null,
   )
+
+  // Advance the status message while the (single) request runs so the user sees
+  // what's happening. The last step holds until the response lands.
+  useEffect(() => {
+    if (!assessing) return
+    setStep(0)
+    const iv = window.setInterval(
+      () => setStep((s) => Math.min(s + 1, ASSESS_STEPS.length - 1)),
+      2600,
+    )
+    return () => window.clearInterval(iv)
+  }, [assessing])
 
   if (!v) return null
   const active = isExcluded(v)
@@ -41,7 +63,6 @@ export default function ExclusionModal({ cveId }: { cveId: string }) {
       return
     }
     setAssessing(true)
-    toast('🤖 Assessing exclusion risk…')
     try {
       const res = await callAction<Assessment>('vuln-exclusion', {
         body: { cve: cveId, reason: reason.trim(), product: (v.products || []).join(', ') },
@@ -143,9 +164,32 @@ export default function ExclusionModal({ cveId }: { cveId: string }) {
         />
         <div style={{ marginTop: 6 }}>
           <button className="hh-btn hh-btn-sm" onClick={assess} disabled={assessing}>
-            {assessing ? '🤖 Assessing…' : '🤖 Assess risk & draft exemption'}
+            {assessing ? '🤖 Working…' : a ? '🤖 Re-assess' : '🤖 Assess risk & draft exemption'}
           </button>
         </div>
+        {assessing && (
+          <div
+            style={{
+              marginTop: 10,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '10px 12px',
+              background: 'var(--hh-frost-50)',
+              border: '1px solid var(--hh-border-blue)',
+              borderRadius: 8,
+              fontSize: 13,
+            }}
+          >
+            <div className="hh-spinner" style={{ width: 18, height: 18, marginBottom: 0, borderWidth: 2 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ color: 'var(--hh-text)' }}>{ASSESS_STEPS[step]}</div>
+              <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 2 }}>
+                Step {step + 1} of {ASSESS_STEPS.length} · this usually takes ~10–20s
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {a && !a.error && !a.skipped && (
