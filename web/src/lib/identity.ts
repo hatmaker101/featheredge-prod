@@ -9,6 +9,14 @@ import { downloadCsv, csvDate, type ExportScope } from './csv'
 
 export const ID_BLOB = 'identity-data.json'
 export const ID_MEMBERS_BLOB = 'identity-roles-members.json'
+// The four largest/growing collections live in their own blobs so identity-data
+// stays well under the 2 MB Cosmos item cap. Field name → blob name.
+export const ID_SHARD_BLOBS = {
+  riskDetections: 'identity-riskdetections.json',
+  roles: 'identity-arm-roles.json',
+  memberAccounts: 'identity-member-accounts.json',
+  apps: 'identity-apps.json',
+} as const
 
 /* ---------------- types ---------------- */
 
@@ -346,6 +354,11 @@ function normalize(d: IdentityData): IdentityData {
 export function useIdentityData() {
   const main = useBlob<IdentityData>(ID_BLOB)
   const members = useBlob<MembersMap>(ID_MEMBERS_BLOB)
+  // The four big/growing collections live in their own blobs (2 MB-cap fix).
+  const risk = useBlob<{ riskDetections?: RiskDetection[] }>(ID_SHARD_BLOBS.riskDetections)
+  const armRoles = useBlob<{ roles?: RoleAssignment[] }>(ID_SHARD_BLOBS.roles)
+  const memberAcc = useBlob<{ memberAccounts?: MemberAccount[] }>(ID_SHARD_BLOBS.memberAccounts)
+  const appsB = useBlob<{ apps?: AppRegistration[] }>(ID_SHARD_BLOBS.apps)
   const data = useMemo<IdentityData | undefined>(() => {
     if (main.data === undefined) return undefined
     const d = main.data === null ? emptyIdentityData() : normalize(main.data)
@@ -353,26 +366,58 @@ export function useIdentityData() {
     if (map && Object.keys(map).length) {
       for (const role of d.directoryRoles) if (map[role.roleId]) role.members = map[role.roleId]
     }
+    // Shard-authoritative-with-fallback: use the shard blob's collection when
+    // present, else keep the monolith copy (self-adopt before migration).
+    if (risk.data && Array.isArray(risk.data.riskDetections)) d.riskDetections = risk.data.riskDetections
+    if (armRoles.data && Array.isArray(armRoles.data.roles)) d.roles = armRoles.data.roles
+    if (memberAcc.data && Array.isArray(memberAcc.data.memberAccounts)) d.memberAccounts = memberAcc.data.memberAccounts
+    if (appsB.data && Array.isArray(appsB.data.apps)) d.apps = appsB.data.apps
     return d
-  }, [main.data, members.data])
-  // BOTH blobs must be folded into the gate: save() rewrites the members blob on
-  // every save, so rendering/saving while members is still pending or errored
-  // would persist an EMPTY members map over good data. (members===null = genuinely
-  // absent, which is fine.)
+  }, [main.data, members.data, risk.data, armRoles.data, memberAcc.data, appsB.data])
+  // Fold every blob into the gate: save() rewrites all of them, so rendering/
+  // saving while any is pending or errored could persist empty over good data.
   return {
     data,
-    isPending: main.isPending || members.isPending,
-    isError: main.isError || members.isError,
+    isPending:
+      main.isPending ||
+      members.isPending ||
+      risk.isPending ||
+      armRoles.isPending ||
+      memberAcc.isPending ||
+      appsB.isPending,
+    isError:
+      main.isError || members.isError || risk.isError || armRoles.isError || memberAcc.isError || appsB.isError,
   }
 }
 
-/** Split the full in-memory draft into the two persisted blobs. */
-export function splitForSave(draft: IdentityData): { main: IdentityData; membersMap: MembersMap } {
+export interface IdentityShards {
+  riskDetections: RiskDetection[]
+  roles: RoleAssignment[]
+  memberAccounts: MemberAccount[]
+  apps: AppRegistration[]
+}
+
+/**
+ * Split the full in-memory draft into its persisted blobs: the trimmed main
+ * blob, the role-members map, and the four sharded collections. The sharded
+ * collections are REMOVED from main so identity-data stays under the 2 MB cap.
+ */
+export function splitForSave(draft: IdentityData): {
+  main: IdentityData
+  membersMap: MembersMap
+  shards: IdentityShards
+} {
   const membersMap: MembersMap = {}
   for (const r of draft.directoryRoles || []) {
     if (r.members && r.members.length) membersMap[r.roleId] = r.members
   }
-  const main: IdentityData = {
+  const shards: IdentityShards = {
+    riskDetections: draft.riskDetections || [],
+    roles: draft.roles || [],
+    memberAccounts: draft.memberAccounts || [],
+    apps: draft.apps || [],
+  }
+  const full: IdentityData = {
     ...draft,
     groups: (draft.groups || []).map((g) => {
       const { members: _m, owners: _o, ...rest } = g
@@ -383,7 +428,9 @@ export function splitForSave(draft: IdentityData): { main: IdentityData; members
       return { ...rest, memberCount: r.memberCount ?? (members || []).length } as DirectoryRole
     }),
   }
-  return { main, membersMap }
+  // Strip the sharded collections out of the main blob.
+  const { riskDetections: _rd, roles: _ro, memberAccounts: _ma, apps: _ap, ...mainRest } = full
+  return { main: mainRest as IdentityData, membersMap, shards }
 }
 
 export function nextIdFindingNumber(config: IdentityConfig): string {

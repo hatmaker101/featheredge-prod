@@ -7,6 +7,7 @@ import { useToast } from '../../components/ToastProvider'
 import {
   ID_BLOB,
   ID_MEMBERS_BLOB,
+  ID_SHARD_BLOBS,
   emptyIdentityData,
   splitForSave,
   useIdentityData,
@@ -79,11 +80,15 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
     async (mutator: (draft: IdentityData) => void) => {
       const draft: IdentityData = structuredClone(q.data ?? emptyIdentityData())
       mutator(draft)
-      const { main, membersMap } = splitForSave(draft)
-      // Members first, then main: if either write fails we throw before the
-      // caches are touched, so both blobs stay on their last consistent state
-      // rather than half-updating (or persisting an empty members map).
+      const { main, membersMap, shards } = splitForSave(draft)
+      // Shards + members first, then the trimmed main last: if any write fails
+      // we throw before caches are touched, so the blobs stay on their last
+      // consistent state rather than half-updating.
       try {
+        await saveBlob(ID_SHARD_BLOBS.riskDetections, { riskDetections: shards.riskDetections })
+        await saveBlob(ID_SHARD_BLOBS.roles, { roles: shards.roles })
+        await saveBlob(ID_SHARD_BLOBS.memberAccounts, { memberAccounts: shards.memberAccounts })
+        await saveBlob(ID_SHARD_BLOBS.apps, { apps: shards.apps })
         await saveBlob(ID_MEMBERS_BLOB, membersMap)
         await saveBlob(ID_BLOB, main)
       } catch {
@@ -91,18 +96,23 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
         throw new Error('save-failed')
       }
       // Keep the FULL draft (with members/owners) in cache so the current
-      // session still sees them; reload rehydrates from the two blobs.
+      // session still sees everything; reload rehydrates from the blobs.
       qc.setQueryData(blobKey(ID_BLOB), draft)
       qc.setQueryData(blobKey(ID_MEMBERS_BLOB), membersMap)
+      qc.setQueryData(blobKey(ID_SHARD_BLOBS.riskDetections), { riskDetections: shards.riskDetections })
+      qc.setQueryData(blobKey(ID_SHARD_BLOBS.roles), { roles: shards.roles })
+      qc.setQueryData(blobKey(ID_SHARD_BLOBS.memberAccounts), { memberAccounts: shards.memberAccounts })
+      qc.setQueryData(blobKey(ID_SHARD_BLOBS.apps), { apps: shards.apps })
     },
     [q.data, qc, toast],
   )
 
   const reload = useCallback(async () => {
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: blobKey(ID_BLOB) }),
-      qc.invalidateQueries({ queryKey: blobKey(ID_MEMBERS_BLOB) }),
-    ])
+    await Promise.all(
+      [ID_BLOB, ID_MEMBERS_BLOB, ...Object.values(ID_SHARD_BLOBS)].map((b) =>
+        qc.invalidateQueries({ queryKey: blobKey(b) }),
+      ),
+    )
   }, [qc])
 
   const runAutoSync = useCallback(
