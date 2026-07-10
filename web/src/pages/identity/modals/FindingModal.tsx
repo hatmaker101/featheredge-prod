@@ -7,7 +7,17 @@ import { useIdentity, type FindingInit } from '../identityStore'
 export default function FindingModal({ init }: { init: FindingInit }) {
   const { data, save, close, toast, userEmail } = useIdentity()
   const existing = init.editId ? data.findings.find((f) => f.id === init.editId) : undefined
-  const mode = init.subjectMode ?? 'group'
+  // On edit, the edit entry point supplies no subjectMode/linkage — derive both
+  // from the existing record so a non-group finding isn't stripped to "Ungrouped".
+  const mode =
+    init.subjectMode ??
+    (existing?.assignmentId
+      ? 'role'
+      : existing?.accountId
+        ? 'guest'
+        : existing?.appId
+          ? 'app'
+          : 'group')
 
   const [groupId, setGroupId] = useState(init.groupId || existing?.groupId || '')
   const [risk, setRisk] = useState(init.risk || existing?.risk || 'Medium')
@@ -23,13 +33,17 @@ export default function FindingModal({ init }: { init: FindingInit }) {
       return
     }
     const now = new Date().toISOString()
-    const assignmentId = init.assignmentId || ''
-    const accountId = init.accountId || ''
-    const appId = init.appId || ''
+    // Preserve linkage from the existing record on edit (init has none there).
+    const assignmentId = init.assignmentId || existing?.assignmentId || ''
+    const accountId = init.accountId || existing?.accountId || ''
+    const appId = init.appId || existing?.appId || ''
+    // memberState re-stamping only on creation (init provides these); on edit the
+    // state is already set and existing.memberId is preserved by Object.assign.
     const dirMemberId = init.dirMemberId || ''
     const groupMemberId = init.groupMemberId || ''
     const g = data.groups.find((x) => x.groupId === groupId)
-    const groupName = mode === 'group' ? (g ? g.displayName : groupId) : init.subjectLabel || ''
+    const groupName =
+      mode === 'group' ? (g ? g.displayName : groupId) : init.subjectLabel || existing?.groupName || ''
 
     await save((d) => {
       const fields: Partial<Finding> = {
@@ -136,7 +150,7 @@ export default function FindingModal({ init }: { init: FindingInit }) {
           </select>
         ) : (
           <div style={{ padding: '7px 10px', background: 'var(--surface-3)', border: '1px solid var(--hh-border)', borderRadius: 6, fontSize: 13, color: 'var(--hh-dark)' }}>
-            {init.subjectLabel}
+            {init.subjectLabel || existing?.groupName}
           </div>
         )}
       </div>

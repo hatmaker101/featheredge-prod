@@ -44,14 +44,16 @@ export default function Reports() {
   const [quarter, setQuarter] = useState(Math.floor(now0.getMonth() / 3) + 1)
   const [format, setFormat] = useState<Format>('pdf')
 
-  // safeLoad 3-state — check isError before isPending. Identity is optional (may be absent).
-  if (fw.isError)
+  // safeLoad 3-state — check isError before isPending. Identity feeds SOC2/HIPAA/
+  // Identity reports, so a transient identity error must NOT silently render as
+  // "no identity data" on a compliance document — treat it as an error too.
+  if (fw.isError || id.isError)
     return (
       <div className="hh-state">
         <p>Couldn’t load report data (temporary). Your data is safe — refresh to retry.</p>
       </div>
     )
-  if (fw.isPending)
+  if (fw.isPending || id.isPending)
     return (
       <div className="hh-state">
         <div className="hh-spinner" />

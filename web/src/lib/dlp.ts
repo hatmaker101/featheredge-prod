@@ -484,6 +484,9 @@ export function mergeDlpPolicies(
   userEmail: string,
 ): DlpMergeResult {
   const now = new Date().toISOString()
+  // Drop rows with no ruleId — otherwise they'd match a stored policy whose
+  // ruleId is also undefined (wrong-target update) and pollute the stale set.
+  incoming = incoming.filter((r) => r.ruleId)
   const incomingIds = new Set(incoming.map((r) => r.ruleId))
   let added = 0
   let updated = 0

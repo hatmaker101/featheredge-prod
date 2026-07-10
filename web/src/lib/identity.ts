@@ -355,7 +355,15 @@ export function useIdentityData() {
     }
     return d
   }, [main.data, members.data])
-  return { data, isPending: main.isPending, isError: main.isError }
+  // BOTH blobs must be folded into the gate: save() rewrites the members blob on
+  // every save, so rendering/saving while members is still pending or errored
+  // would persist an EMPTY members map over good data. (members===null = genuinely
+  // absent, which is fine.)
+  return {
+    data,
+    isPending: main.isPending || members.isPending,
+    isError: main.isError || members.isError,
+  }
 }
 
 /** Split the full in-memory draft into the two persisted blobs. */

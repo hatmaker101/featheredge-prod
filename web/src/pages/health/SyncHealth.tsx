@@ -108,7 +108,11 @@ export default function SyncHealth() {
   const clearSyncErrors = async () => {
     if (!window.confirm('Clear the sync error log?')) return
     const draft = structuredClone(world.activity || { events: [] })
-    draft.events = (draft.events || []).filter((e) => e.action !== 'Sync error')
+    // Match recentSyncErrors(): it counts both 'Sync error' and 'Sync incomplete…',
+    // so clear both or the badge stays > 0.
+    draft.events = (draft.events || []).filter(
+      (e) => e.action !== 'Sync error' && !(e.action || '').startsWith('Sync incomplete'),
+    )
     try {
       await saveActivity.mutateAsync(draft)
       toast('Sync error log cleared')

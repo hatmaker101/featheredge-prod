@@ -45,6 +45,22 @@ export default function DlpSettings() {
     q.toast('DLP data cleared')
   }
 
+  // Gate the destructive actions on load state — never let a delete run against
+  // empty (pending/error) data (safeLoad contract).
+  if (q.dlpState.isError)
+    return (
+      <div className="hh-state">
+        <p>Couldn’t load DLP data (temporary). Your data is safe — refresh to retry.</p>
+      </div>
+    )
+  if (q.dlpState.isPending)
+    return (
+      <div className="hh-state">
+        <div className="hh-spinner" />
+        <span>Loading DLP data…</span>
+      </div>
+    )
+
   return (
     <>
       <PageHeader eyebrow="DLP audit" title="Settings" sub="Integration status and review cadence." />

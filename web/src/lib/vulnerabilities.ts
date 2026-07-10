@@ -2,6 +2,7 @@
  * Vulnerabilities domain model + helpers, ported from index.html.
  * Blob: vulnerability-data.json (Tanium Comply CVE tracking + business-day SLA).
  */
+import { useMemo } from 'react'
 import { useBlob, useRecords } from './hooks'
 import { downloadCsv, csvDate, type ExportScope } from './csv'
 
@@ -157,14 +158,18 @@ export function useVulnData() {
 
   const isError = recs.isError || meta.isError
   const isPending = recs.isPending || meta.isPending
-  const vulns = (recs.data || []).map((d) => d.v).filter(Boolean)
-  const m = meta.data && meta.data !== null ? meta.data : undefined
-  const data = normalize({
-    vulns,
-    config: (m?.config as VulnConfig) || ({} as VulnConfig),
-    history: m?.history || [],
-    syncHistory: m?.syncHistory || [],
-  })
+  // Memoize so `data` keeps a stable reference across renders (was a fresh
+  // object every render → churned every vuln consumer + the store's save closure).
+  const data = useMemo(() => {
+    const vulns = (recs.data || []).map((d) => d.v).filter(Boolean)
+    const m = meta.data && meta.data !== null ? meta.data : undefined
+    return normalize({
+      vulns,
+      config: (m?.config as VulnConfig) || ({} as VulnConfig),
+      history: m?.history || [],
+      syncHistory: m?.syncHistory || [],
+    })
+  }, [recs.data, meta.data])
 
   const refetch = () => {
     recs.refetch()

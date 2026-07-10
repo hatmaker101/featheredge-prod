@@ -80,21 +80,20 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
       const draft: IdentityData = structuredClone(q.data ?? emptyIdentityData())
       mutator(draft)
       const { main, membersMap } = splitForSave(draft)
+      // Members first, then main: if either write fails we throw before the
+      // caches are touched, so both blobs stay on their last consistent state
+      // rather than half-updating (or persisting an empty members map).
       try {
+        await saveBlob(ID_MEMBERS_BLOB, membersMap)
         await saveBlob(ID_BLOB, main)
       } catch {
-        toast('Failed to save identity data')
+        toast('Failed to save identity data — nothing was persisted. Try again.')
         throw new Error('save-failed')
       }
       // Keep the FULL draft (with members/owners) in cache so the current
       // session still sees them; reload rehydrates from the two blobs.
       qc.setQueryData(blobKey(ID_BLOB), draft)
-      try {
-        await saveBlob(ID_MEMBERS_BLOB, membersMap)
-        qc.setQueryData(blobKey(ID_MEMBERS_BLOB), membersMap)
-      } catch {
-        toast('⚠ Role members did not save — change detection needs this. Try again.')
-      }
+      qc.setQueryData(blobKey(ID_MEMBERS_BLOB), membersMap)
     },
     [q.data, qc, toast],
   )

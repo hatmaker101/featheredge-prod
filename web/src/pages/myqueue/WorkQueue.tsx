@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useSaveBlob } from '../../lib/hooks'
+import { useQueryClient } from '@tanstack/react-query'
+import { recordsKey, useSaveBlob } from '../../lib/hooks'
+import { upsertRecord } from '../../lib/api'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
 import {
@@ -88,18 +90,13 @@ export default function WorkQueue() {
   const [slaFilter, setSlaFilter] = useState('')
   const [sel, setSel] = useState<string | null>(null)
 
+  const qc = useQueryClient()
   const saveFirewall = useSaveBlob<World['firewall']>('firewall-data.json')
   const saveIdentity = useSaveBlob<World['identity']>('identity-data.json')
   const saveDlp = useSaveBlob<World['dlp']>('dlp-data.json')
-  const saveVuln = useSaveBlob<World['vuln']>('vulnerability-data.json')
+  // Vulnerabilities are NOT a blob — they persist as per-CVE records (see below).
   const saverFor = (product: string) =>
-    product === 'Firewall'
-      ? saveFirewall
-      : product === 'Identity'
-        ? saveIdentity
-        : product === 'DLP'
-          ? saveDlp
-          : saveVuln
+    product === 'Firewall' ? saveFirewall : product === 'Identity' ? saveIdentity : saveDlp
 
   // TODO(parity): "Sync ticket statuses" — the bi-directional Freshservice sweep
   // (fs-ticket-status per ticket, auto-resolving closed tickets across all four
@@ -161,7 +158,14 @@ export default function WorkQueue() {
     }
     mutate(rec)
     try {
-      await saverFor(selected.product).mutateAsync(draft as never)
+      if (selected.kind === 'Vulnerability') {
+        // Authoritative store is per-CVE records, NOT the legacy blob — upsert
+        // the single doc and refresh so the Vuln product sees the change.
+        await upsertRecord({ id: `vuln:${rec.cveId as string}`, type: 'vuln', v: rec })
+        await qc.invalidateQueries({ queryKey: recordsKey('vuln') })
+      } else {
+        await saverFor(selected.product).mutateAsync(draft as never)
+      }
       toast(okMsg)
     } catch {
       toast('Save failed (temporary) — try again')

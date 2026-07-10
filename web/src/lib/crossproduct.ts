@@ -145,28 +145,44 @@ export interface World {
   taniumReports?: Record<string, number | undefined> | null
 }
 
-import { useBlob } from './hooks'
+import { useBlob, useRecords } from './hooks'
 
 /**
  * Load every blob the cross-product views read and assemble a {@link World}.
  * Preserves the safeLoad 3-state contract PER BLOB: a transient error on one
  * blob leaves its slot null but does NOT block the others — callers render what
  * loaded. `loading` is true only while nothing has resolved yet.
+ *
+ * Vulnerabilities are read from the AUTHORITATIVE per-CVE record store
+ * (+ vulnerability-meta), NOT the best-effort/trimmed legacy vulnerability-data
+ * blob — so exec/queue/health rollups match the Vulnerabilities product.
  */
 export function useWorld(): { world: World; loading: boolean; anyError: boolean } {
   const firewall = useBlob<FirewallData>('firewall-data.json')
   const identity = useBlob<IdentityData>('identity-data.json')
   const dlp = useBlob<DlpData>('dlp-data.json')
-  const vuln = useBlob<VulnData>('vulnerability-data.json')
+  const vulnRecs = useRecords<{ id: string; type: string; v: Vuln }>('vuln')
+  const vulnMeta = useBlob<{ config?: VulnData['config']; history?: VulnData['history']; syncHistory?: SyncRun[] }>(
+    'vulnerability-meta.json',
+  )
   const patch = useBlob<PatchData>('patch-data.json')
   const activity = useBlob<ActivityData>('activity-log.json')
   const posture = useBlob<PostureData>('posture-history.json')
-  const queries = [firewall, identity, dlp, vuln, patch, activity, posture]
+  const queries = [firewall, identity, dlp, vulnRecs, vulnMeta, patch, activity, posture]
+  const vuln: VulnData | null =
+    vulnRecs.data || vulnMeta.data
+      ? {
+          vulns: (vulnRecs.data || []).map((d) => d.v).filter(Boolean),
+          config: vulnMeta.data?.config,
+          history: vulnMeta.data?.history,
+          syncHistory: vulnMeta.data?.syncHistory,
+        }
+      : null
   const world: World = {
     firewall: firewall.data ?? null,
     identity: identity.data ?? null,
     dlp: dlp.data ?? null,
-    vuln: vuln.data ?? null,
+    vuln,
     patch: patch.data ?? null,
     activity: activity.data ?? null,
     posture: posture.data ?? null,

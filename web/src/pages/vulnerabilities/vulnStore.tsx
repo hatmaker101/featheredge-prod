@@ -97,17 +97,16 @@ export function VulnProvider({ children }: { children: React.ReactNode }) {
       const draft: VulnData = structuredClone(prev)
       mutator(draft)
       try {
-        const prevByCve = new Map(prev.vulns.map((v) => [v.cveId, v]))
+        const prevByCve = new Map(prev.vulns.filter((v) => v.cveId).map((v) => [v.cveId, v]))
         const draftCves = new Set(draft.vulns.map((v) => v.cveId))
-        for (const v of draft.vulns) {
-          const before = prevByCve.get(v.cveId)
-          if (!before || JSON.stringify(before) !== JSON.stringify(v)) {
-            await upsertRecord<VulnDoc>({ id: vulnDocId(v.cveId), type: 'vuln', v })
-          }
-        }
-        for (const v of prev.vulns) {
-          if (!draftCves.has(v.cveId)) await deleteRecord(vulnDocId(v.cveId))
-        }
+        // Only the CVEs this save actually changed/removed (empty cveId skipped —
+        // it can't have a stable doc id).
+        const changed = draft.vulns.filter(
+          (v) => v.cveId && JSON.stringify(prevByCve.get(v.cveId)) !== JSON.stringify(v),
+        )
+        const removed = prev.vulns.filter((v) => v.cveId && !draftCves.has(v.cveId)).map((v) => v.cveId)
+        for (const v of changed) await upsertRecord<VulnDoc>({ id: vulnDocId(v.cveId), type: 'vuln', v })
+        for (const cve of removed) await deleteRecord(vulnDocId(cve))
         const metaChanged =
           JSON.stringify([prev.config, prev.history, prev.syncHistory]) !==
           JSON.stringify([draft.config, draft.history, draft.syncHistory])
@@ -118,12 +117,15 @@ export function VulnProvider({ children }: { children: React.ReactNode }) {
           syncHistory: draft.syncHistory,
         }
         if (metaChanged) await upsertRecord<VulnMeta>(meta)
-        // Reflect immediately in the caches useVulnData reads from.
-        qc.setQueryData(
-          recordsKey(VULN_RECORD_TYPE),
-          draft.vulns.map((v) => ({ id: vulnDocId(v.cveId), type: 'vuln', v })),
-        )
-        qc.setQueryData(blobKey(`${VULN_META_ID}.json`), meta)
+        // Patch ONLY changed/removed docs into the live cache (functional updater)
+        // so a concurrent save to a different CVE isn't reverted by a stale snapshot.
+        qc.setQueryData<VulnDoc[]>(recordsKey(VULN_RECORD_TYPE), (old) => {
+          const map = new Map((old || []).map((d) => [d.id, d]))
+          for (const v of changed) map.set(vulnDocId(v.cveId), { id: vulnDocId(v.cveId), type: 'vuln', v })
+          for (const cve of removed) map.delete(vulnDocId(cve))
+          return [...map.values()]
+        })
+        if (metaChanged) qc.setQueryData(blobKey(`${VULN_META_ID}.json`), meta)
       } catch {
         toast('Save failed (temporary) — your changes were not persisted. Try again.')
         throw new Error('save-failed')

@@ -80,8 +80,15 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
 
   const userEmail = user?.email ?? 'local-user'
 
+  // Never save while a blob is still loading or in a transient error: the
+  // normalizers collapse those states to empty, so an unguarded save would
+  // persist an EMPTY blob over real data (safeLoad contract).
   const saveDlp = useCallback(
     async (mutator: (draft: DlpData) => void) => {
+      if (dlpQ.isPending || dlpQ.isError) {
+        toast('Still loading — not saved. Try again in a moment.')
+        throw new Error('not-loaded')
+      }
       const draft = structuredClone(dlpQ.data ?? emptyDlpData())
       mutator(draft)
       try {
@@ -91,11 +98,15 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
         throw new Error('save-failed')
       }
     },
-    [dlpQ.data, saveDlpBlob, toast],
+    [dlpQ.data, dlpQ.isPending, dlpQ.isError, saveDlpBlob, toast],
   )
 
   const saveIp = useCallback(
     async (mutator: (draft: IpData) => void) => {
+      if (ipQ.isPending || ipQ.isError) {
+        toast('Still loading — not saved. Try again in a moment.')
+        throw new Error('not-loaded')
+      }
       const draft = structuredClone(ipQ.data ?? emptyIpData())
       mutator(draft)
       try {
@@ -105,11 +116,15 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
         throw new Error('save-failed')
       }
     },
-    [ipQ.data, saveIpBlob, toast],
+    [ipQ.data, ipQ.isPending, ipQ.isError, saveIpBlob, toast],
   )
 
   const saveGq = useCallback(
     async (mutator: (draft: GenAiData) => void) => {
+      if (gqQ.isPending || gqQ.isError) {
+        toast('Still loading — not saved. Try again in a moment.')
+        throw new Error('not-loaded')
+      }
       const draft = structuredClone(gqQ.data ?? emptyGenAiData())
       mutator(draft)
       try {
@@ -119,11 +134,15 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
         throw new Error('save-failed')
       }
     },
-    [gqQ.data, saveGqBlob, toast],
+    [gqQ.data, gqQ.isPending, gqQ.isError, saveGqBlob, toast],
   )
 
   const savePa = useCallback(
     async (mutator: (draft: GenAiData) => void) => {
+      if (paQ.isPending || paQ.isError) {
+        toast('Still loading — not saved. Try again in a moment.')
+        throw new Error('not-loaded')
+      }
       const draft = structuredClone(paQ.data ?? emptyGenAiData())
       mutator(draft)
       try {
@@ -133,7 +152,7 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
         throw new Error('save-failed')
       }
     },
-    [paQ.data, savePaBlob, toast],
+    [paQ.data, paQ.isPending, paQ.isError, savePaBlob, toast],
   )
 
   const value = useMemo<DlpCtx>(
