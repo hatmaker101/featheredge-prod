@@ -171,7 +171,7 @@ export default function TeamWorklist() {
     <div>
       <div className="hh-card" style={{ marginBottom: 16 }}>
         <div className="hh-card-header">
-          <span className="hh-card-title">👥 Add to the team worklist</span>
+          <span className="hh-card-title">🧰 Add to Tech Debt</span>
           <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
             {openCount} open · {wipCount} in progress
           </span>
@@ -215,7 +215,7 @@ export default function TeamWorklist() {
       {q.isPending ? (
         <div className="hh-state">
           <div className="hh-spinner" />
-          <span>Loading team worklist…</span>
+          <span>Loading tech debt…</span>
         </div>
       ) : shown.length === 0 ? (
         <div className="hh-card">

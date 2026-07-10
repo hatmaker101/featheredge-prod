@@ -127,7 +127,7 @@ export default function WorkQueue() {
         🗂️ Triage Queue
       </button>
       <button className={`hh-btn hh-btn-sm ${tab === 'worklist' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('worklist')}>
-        👥 Team Worklist
+        🧰 Tech Debt
       </button>
     </div>
   )
