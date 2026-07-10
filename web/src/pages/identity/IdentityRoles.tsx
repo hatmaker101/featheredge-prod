@@ -20,7 +20,7 @@ import {
   type RoleAssignment,
   type RolesFilter,
 } from '../../lib/identity'
-import { EYEBROW, LoadGate, OutcomeBadge, ReviewStatusBadge, SortHeader } from './common'
+import { AzureRemovalButton, EYEBROW, LoadGate, OutcomeBadge, ReviewStatusBadge, SortHeader } from './common'
 import { useIdentity } from './identityStore'
 
 export default function IdentityRoles() {
@@ -319,25 +319,28 @@ export default function IdentityRoles() {
           {markedCount > 0 && (
             <button className="hh-btn" style={{ background: '#b45309', color: '#fff' }} onClick={removalScript}>🧾 Removal Script ({markedCount})</button>
           )}
-          {markedCount > 0 && (
-            <button
-              className="hh-btn"
-              style={{ background: '#b45309', color: '#fff' }}
-              title="Expert-reviewed Azure Cloud Shell command to delete the marked role assignments"
-              onClick={() => {
-                const marked = roles.filter((r) => r.pendingRemoval)
-                q.openAzureRemoval(
-                  {
-                    kind: 'arm-roles',
-                    items: marked.map((r) => ({ id: r.assignmentId, label: r.principalName, detail: r.roleName })),
-                  },
-                  `Delete ${marked.length} Azure role assignment(s)`,
-                )
-              }}
-            >
-              ☁️ Azure command ({markedCount})
-            </button>
-          )}
+          <AzureRemovalButton
+            request={{
+              kind: 'arm-roles',
+              items: roles
+                .filter((r) => r.pendingRemoval)
+                .map((r) => ({ id: r.assignmentId, label: r.principalName, detail: r.roleName })),
+            }}
+            title="Delete marked Azure role assignment(s)"
+            label="Azure command"
+          />
+          <AzureRemovalButton
+            request={{
+              kind: 'dir-role-members',
+              items: directoryRoles.flatMap((dr) =>
+                (dr.members || [])
+                  .filter((m) => (dr.memberStates || {})[m.id] === 'remove')
+                  .map((m) => ({ id: m.id, roleId: dr.roleId, label: m.displayName || m.upn || m.id, detail: dr.roleName })),
+              ),
+            }}
+            title="Remove flagged directory-role member(s)"
+            label="Dir-role removal"
+          />
           <SearchBox value={filter.search} placeholder="Search roles…" width={200} onSubmit={(v) => setFilter((f) => ({ ...f, search: v }))} />
           <select className="hh-select" style={{ width: 150 }} value={filter.compliance} onChange={(e) => setFilter((f) => ({ ...f, compliance: e.target.value }))}>
             <option value="">All compliance</option>

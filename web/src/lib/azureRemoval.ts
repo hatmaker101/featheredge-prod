@@ -6,7 +6,7 @@
  * Shell. Bash + Azure CLI (Cloud Shell default).
  */
 
-export type RemovalKind = 'group-members' | 'arm-roles' | 'external-guests'
+export type RemovalKind = 'group-members' | 'arm-roles' | 'external-guests' | 'dir-role-members'
 
 export interface RemovalItem {
   /** az resource identifier used by the command (member-id / assignment id / user id) */
@@ -15,6 +15,8 @@ export interface RemovalItem {
   label: string
   /** secondary detail (UPN / role name / scope) */
   detail?: string
+  /** directory role object id (dir-role-members only) */
+  roleId?: string
 }
 
 export interface RemovalRequest {
@@ -62,6 +64,16 @@ export function buildRemovalCommand(req: RemovalRequest): string {
       lines.push(`# ${it.label}${it.detail ? ' — ' + it.detail : ''}`)
       lines.push(`echo "Deleting role assignment for ${esc(it.label)}..."`)
       lines.push(`az role assignment delete --ids "${esc(it.id)}"`)
+      lines.push('')
+    }
+  } else if (kind === 'dir-role-members') {
+    lines.push(header('Remove members from Entra directory roles', items.length))
+    for (const it of items) {
+      // Single-quoted URL so the literal $ref isn't treated as a bash variable.
+      const url = `https://graph.microsoft.com/v1.0/directoryRoles/${it.roleId || ''}/members/${it.id}/$ref`
+      lines.push(`# ${it.label}${it.detail ? ' — ' + it.detail : ''}`)
+      lines.push(`echo "Removing ${esc(it.label)} from directory role..."`)
+      lines.push(`az rest --method DELETE --url '${url}'`)
       lines.push('')
     }
   } else if (kind === 'external-guests') {
