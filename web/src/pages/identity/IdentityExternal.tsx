@@ -46,6 +46,23 @@ export default function IdentityExternal() {
     }
   }
 
+  // Explicit mark-for-removal (mirrors Azure Roles) — drives the Azure removal command.
+  const toggleRemoval = async (accountId: string) => {
+    const a = accounts.find((x) => x.accountId === accountId)
+    if (!a) return
+    const wasMarked = !!a.pendingRemoval
+    const now = new Date().toISOString()
+    await q.save((d) => {
+      const acc = d.externalAccounts.find((x) => x.accountId === accountId)
+      if (!acc) return
+      acc.pendingRemoval = !acc.pendingRemoval
+      acc.lastReviewedAt = now
+      acc.lastReviewedBy = q.userEmail
+      if (acc.pendingRemoval) acc.compliance = 'Non-Compliant'
+    })
+    q.toast(wasMarked ? 'Removal mark cleared' : `Marked for removal: ${a.displayName}`)
+  }
+
   const flag = (accountId: string) => {
     const a = accounts.find((x) => x.accountId === accountId)
     if (!a) return
@@ -78,7 +95,9 @@ export default function IdentityExternal() {
             {syncing ? '⏳ Syncing…' : '🔄 Sync Guests'}
           </button>
           {(() => {
-            const flaggedForRemoval = accounts.filter((a) => (a.compliance || 'Needs Review') === 'Non-Compliant')
+            const flaggedForRemoval = accounts.filter(
+              (a) => a.pendingRemoval || (a.compliance || 'Needs Review') === 'Non-Compliant',
+            )
             return flaggedForRemoval.length ? (
               <button
                 className="hh-btn"
@@ -199,7 +218,14 @@ export default function IdentityExternal() {
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <button className="hh-btn hh-btn-sm" onClick={() => q.openReview('guest', a.accountId)}>Review</button>{' '}
-                      <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => flag(a.accountId)}>Flag</button>
+                      <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => flag(a.accountId)}>⚑ Flag</button>{' '}
+                      <button
+                        className="hh-btn hh-btn-sm"
+                        style={a.pendingRemoval ? { background: '#b45309', color: '#fff' } : {}}
+                        onClick={() => toggleRemoval(a.accountId)}
+                      >
+                        {a.pendingRemoval ? '✓ Marked' : '⨯ Remove'}
+                      </button>
                     </td>
                   </tr>
                 )

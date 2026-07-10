@@ -166,6 +166,7 @@ export interface ExternalAccount {
   compliance?: string
   lastReviewedAt?: string
   lastReviewedBy?: string
+  pendingRemoval?: boolean
 }
 
 export interface AppRegistration {
