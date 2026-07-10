@@ -3942,7 +3942,7 @@ async function handleReviewDigest(context, req) {
   try {
     const { container, error } = getContainers();
     if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
-    const idData = await loadStore(container, 'identity-data');
+    const idData = await loadIdentity(container);
     const { overdue, comingDue, cadence } = computePrivRoleDue(idData || {});
     const force = req.query.test === '1';
     if (!overdue.length && !comingDue.length && !force) {
@@ -4294,12 +4294,65 @@ async function autoSyncIdentityRisk(store, now, container) {
   return { total: (store.riskyUsers || []).length, detections: (store.riskDetections || []).length, high: high.length, errors: (errors || []).length };
 }
 
+/* ============================================================
+   IDENTITY SHARDED STORAGE — keep identity-data under the 2 MB item cap
+   by storing the four largest/growing collections in their own blobs.
+   loadIdentity() reassembles the full store; persistIdentity() writes the
+   shards + a trimmed identity-data. Any reader needing the full store uses
+   loadIdentity. Self-adopts: reads fall back to the monolith copy until a
+   sync/save has written the shards.
+   ============================================================ */
+const IDENTITY_SHARDS = [
+  { blob: 'identity-riskdetections', field: 'riskDetections' },
+  { blob: 'identity-arm-roles', field: 'roles' },
+  { blob: 'identity-member-accounts', field: 'memberAccounts' },
+  { blob: 'identity-apps', field: 'apps' },
+];
+
+async function loadIdentity(container) {
+  const base = (await loadStore(container, 'identity-data')) || { id: 'identity-data' };
+  for (const s of IDENTITY_SHARDS) {
+    const shard = await loadStore(container, s.blob);
+    if (shard && Array.isArray(shard[s.field])) base[s.field] = shard[s.field]; // shard authoritative
+    // else keep base[s.field] from the monolith (pre-migration self-adopt)
+  }
+  return base;
+}
+
+async function persistIdentity(container, store) {
+  for (const s of IDENTITY_SHARDS) {
+    await container.items.upsert({ id: s.blob, [s.field]: store[s.field] || [] });
+  }
+  const trimmed = { ...store, id: 'identity-data' };
+  for (const s of IDENTITY_SHARDS) delete trimmed[s.field];
+  await container.items.upsert(trimmed);
+}
+
+// Non-destructive, idempotent split of the identity-data monolith into the
+// shard blobs. Leaves identity-data intact (it trims on the next sync/save).
+async function handleIdentityMigrate(context) {
+  const { container, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  try {
+    const base = await loadStore(container, 'identity-data');
+    if (!base) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: 0, note: 'no identity-data blob found' }) }; return; }
+    const counts = {};
+    for (const s of IDENTITY_SHARDS) {
+      await container.items.upsert({ id: s.blob, [s.field]: base[s.field] || [] });
+      counts[s.field] = (base[s.field] || []).length;
+    }
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: counts, note: 'shards written; identity-data left intact (trims on next sync/save)' }) };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 async function handleIdentityAutoSync(context, req) {
   const which = (req.query.which || '').toLowerCase();
   const { container, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
   try {
-    const store = (await loadStore(container, 'identity-data')) || { id: 'identity-data' };
+    const store = await loadIdentity(container);
     store.id = 'identity-data';
     for (const k of ['groups', 'roles', 'directoryRoles', 'externalAccounts', 'apps', 'caPolicies', 'memberAccounts', 'riskyUsers', 'riskDetections', 'syncHistory', 'rolesyncHistory', 'reviews', 'roleReviews', 'findings']) store[k] = store[k] || [];
     const now = new Date().toISOString();
@@ -4315,7 +4368,7 @@ async function handleIdentityAutoSync(context, req) {
     // Cap syncHistory so the doc stays small
     if (store.syncHistory.length > 500) store.syncHistory = store.syncHistory.slice(-500);
     if (store.rolesyncHistory.length > 500) store.rolesyncHistory = store.rolesyncHistory.slice(-500);
-    await container.items.upsert(store);
+    await persistIdentity(container, store);
     context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ which, ...result }) };
   } catch (e) {
     context.log.error('identity-auto-sync (' + which + ') failed:', e.message);
@@ -4506,7 +4559,7 @@ function handleTokenStatus(context) {
 async function handleStorageCheck(context) {
   const { container, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
-  const ids = ['firewall-data', 'identity-data', 'identity-roles-members', 'dlp-data', 'vulnerability-data', 'patch-data', 'purview-labels', 'genai-audit-queue', 'genai-manual-import', 'activity-log', 'posture-history'];
+  const ids = ['firewall-data', 'identity-data', 'identity-roles-members', 'identity-riskdetections', 'identity-arm-roles', 'identity-member-accounts', 'identity-apps', 'dlp-data', 'vulnerability-data', 'vulnerability-meta', 'patch-data', 'purview-labels', 'genai-audit-queue', 'genai-manual-import', 'activity-log', 'posture-history'];
   const THRESHOLD_KB = 1536; // 1.5 MB
   const sizes = [];
   for (const id of ids) {
@@ -4794,11 +4847,11 @@ async function handleVantaPush(context, req) {
       csvContent = generateFirewallCsv(data || {});
       filename   = `firewall-review-${date}.csv`;
     } else if (type === 'azure-roles') {
-      const data = await loadStore(target, 'identity-data');
+      const data = await loadIdentity(target);
       csvContent = generateAzureRolesCsv(data || {});
       filename   = `azure-roles-review-${date}.csv`;
     } else {
-      const data = await loadStore(target, 'identity-data');
+      const data = await loadIdentity(target);
       csvContent = generateSecurityGroupsCsv(data || {});
       filename   = `security-groups-review-${date}.csv`;
     }
@@ -5021,6 +5074,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'entity-alert') {
         await handleEntityAlert(context, req);
+        return;
+      }
+      if (action === 'identity-migrate') {
+        await handleIdentityMigrate(context);
         return;
       }
       if (action === 'identity-auto-sync') {
