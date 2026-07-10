@@ -4,6 +4,7 @@ import { PRODUCTS, PRODUCT_BY_ID, restoredPage } from './nav'
 import { useCurrentUser } from '../lib/auth'
 import { useDarkMode } from '../lib/theme'
 import FEVault from './FEVault'
+import ErrorBoundary from '../components/ErrorBoundary'
 
 /** Where a top tab points: single-page products go to `/id`, multi-page to their restored sub-page. */
 function tabTarget(productId: string): string {
@@ -82,12 +83,16 @@ export default function AppShell() {
             </div>
           </nav>
           <main className="hh-sidebar-content">
-            <Outlet />
+            <ErrorBoundary key={pathname}>
+              <Outlet />
+            </ErrorBoundary>
           </main>
         </div>
       ) : (
         <main className="hh-layout-single hh-sidebar-content">
-          <Outlet />
+          <ErrorBoundary key={pathname}>
+            <Outlet />
+          </ErrorBoundary>
         </main>
       )}
     </>
