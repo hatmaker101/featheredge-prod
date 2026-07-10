@@ -17,6 +17,7 @@ import {
 } from '../pages/identity/IdentityRoutes'
 import { DlpIndex, DlpLayout, DlpPage } from '../pages/dlp/DlpRoutes'
 import BoardUpdate from '../pages/board/BoardUpdate'
+import AdminPanel from '../pages/admin/AdminPanel'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
 import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
 
@@ -111,6 +112,7 @@ export const router = createHashRouter([
         ],
       },
       { path: 'board', element: <BoardUpdate /> },
+      { path: 'admin', element: <AdminPanel /> },
       { path: ':product', element: <ProductIndex /> },
       { path: ':product/:page', element: <PageRoute /> },
       { path: '*', element: <Navigate to="/" replace /> },

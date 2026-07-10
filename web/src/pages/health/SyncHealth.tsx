@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import PageHeader from '../../components/PageHeader'
 import Kpi from '../../components/Kpi'
 import { useAction, useSaveBlob } from '../../lib/hooks'
@@ -144,6 +145,9 @@ export default function SyncHealth() {
           title="Sync Health"
           sub="Integration connectivity, data freshness, credential expiry and storage headroom."
         />
+        <Link className="hh-btn" to="/admin" style={{ marginBottom: 18 }}>
+          🔧 Admin / Storage
+        </Link>
         <button className="hh-btn" onClick={() => status.refetch()} style={{ marginBottom: 18 }}>
           🔄 Refresh
         </button>

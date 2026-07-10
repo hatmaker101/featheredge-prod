@@ -23,6 +23,8 @@ import {
   type ExpoCategory,
   type PostureSnapshot,
 } from '../../lib/crossproduct'
+import VulnTrends from '../vulnerabilities/VulnTrends'
+import type { VulnHistoryPoint } from '../../lib/vulnerabilities'
 
 /* ─── shared bits ─── */
 const eyebrow: React.CSSProperties = { fontFamily: 'var(--hh-font-heading)', fontWeight: 600, textTransform: 'uppercase' }
@@ -581,12 +583,12 @@ export default function ExecDashboard() {
           </table>
         </div>
 
+        {/* Vulnerability Trends — history from vuln-meta (range-selectable line chart). */}
+        <VulnTrends history={(world.vuln?.history || []) as unknown as VulnHistoryPoint[]} />
+
         {/* Endpoint security (Tanium) — patch tile.
             TODO(parity): BitLocker % + AppLocker-blocks tiles need the `tanium-reports`
-            blob (not in this port's blob set); only the live patch tile is shown.
-            TODO(parity): the dedicated Vulnerability Trends line chart (range selector +
-            multi-series over vuln-data.history) is replaced here by the posture-history
-            trend bars above. */}
+            blob (not in this port's blob set); only the live patch tile is shown. */}
         <div className="hh-card">
           <div className="hh-card-header">
             <span className="hh-card-title">🖥️ Endpoint Security (Tanium)</span>
