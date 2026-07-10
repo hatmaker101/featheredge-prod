@@ -3041,14 +3041,89 @@ function computeVulnSlaAlerts(store, now) {
   return { breaches, warnings };
 }
 
+/* ============================================================
+   VULN PER-RECORD STORAGE (fixes the 2 MB single-item Cosmos cap)
+   Each CVE is its own item `{ id:'vuln:<cveId>', type:'vuln', v:{...} }`;
+   product config/history live in a small `vulnerability-meta` item.
+   Dual-write keeps a trimmed legacy `vulnerability-data` blob alive (best
+   effort) so the current prod app keeps working until cutover.
+   ============================================================ */
+const VULN_RECORD_TYPE = 'vuln';
+const VULN_META_ID = 'vulnerability-meta';
+const vulnDocId = (cveId) => 'vuln:' + cveId;
+
+// Upsert many items with bounded concurrency — sequential awaits blow the
+// ~45s SWA function timeout once there are a few hundred CVEs.
+async function upsertMany(container, docs, concurrency = 25) {
+  for (let i = 0; i < docs.length; i += concurrency) {
+    await Promise.all(docs.slice(i, i + concurrency).map((d) => container.items.upsert(d)));
+  }
+}
+
+// Load the working `store` shape from per-record docs + meta. Falls back to the
+// legacy whole blob on first run (so an un-migrated tenant self-adopts on the
+// next sync — reading an oversized item is fine; only writing it fails).
+async function loadVulnStore(container) {
+  const q = { query: 'SELECT * FROM c WHERE c.type = @t', parameters: [{ name: '@t', value: VULN_RECORD_TYPE }] };
+  const { resources: docs } = await container.items.query(q).fetchAll();
+  const meta = await loadStore(container, VULN_META_ID);
+  if ((docs && docs.length) || meta) {
+    return {
+      vulns: (docs || []).map(d => d.v).filter(Boolean),
+      config: (meta && meta.config) || {},
+      history: (meta && meta.history) || [],
+      syncHistory: (meta && meta.syncHistory) || [],
+    };
+  }
+  const legacy = await loadStore(container, 'vulnerability-data');
+  if (legacy) return { vulns: legacy.vulns || [], config: legacy.config || {}, history: legacy.history || [], syncHistory: legacy.syncHistory || [] };
+  return { vulns: [], config: {}, history: [], syncHistory: [] };
+}
+
+// Persist the store: per-CVE docs + meta (authoritative), plus a best-effort
+// trimmed legacy blob (sample hosts stripped so it fits under the item cap).
+async function persistVulnStore(container, store) {
+  await upsertMany(
+    container,
+    store.vulns.filter((v) => v && v.cveId).map((v) => ({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v })),
+  );
+  await container.items.upsert({ id: VULN_META_ID, type: 'vuln-meta', config: store.config || {}, history: store.history || [], syncHistory: store.syncHistory || [] });
+  try {
+    const legacyVulns = store.vulns.map(v => { const { sampleHosts, ...rest } = v; return rest; });
+    await container.items.upsert({ id: 'vulnerability-data', vulns: legacyVulns, config: store.config || {}, history: store.history || [], syncHistory: store.syncHistory || [] });
+  } catch (e) {
+    // Legacy blob may still exceed the 2 MB cap — fine, it's retired at cutover;
+    // the per-record docs above are authoritative.
+  }
+}
+
+// One-time (idempotent, non-destructive) migration: split the legacy
+// `vulnerability-data` blob into per-CVE docs + a meta item. Leaves the legacy
+// blob in place. SSO-only.
+async function handleVulnMigrate(context) {
+  const { container, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  try {
+    const legacy = await loadStore(container, 'vulnerability-data');
+    if (!legacy || !Array.isArray(legacy.vulns)) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: 0, note: 'no legacy vulnerability-data blob found' }) };
+      return;
+    }
+    const docs = legacy.vulns.filter((v) => v && v.cveId).map((v) => ({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v }));
+    await upsertMany(container, docs);
+    await container.items.upsert({ id: VULN_META_ID, type: 'vuln-meta', config: legacy.config || {}, history: legacy.history || [], syncHistory: legacy.syncHistory || [] });
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: docs.length, meta: true, note: 'legacy blob left intact (non-destructive)' }) };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 async function handleTaniumSync(context, req) {
   const { container, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
   try {
     const triggeredBy = req.headers['x-ms-client-principal'] ? 'sso-user' : 'cron';
-    let store = await loadStore(container, 'vulnerability-data');
-    if (!store) store = { id: 'vulnerability-data' };
-    store.id = 'vulnerability-data';
+    const store = await loadVulnStore(container);
     store.vulns = store.vulns || []; store.syncHistory = store.syncHistory || []; store.config = store.config || {}; store.history = store.history || [];
     const { vulns: incoming, errors } = await fetchTaniumVulnerabilities();
     const now = new Date().toISOString();
@@ -3074,7 +3149,7 @@ async function handleTaniumSync(context, req) {
         'vulnerabilities/vuln-sla');
     }
     if (r.incomplete) await logSyncIncompleteServer(container, 'Vulnerabilities', `Tanium vulns (got ${incoming.length} of ~${store.vulns.length})`, errors && errors.length ? errors : [{ error: 'Result count dropped — treated as truncated' }]);
-    await container.items.upsert(store);
+    await persistVulnStore(container, store);
     context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fetched: incoming.length, ...r, breaches: alerts.breaches.length, warnings: alerts.warnings.length, errors: (errors || []).length, syncedAt: now }) };
   } catch (e) {
     context.log.error('tanium-sync failed:', e.message);
@@ -4864,6 +4939,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'tanium-sync') {
         await handleTaniumSync(context, req);
+        return;
+      }
+      if (action === 'vuln-migrate') {
+        await handleVulnMigrate(context);
         return;
       }
       if (action === 'tanium-test') {

@@ -1,0 +1,25 @@
+/* Identity-only classes not present in base.css (ported from index.html). */
+
+.stat-card { border-top: 3px solid var(--hh-frost); }
+.stat-sub { font-size: 12px; color: var(--hh-text-light); margin-top: 2px; }
+.stat-frost { border-top-color: var(--hh-frost); }
+.stat-mint { border-top-color: var(--hh-mint); }
+.stat-violet { border-top-color: var(--hh-violet); }
+.stat-warning { border-top-color: var(--hh-warning); }
+.stat-danger { border-top-color: var(--hh-danger); }
+
+.review-timeline { border-left: 2px solid var(--hh-border); padding-left: 16px; margin-left: 8px; }
+.review-entry { position: relative; padding-bottom: 16px; }
+.review-entry::before {
+  content: '';
+  position: absolute;
+  left: -22px;
+  top: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--hh-frost);
+  border: 2px solid white;
+}
+.review-meta { font-size: 12px; color: var(--hh-text-light); margin-bottom: 4px; }
+.review-conclusion { font-size: 14px; color: var(--hh-text); }
