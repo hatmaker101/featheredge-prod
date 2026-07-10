@@ -218,6 +218,7 @@ export default function VulnList() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {pill('Open + In Progress', filter.status === 'open', () => patch({ status: 'open' }))}
           {pill('Resolved', filter.status === 'resolved', () => patch({ status: 'resolved' }))}
+          {pill('🚫 Excluded', filter.status === 'excluded', () => patch({ status: 'excluded' }))}
           {pill('All', filter.status === '', () => patch({ status: '' }))}
           <span style={{ width: 1, height: 20, background: 'var(--hh-border)' }} />
           {pill('Overdue only', filter.sla === 'breach', () => patch({ sla: filter.sla === 'breach' ? '' : 'breach' }), true)}

@@ -30,6 +30,7 @@ export type VulnModal =
   | { kind: 'notes'; cveId: string }
   | { kind: 'mitigation'; cveId: string }
   | { kind: 'hosts'; cveId: string }
+  | { kind: 'exclusion'; cveId: string }
   | null
 
 interface VulnCtx {
@@ -57,6 +58,7 @@ interface VulnCtx {
   openNotes: (cveId: string) => void
   openMitigation: (cveId: string) => void
   openHosts: (cveId: string) => void
+  openExclusion: (cveId: string) => void
   close: () => void
 }
 
@@ -316,6 +318,7 @@ export function VulnProvider({ children }: { children: React.ReactNode }) {
       openNotes: (cveId) => setModal({ kind: 'notes', cveId }),
       openMitigation: (cveId) => setModal({ kind: 'mitigation', cveId }),
       openHosts: (cveId) => setModal({ kind: 'hosts', cveId }),
+      openExclusion: (cveId) => setModal({ kind: 'exclusion', cveId }),
       close: () => setModal(null),
     }),
     [

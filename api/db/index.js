@@ -3027,6 +3027,8 @@ function computeVulnSlaAlerts(store, now) {
   const config = store.config || {};
   const breaches = [], warnings = [];
   for (const v of (store.vulns || [])) {
+    // Active exclusion suppresses SLA alerts until the date.
+    if (v.excludedUntil && new Date(v.excludedUntil).getTime() > Date.now()) continue;
     const s = vulnSlaState(v, config);
     if (s.state === 'breach') {
       if (!v.breachAlertedAt) { v.breachAlertedAt = now; breaches.push({ cveId: v.cveId, severity: v.severity, affectedHostCount: v.affectedHostCount, overdue: 'SLA breached', assigned: v.assigned }); }
@@ -3363,6 +3365,52 @@ async function handleVulnMitigation(context, req) {
         kevCatalog: getCisaKevMeta(),
         summary
       })
+    };
+  } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
+}
+
+// ---- CVE exclusion assessment -------------------------------------------------
+// Given the team's exclusion reason + NVD/CISA-KEV context, Claude assesses the
+// residual risk of a time-boxed Tanium exemption and drafts a paste-ready
+// justification. POST { cve, reason, product }.
+async function handleVulnExclusion(context, req) {
+  const body = req.body || {};
+  const cve = (body.cve || '').trim();
+  const reason = (body.reason || '').trim();
+  const product = (body.product || '').trim();
+  if (!/^CVE-\d{4}-\d+$/i.test(cve)) { context.res = { status: 400, body: JSON.stringify({ error: 'Valid cve required' }) }; return; }
+  if (!reason) { context.res = { status: 400, body: JSON.stringify({ error: 'A brief exclusion reason is required' }) }; return; }
+  try {
+    const [nvdRes, kevMap] = await Promise.all([fetchNvdCve(cve).catch(e => ({ _error: e.message })), getCisaKev()]);
+    const nvd = nvdRes && nvdRes._error ? null : nvdRes;
+    const kev = kevMap[cve.toUpperCase()] || null;
+    const references = categorizeRefs(nvd ? nvd.references : []);
+    const ctx = {
+      cve, product,
+      cvss: nvd ? nvd.cvss : null,
+      description: nvd ? nvd.description : '',
+      cwes: nvd ? nvd.cwes : [],
+      kevExploited: !!kev,
+      kevRansomware: kev ? kev.knownRansomwareCampaignUse : '',
+      reason,
+    };
+    const prompt = `You are a vulnerability risk analyst at a healthcare company. The team wants to grant a TIME-BOXED exclusion (exemption) for ${cve} in Tanium Comply. Their stated reason: "${reason}".
+Using ONLY the data below, assess the RESIDUAL risk of granting this exclusion, and write a concise, paste-ready justification for the Tanium exemption record. If the CVE is CISA-KEV (known exploited) or high CVSS and the reason does not clearly remove exposure, rate the risk higher and say why.
+DATA: ${JSON.stringify(ctx)}
+Respond with ONLY minified JSON, no markdown, no preamble:
+{"riskScore":"Low|Medium|High|Critical","rationale":"2-3 sentences on the residual risk given the reason and the CVE context","exemptionText":"3-6 sentence paste-ready exemption justification referencing the reason plus relevant vendor/NVD/KEV context"}`;
+    const r = await callClaude(prompt, 900);
+    if (r.skipped) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skipped: r.skipped, error: 'AI not configured — set ANTHROPIC_API_KEY', references }) }; return; }
+    if (r.error) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: r.error, references }) }; return; }
+    let parsed = null;
+    try { parsed = JSON.parse(_stripFences(r.text || '')); } catch (e) { /* unstructured */ }
+    if (!parsed || !parsed.exemptionText) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: 'AI returned unstructured output — review manually', raw: r.text || '', references }) };
+      return;
+    }
+    context.res = {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cve, model: r.model, riskScore: parsed.riskScore || 'Medium', rationale: parsed.rationale || '', exemptionText: parsed.exemptionText, kev: !!kev, cvss: nvd ? nvd.cvss : null, references, generatedAt: new Date().toISOString() })
     };
   } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
 }
@@ -5013,6 +5061,11 @@ module.exports = async function (context, req) {
       }
       if (action === 'cisa-kev') {
         await handleCisaKev(context);
+        return;
+      }
+      if (action === 'vuln-exclusion') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: JSON.stringify({ error: 'vuln-exclusion requires POST' }) }; return; }
+        await handleVulnExclusion(context, req);
         return;
       }
       if (action === 'vuln-remediation-script') {

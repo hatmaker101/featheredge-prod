@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import TeamWorklist from './TeamWorklist'
 import { useQueryClient } from '@tanstack/react-query'
 import { recordsKey, useSaveBlob } from '../../lib/hooks'
 import { upsertRecord } from '../../lib/api'
@@ -85,6 +86,7 @@ export default function WorkQueue() {
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const navigate = useNavigate()
+  const [tab, setTab] = useState<'queue' | 'worklist'>('queue')
   const [scope, setScope] = useState<Scope>('smart')
   const [productFilter, setProductFilter] = useState('')
   const [slaFilter, setSlaFilter] = useState('')
@@ -119,12 +121,47 @@ export default function WorkQueue() {
     return true
   })
 
+  const tabBar = (
+    <div style={{ display: 'inline-flex', gap: 3, padding: 3, background: 'var(--surface-3)', borderRadius: 8, marginBottom: 16 }}>
+      <button className={`hh-btn hh-btn-sm ${tab === 'queue' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('queue')}>
+        🗂️ Triage Queue
+      </button>
+      <button className={`hh-btn hh-btn-sm ${tab === 'worklist' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('worklist')}>
+        👥 Team Worklist
+      </button>
+    </div>
+  )
+  const titleBlock = (
+    <div style={{ marginBottom: 4 }}>
+      <div style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--hh-coral)', marginBottom: 5 }}>
+        Cross-product triage
+      </div>
+      <h1 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 28, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.1 }}>
+        Work Queue
+      </h1>
+    </div>
+  )
+
+  // Team worklist tab renders regardless of the cross-product blobs' load state.
+  if (tab === 'worklist')
+    return (
+      <>
+        {titleBlock}
+        {tabBar}
+        <TeamWorklist />
+      </>
+    )
+
   if (loading)
     return (
-      <div className="hh-state">
-        <div className="hh-spinner" />
-        <span>Loading work queue…</span>
-      </div>
+      <>
+        {titleBlock}
+        {tabBar}
+        <div className="hh-state">
+          <div className="hh-spinner" />
+          <span>Loading work queue…</span>
+        </div>
+      </>
     )
 
   const breaching = shown.filter((i) => i.slaState === 'breach' || i.slaState === 'overdue').length
@@ -236,6 +273,7 @@ export default function WorkQueue() {
 
   return (
     <>
+      {tabBar}
       <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
         <div>
           <div style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--hh-coral)', marginBottom: 5 }}>

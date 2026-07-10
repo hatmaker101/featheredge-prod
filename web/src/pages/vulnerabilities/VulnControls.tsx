@@ -1,5 +1,20 @@
-import { VULN_STATUSES, VULN_STATUS_CHIP, assigneeLabel, emailEq, type Vuln } from '../../lib/vulnerabilities'
+import { VULN_STATUSES, VULN_STATUS_CHIP, assigneeLabel, emailEq, fmtDate, isExcluded, type Vuln } from '../../lib/vulnerabilities'
 import { useVuln } from './vulnStore'
+
+/** Opens the exclusion/exemption modal; shows state when active. */
+export function ExcludeButton({ v }: { v: Vuln }) {
+  const { openExclusion } = useVuln()
+  const excluded = isExcluded(v)
+  return (
+    <button
+      className={`hh-btn hh-btn-sm${excluded ? ' hh-btn-primary' : ''}`}
+      title={excluded ? `Excluded until ${fmtDate(v.excludedUntil)} — ${v.exclusionReason || ''}` : 'Exclude / exempt this CVE until a date'}
+      onClick={() => openExclusion(v.cveId)}
+    >
+      {excluded ? '🚫 Excluded' : '🚫 Exclude'}
+    </button>
+  )
+}
 
 /** Inline status dropdown (persists via provider). `chip` styles it as a triage-card chip. */
 export function StatusSelect({ v, chip }: { v: Vuln; chip?: boolean }) {
