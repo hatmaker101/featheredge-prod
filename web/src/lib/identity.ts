@@ -366,12 +366,14 @@ export function useIdentityData() {
     if (map && Object.keys(map).length) {
       for (const role of d.directoryRoles) if (map[role.roleId]) role.members = map[role.roleId]
     }
-    // Shard-authoritative-with-fallback: use the shard blob's collection when
-    // present, else keep the monolith copy (self-adopt before migration).
-    if (risk.data && Array.isArray(risk.data.riskDetections)) d.riskDetections = risk.data.riskDetections
-    if (armRoles.data && Array.isArray(armRoles.data.roles)) d.roles = armRoles.data.roles
-    if (memberAcc.data && Array.isArray(memberAcc.data.memberAccounts)) d.memberAccounts = memberAcc.data.memberAccounts
-    if (appsB.data && Array.isArray(appsB.data.apps)) d.apps = appsB.data.apps
+    // Shard-with-fallback, but NEVER let an empty shard shadow a populated
+    // monolith copy (self-adopts before migration; guards against a bad write).
+    const useShard = (shardArr?: unknown[], monoArr?: unknown[]) =>
+      Array.isArray(shardArr) && (shardArr.length > 0 || !(Array.isArray(monoArr) && monoArr.length))
+    if (useShard(risk.data?.riskDetections, d.riskDetections)) d.riskDetections = risk.data!.riskDetections!
+    if (useShard(armRoles.data?.roles, d.roles)) d.roles = armRoles.data!.roles!
+    if (useShard(memberAcc.data?.memberAccounts, d.memberAccounts)) d.memberAccounts = memberAcc.data!.memberAccounts!
+    if (useShard(appsB.data?.apps, d.apps)) d.apps = appsB.data!.apps!
     return d
   }, [main.data, members.data, risk.data, armRoles.data, memberAcc.data, appsB.data])
   // Fold every blob into the gate: save() rewrites all of them, so rendering/
