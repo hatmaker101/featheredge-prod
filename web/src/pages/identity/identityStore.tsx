@@ -81,31 +81,45 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
 
   const save = useCallback(
     async (mutator: (draft: IdentityData) => void) => {
-      const draft: IdentityData = structuredClone(q.data ?? emptyIdentityData())
+      const prev: IdentityData = q.data ?? emptyIdentityData()
+      const draft: IdentityData = structuredClone(prev)
       mutator(draft)
-      const { main, membersMap, shards } = splitForSave(draft)
-      // Shards + members first, then the trimmed main last: if any write fails
-      // we throw before caches are touched, so the blobs stay on their last
-      // consistent state rather than half-updating.
+      const next = splitForSave(draft)
+      const prevSplit = splitForSave(prev)
+      const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+      // Optimistic cache update → the UI reflects the change immediately instead
+      // of waiting on the network round-trips.
+      const shardPayload = {
+        [ID_SHARD_BLOBS.riskDetections]: { riskDetections: next.shards.riskDetections },
+        [ID_SHARD_BLOBS.roles]: { roles: next.shards.roles },
+        [ID_SHARD_BLOBS.memberAccounts]: { memberAccounts: next.shards.memberAccounts },
+        [ID_SHARD_BLOBS.apps]: { apps: next.shards.apps },
+      }
+      qc.setQueryData(blobKey(ID_BLOB), draft)
+      qc.setQueryData(blobKey(ID_MEMBERS_BLOB), next.membersMap)
+      for (const [b, payload] of Object.entries(shardPayload)) qc.setQueryData(blobKey(b), payload)
+
+      // Persist ONLY the blobs whose slice actually changed, in parallel. A guest
+      // flag/review/mark only touches the main blob → one small write, not six.
+      const writes: Promise<void>[] = []
+      if (!eq(prevSplit.main, next.main)) writes.push(saveBlob(ID_BLOB, next.main))
+      if (!eq(prevSplit.membersMap, next.membersMap)) writes.push(saveBlob(ID_MEMBERS_BLOB, next.membersMap))
+      for (const s of Object.values(ID_SHARD_BLOBS)) {
+        const field = s === ID_SHARD_BLOBS.riskDetections ? 'riskDetections' : s === ID_SHARD_BLOBS.roles ? 'roles' : s === ID_SHARD_BLOBS.memberAccounts ? 'memberAccounts' : 'apps'
+        if (!eq((prevSplit.shards as unknown as Record<string, unknown>)[field], (next.shards as unknown as Record<string, unknown>)[field]))
+          writes.push(saveBlob(s, shardPayload[s]))
+      }
       try {
-        await saveBlob(ID_SHARD_BLOBS.riskDetections, { riskDetections: shards.riskDetections })
-        await saveBlob(ID_SHARD_BLOBS.roles, { roles: shards.roles })
-        await saveBlob(ID_SHARD_BLOBS.memberAccounts, { memberAccounts: shards.memberAccounts })
-        await saveBlob(ID_SHARD_BLOBS.apps, { apps: shards.apps })
-        await saveBlob(ID_MEMBERS_BLOB, membersMap)
-        await saveBlob(ID_BLOB, main)
+        await Promise.all(writes)
       } catch {
-        toast('Failed to save identity data — nothing was persisted. Try again.')
+        toast('Save failed (temporary) — refreshing from the server.')
+        // Roll the optimistic caches back to server truth.
+        for (const b of [ID_BLOB, ID_MEMBERS_BLOB, ...Object.values(ID_SHARD_BLOBS)]) {
+          void qc.invalidateQueries({ queryKey: blobKey(b) })
+        }
         throw new Error('save-failed')
       }
-      // Keep the FULL draft (with members/owners) in cache so the current
-      // session still sees everything; reload rehydrates from the blobs.
-      qc.setQueryData(blobKey(ID_BLOB), draft)
-      qc.setQueryData(blobKey(ID_MEMBERS_BLOB), membersMap)
-      qc.setQueryData(blobKey(ID_SHARD_BLOBS.riskDetections), { riskDetections: shards.riskDetections })
-      qc.setQueryData(blobKey(ID_SHARD_BLOBS.roles), { roles: shards.roles })
-      qc.setQueryData(blobKey(ID_SHARD_BLOBS.memberAccounts), { memberAccounts: shards.memberAccounts })
-      qc.setQueryData(blobKey(ID_SHARD_BLOBS.apps), { apps: shards.apps })
     },
     [q.data, qc, toast],
   )
