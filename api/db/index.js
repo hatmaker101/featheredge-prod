@@ -3084,6 +3084,28 @@ async function loadVulnStore(container) {
 
 // Persist the store: per-CVE docs + meta (authoritative), plus a best-effort
 // trimmed legacy blob (sample hosts stripped so it fits under the item cap).
+// The /legacy fallback blob keeps only a small, capped subset — enough for the
+// old app to show the important items, small enough to stay well under the 2 MB
+// cap + the 1.5 MB storage alert. Per-CVE records are authoritative.
+const LEGACY_VULN_CAP = 200;
+function buildLegacyVulnBlob(store) {
+  const sev = { Critical: 4, High: 3, Medium: 2, Low: 1 };
+  const now = Date.now();
+  const open = (store.vulns || []).filter(
+    (v) => (v.status === 'Open' || v.status === 'In Progress') && !(v.excludedUntil && new Date(v.excludedUntil).getTime() > now),
+  );
+  open.sort((a, b) => (sev[b.severity] || 0) - (sev[a.severity] || 0) || (b.affectedHostCount || 0) - (a.affectedHostCount || 0));
+  const capped = open.slice(0, LEGACY_VULN_CAP).map((v) => { const { sampleHosts, ...rest } = v; return rest; });
+  return {
+    id: 'vulnerability-data',
+    vulns: capped,
+    config: store.config || {},
+    history: store.history || [],
+    syncHistory: (store.syncHistory || []).slice(-100),
+    _legacyCapped: `Capped fallback (top ${LEGACY_VULN_CAP} open). Full data lives in per-CVE records (vuln:*) + vulnerability-meta.`,
+  };
+}
+
 async function persistVulnStore(container, store) {
   await upsertMany(
     container,
@@ -3091,11 +3113,9 @@ async function persistVulnStore(container, store) {
   );
   await container.items.upsert({ id: VULN_META_ID, type: 'vuln-meta', config: store.config || {}, history: store.history || [], syncHistory: store.syncHistory || [] });
   try {
-    const legacyVulns = store.vulns.map(v => { const { sampleHosts, ...rest } = v; return rest; });
-    await container.items.upsert({ id: 'vulnerability-data', vulns: legacyVulns, config: store.config || {}, history: store.history || [], syncHistory: store.syncHistory || [] });
+    await container.items.upsert(buildLegacyVulnBlob(store));
   } catch (e) {
-    // Legacy blob may still exceed the 2 MB cap — fine, it's retired at cutover;
-    // the per-record docs above are authoritative.
+    // Best-effort only — the per-record docs above are authoritative.
   }
 }
 
@@ -3114,7 +3134,11 @@ async function handleVulnMigrate(context) {
     const docs = legacy.vulns.filter((v) => v && v.cveId).map((v) => ({ id: vulnDocId(v.cveId), type: VULN_RECORD_TYPE, v }));
     await upsertMany(container, docs);
     await container.items.upsert({ id: VULN_META_ID, type: 'vuln-meta', config: legacy.config || {}, history: legacy.history || [], syncHistory: legacy.syncHistory || [] });
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: docs.length, meta: true, note: 'legacy blob left intact (non-destructive)' }) };
+    // Shrink the oversized legacy blob to the small capped fallback right now
+    // (otherwise it sits at ~2 MB and trips the 1.5 MB storage alert every sync).
+    const before = new Blob([JSON.stringify(legacy)]).size;
+    await container.items.upsert(buildLegacyVulnBlob(legacy));
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: docs.length, meta: true, legacyBlobKB: Math.round(before / 1024), legacyCappedTo: LEGACY_VULN_CAP, note: 'per-CVE docs + meta written; legacy vulnerability-data shrunk to the capped fallback' }) };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
