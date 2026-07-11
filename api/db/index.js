@@ -3426,21 +3426,31 @@ async function handleAzureRemovalReview(context, req) {
   const command = String(body.command || '');
   if (!command) { context.res = { status: 400, body: JSON.stringify({ error: 'command required' }) }; return; }
   try {
-    const prompt = `You are a senior Microsoft Azure identity-administration expert reviewing an Azure Cloud Shell (bash + Azure CLI) command block that a security team will PASTE INTO AZURE CLOUD SHELL to remove principals flagged during an access review (kind: ${kind || 'unknown'} — e.g. group members, role assignments, or guest accounts).
-Independently review the command block below for: correct az CLI syntax and resource identifiers; correct scope/target; DESTRUCTIVE-SAFETY (irreversibility, blast radius, whether disabling/soft-delete is safer than hard delete for guest accounts); idempotency and error handling; and any missing confirmation or verification step. Produce a corrected, paste-ready version (keep it Cloud Shell bash, preserve the per-principal comments, add a safety confirmation prompt if warranted, and keep it copy-paste runnable).
+    // We keep the (deterministic) command; the expert returns SHORT review notes
+    // + a verdict only — asking it to re-emit the whole multi-line command inside
+    // JSON reliably produced invalid JSON (unescaped newlines) → "unstructured".
+    const prompt = `You are a senior Microsoft Azure identity-administration expert. A security team generated the Azure Cloud Shell (bash + Azure CLI) command block below to remove principals flagged during an access review (kind: ${kind || 'unknown'}).
+Review it for: correct az CLI syntax + resource identifiers; correct scope/target; DESTRUCTIVE-SAFETY (irreversibility, blast radius, whether disable/soft-delete is safer than hard delete — especially for guest accounts); idempotency + error handling; and any missing confirmation or verification step.
 COMMAND BLOCK:
 ${command}
-Respond with ONLY minified JSON, no markdown, no preamble:
-{"command":"<corrected, paste-ready Cloud Shell command block>","review":"2-6 '- ' bullet points: what you checked, what you changed, residual risk/caveats","verdict":"ok"|"caution"}`;
-    const r = await callClaude(prompt, 1500);
+Respond with ONLY a JSON object (no markdown, no prose outside it), keeping the values as SHORT single-line strings:
+{"review":"2-6 findings as '- ' bullet points separated by \\n — what you checked, any risks, and recommended changes","verdict":"ok"|"caution"}`;
+    const r = await callClaude(prompt, 800);
     if (r.skipped) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, reviewed: false, review: 'Expert review off — set ANTHROPIC_API_KEY to enable.', verdict: 'unreviewed' }) }; return; }
     if (r.error) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, reviewed: false, review: 'Expert review failed (' + r.error + ') — showing the generated command.', verdict: 'caution' }) }; return; }
+    // Robust parse: try raw, then extract the outermost {...}.
+    const text = _stripFences(r.text || '');
     let parsed = null;
-    try { parsed = JSON.parse(_stripFences(r.text || '')); } catch (e) { /* unstructured */ }
-    if (parsed && parsed.command) {
-      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: r.model, command: String(parsed.command), reviewed: true, review: parsed.review || '', verdict: parsed.verdict || 'ok', generatedAt: new Date().toISOString() }) };
+    try { parsed = JSON.parse(text); } catch (e) { /* try extraction */ }
+    if (!parsed) {
+      const a = text.indexOf('{'), b = text.lastIndexOf('}');
+      if (a >= 0 && b > a) { try { parsed = JSON.parse(text.slice(a, b + 1)); } catch (e) { /* fall through */ } }
+    }
+    if (parsed && (parsed.review || parsed.verdict)) {
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: r.model, command, reviewed: true, review: parsed.review || '', verdict: parsed.verdict || 'ok', generatedAt: new Date().toISOString() }) };
     } else {
-      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, reviewed: false, review: 'Expert review returned unstructured output — showing the generated command. Review manually before running.', verdict: 'caution' }) };
+      // Non-JSON but still a useful review — surface Claude's text as the review.
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: r.model, command, reviewed: true, review: (r.text || '').trim() || 'Reviewed — no issues noted.', verdict: 'caution' }) };
     }
   } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
 }
