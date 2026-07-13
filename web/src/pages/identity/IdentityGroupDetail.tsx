@@ -114,7 +114,8 @@ export default function IdentityGroupDetail() {
           entity: g.displayName,
           entityLabel: 'Security Group Name',
           members: memberNames,
-          requesterEmail: ownerEmails[0] || q.userEmail,
+          requesterEmail: q.userEmail,
+          assigneeEmail: ownerEmails[0],
           ccEmails: ownerEmails.slice(1),
         },
       })

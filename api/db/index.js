@@ -2053,7 +2053,8 @@ async function handleFreshServiceSubmit(context, req) {
 }
 
 // Create a FreshService incident ticket from an audit finding (remediation loop).
-// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail, ccEmails }
+// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail, ccEmails, assigneeEmail }
+// assigneeEmail is looked up against FreshService agents and set as the ticket's responder (Agent field); silently skipped if no matching agent exists.
 // findingLabel/entityLabel override the "Finding"/"Subject" header labels (default when omitted).
 // FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent.
 async function handleFreshServiceTicket(context, req) {
@@ -2111,8 +2112,27 @@ async function handleFreshServiceTicket(context, req) {
   if (groupIdRaw && parseInt(groupIdRaw, 10)) ticket.group_id = parseInt(groupIdRaw, 10);
   if (Array.isArray(f.ccEmails) && f.ccEmails.length) ticket.cc_emails = f.ccEmails;
 
-  const url = `https://${domain}/api/v2/tickets`;
   const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+  if (f.assigneeEmail) {
+    try {
+      const agentRes = await curlGet(
+        `https://${domain}/api/v2/agents?email=${encodeURIComponent(f.assigneeEmail)}`,
+        { Authorization: basicAuth, Accept: 'application/json' },
+        20
+      );
+      if (agentRes.status >= 200 && agentRes.status < 300) {
+        const agent = (JSON.parse(agentRes.body).agents || [])[0];
+        if (agent && agent.id) ticket.responder_id = agent.id;
+        else context.log.warn(`FreshService: no agent found for ${f.assigneeEmail}, leaving ticket unassigned`);
+      } else {
+        context.log.warn(`FreshService agent lookup for ${f.assigneeEmail} failed (${agentRes.status}): ${(agentRes.body || '').slice(0, 200)}`);
+      }
+    } catch (e) {
+      context.log.warn('FreshService agent lookup failed: ' + e.message);
+    }
+  }
+
+  const url = `https://${domain}/api/v2/tickets`;
   try {
     const res = await fsCurlPostJson(url, JSON.stringify(ticket), basicAuth);
     if (res.status === 401) throw new Error(`FreshService 401 — API key rejected. Body: ${(res.body || '').slice(0, 300)}`);
