@@ -116,6 +116,7 @@ export default function IdentityGroupDetail() {
           members: memberNames,
           requesterEmail: q.userEmail,
           assigneeEmail: ownerEmails[0],
+          assigneeFallbackEmail: q.userEmail,
           ccEmails: ownerEmails.slice(1),
         },
       })

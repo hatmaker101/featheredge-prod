@@ -2053,8 +2053,9 @@ async function handleFreshServiceSubmit(context, req) {
 }
 
 // Create a FreshService incident ticket from an audit finding (remediation loop).
-// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail, ccEmails, assigneeEmail }
-// assigneeEmail is looked up against FreshService agents and set as the ticket's responder (Agent field); silently skipped if no matching agent exists.
+// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail, ccEmails, assigneeEmail, assigneeFallbackEmail }
+// assigneeEmail is looked up against FreshService agents and set as the ticket's responder (Agent field);
+// if no agent matches, assigneeFallbackEmail is tried instead; ticket stays unassigned if neither matches.
 // findingLabel/entityLabel override the "Finding"/"Subject" header labels (default when omitted).
 // FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent.
 async function handleFreshServiceTicket(context, req) {
@@ -2113,23 +2114,28 @@ async function handleFreshServiceTicket(context, req) {
   if (Array.isArray(f.ccEmails) && f.ccEmails.length) ticket.cc_emails = f.ccEmails;
 
   const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
-  if (f.assigneeEmail) {
+  const lookupAgentId = async (email) => {
+    if (!email) return null;
     try {
       const agentRes = await curlGet(
-        `https://${domain}/api/v2/agents?email=${encodeURIComponent(f.assigneeEmail)}`,
+        `https://${domain}/api/v2/agents?email=${encodeURIComponent(email)}`,
         { Authorization: basicAuth, Accept: 'application/json' },
         20
       );
       if (agentRes.status >= 200 && agentRes.status < 300) {
         const agent = (JSON.parse(agentRes.body).agents || [])[0];
-        if (agent && agent.id) ticket.responder_id = agent.id;
-        else context.log.warn(`FreshService: no agent found for ${f.assigneeEmail}, leaving ticket unassigned`);
-      } else {
-        context.log.warn(`FreshService agent lookup for ${f.assigneeEmail} failed (${agentRes.status}): ${(agentRes.body || '').slice(0, 200)}`);
+        return (agent && agent.id) || null;
       }
+      context.log.warn(`FreshService agent lookup for ${email} failed (${agentRes.status}): ${(agentRes.body || '').slice(0, 200)}`);
     } catch (e) {
       context.log.warn('FreshService agent lookup failed: ' + e.message);
     }
+    return null;
+  };
+  if (f.assigneeEmail || f.assigneeFallbackEmail) {
+    const agentId = (await lookupAgentId(f.assigneeEmail)) || (await lookupAgentId(f.assigneeFallbackEmail));
+    if (agentId) ticket.responder_id = agentId;
+    else context.log.warn(`FreshService: no agent found for ${f.assigneeEmail || '(none)'} or fallback ${f.assigneeFallbackEmail || '(none)'}, leaving ticket unassigned`);
   }
 
   const url = `https://${domain}/api/v2/tickets`;
