@@ -90,6 +90,7 @@ export default function IdentityGroupDetail() {
     try {
       const memberNames = members.map((m) => m.displayName || m.upn || m.mail || m.id)
       const ownerNames = (g.owners || []).map((o) => o.displayName).join(', ') || '(none)'
+      const ownerEmails = (g.owners || []).map((o) => o.mail).filter((m): m is string => !!m)
       const dueDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', {
         year: 'numeric',
         month: 'long',
@@ -110,11 +111,11 @@ export default function IdentityGroupDetail() {
           description,
           dueDate,
           risk: 'Critical',
-          product: 'Identity',
           entity: g.displayName,
           entityLabel: 'Security Group Name',
           members: memberNames,
-          requesterEmail: q.userEmail,
+          requesterEmail: ownerEmails[0] || q.userEmail,
+          ccEmails: ownerEmails.slice(1),
         },
       })
       if (payload.error) throw new Error(payload.error)

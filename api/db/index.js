@@ -2053,7 +2053,7 @@ async function handleFreshServiceSubmit(context, req) {
 }
 
 // Create a FreshService incident ticket from an audit finding (remediation loop).
-// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail }
+// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail, ccEmails }
 // findingLabel/entityLabel override the "Finding"/"Subject" header labels (default when omitted).
 // FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent.
 async function handleFreshServiceTicket(context, req) {
@@ -2109,6 +2109,7 @@ async function handleFreshServiceTicket(context, req) {
   };
   const groupIdRaw = process.env.FRESHSERVICE_GROUP_ID;
   if (groupIdRaw && parseInt(groupIdRaw, 10)) ticket.group_id = parseInt(groupIdRaw, 10);
+  if (Array.isArray(f.ccEmails) && f.ccEmails.length) ticket.cc_emails = f.ccEmails;
 
   const url = `https://${domain}/api/v2/tickets`;
   const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
