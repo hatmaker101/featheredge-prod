@@ -88,34 +88,32 @@ export default function IdentityGroupDetail() {
     setTicketing(true)
     q.toast('Creating FreshService ticket…')
     try {
-      const memberList = members.map((m) => m.displayName || m.upn || m.mail || m.id).join('\n')
-      const owners = (g.owners || []).map((o) => o.displayName).join(', ') || '(none)'
+      const memberNames = members.map((m) => m.displayName || m.upn || m.mail || m.id)
+      const ownerNames = (g.owners || []).map((o) => o.displayName).join(', ') || '(none)'
       const dueDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', {
         year: 'numeric',
         month: 'long',
         day: 'numeric',
       })
       const description =
-        `Security Group Name: ${g.displayName}\n` +
-        `Risk: Critical\n` +
-        `Owners: ${owners}\n\n` +
-        `You are listed as an owner of this security group. As part of our periodic access review process, please verify that each member listed still requires access to this group.\n` +
-        `Action requested:\n` +
+        `You are listed as an owner of this security group. As part of our periodic access review process, please verify that each member listed still requires access to this group.\n\n` +
+        `Action Requested:\n` +
         `•    Review the full membership list below\n` +
         `•    Confirm that each member's access is still necessary for their current role\n` +
         `•    Remove any members who no longer require access\n` +
         `•    Reply to confirm completion\n` +
-        `Due date: ${dueDate}\n\n` +
-        `Members:\n${memberList}`
+        `Due date: ${dueDate}`
       const payload = await callAction<{ id?: string | number; url?: string; error?: string }>('freshservice-ticket', {
         body: {
-          findingId: g.groupId,
+          findingId: ownerNames,
+          findingLabel: 'Security Group Owner',
           subject: `${g.displayName} - Access Review Required`,
           description,
-          recommendation: 'Review group membership; remove any accounts without a current business justification.',
           risk: 'Critical',
           product: 'Identity',
           entity: g.displayName,
+          entityLabel: 'Security Group Name',
+          members: memberNames,
           requesterEmail: q.userEmail,
         },
       })
