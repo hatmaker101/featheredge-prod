@@ -88,24 +88,32 @@ export default function IdentityGroupDetail() {
     setTicketing(true)
     q.toast('Creating FreshService ticket…')
     try {
-      const roster = members
-        .map((m) => `- ${m.displayName || '(no name)'}  <${m.upn || m.mail || m.id}>${m.type ? ' [' + m.type + ']' : ''}`)
-        .join('\n')
-      const owners = (g.owners || []).map((o) => `- ${o.displayName}${o.mail ? ' <' + o.mail + '>' : ''}`).join('\n')
+      const memberList = members.map((m) => m.displayName || m.upn || m.mail || m.id).join('\n')
+      const owners = (g.owners || []).map((o) => o.displayName).join(', ') || '(none)'
+      const dueDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      })
       const description =
-        `Security group review: ${g.displayName}\n` +
-        `Type: ${[g.securityEnabled ? 'Security' : '', g.isM365 ? 'M365' : ''].filter(Boolean).join(' / ') || '—'}\n` +
-        `Members: ${members.length} · Owners: ${(g.owners || []).length} · Compliance: ${g.compliance || 'Needs Review'}\n\n` +
-        `You have been identified as an owner of this security group. Please review the list of members to make sure they should still have access to this group.\n\n` +
-        `Owners:\n${owners || '(none)'}\n\n` +
-        `Members (display name / UPN):\n${roster}`
+        `Security Group Name: ${g.displayName}\n` +
+        `Risk: Critical\n` +
+        `Owners: ${owners}\n\n` +
+        `You are listed as an owner of this security group. As part of our periodic access review process, please verify that each member listed still requires access to this group.\n` +
+        `Action requested:\n` +
+        `•    Review the full membership list below\n` +
+        `•    Confirm that each member's access is still necessary for their current role\n` +
+        `•    Remove any members who no longer require access\n` +
+        `•    Reply to confirm completion\n` +
+        `Due date: ${dueDate}\n\n` +
+        `Members:\n${memberList}`
       const payload = await callAction<{ id?: string | number; url?: string; error?: string }>('freshservice-ticket', {
         body: {
           findingId: g.groupId,
-          subject: `[Security Group] ${g.displayName} — access review`,
+          subject: `${g.displayName} - Access Review Required`,
           description,
           recommendation: 'Review group membership; remove any accounts without a current business justification.',
-          risk: 'Medium',
+          risk: 'Critical',
           product: 'Identity',
           entity: g.displayName,
           requesterEmail: q.userEmail,
