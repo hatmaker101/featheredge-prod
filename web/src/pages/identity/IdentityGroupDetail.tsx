@@ -96,6 +96,7 @@ export default function IdentityGroupDetail() {
         `Security group review: ${g.displayName}\n` +
         `Type: ${[g.securityEnabled ? 'Security' : '', g.isM365 ? 'M365' : ''].filter(Boolean).join(' / ') || '—'}\n` +
         `Members: ${members.length} · Owners: ${(g.owners || []).length} · Compliance: ${g.compliance || 'Needs Review'}\n\n` +
+        `You have been identified as an owner of this security group. Please review the list of members to make sure they should still have access to this group.\n\n` +
         `Owners:\n${owners || '(none)'}\n\n` +
         `Members (display name / UPN):\n${roster}`
       const payload = await callAction<{ id?: string | number; url?: string; error?: string }>('freshservice-ticket', {
