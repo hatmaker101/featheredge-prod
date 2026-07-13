@@ -101,14 +101,14 @@ export default function IdentityGroupDetail() {
         `•    Review the full membership list below\n` +
         `•    Confirm that each member's access is still necessary for their current role\n` +
         `•    Remove any members who no longer require access\n` +
-        `•    Reply to confirm completion\n` +
-        `Due date: ${dueDate}`
+        `•    Reply to confirm completion`
       const payload = await callAction<{ id?: string | number; url?: string; error?: string }>('freshservice-ticket', {
         body: {
           findingId: ownerNames,
           findingLabel: 'Security Group Owner',
           subject: `${g.displayName} - Access Review Required`,
           description,
+          dueDate,
           risk: 'Critical',
           product: 'Identity',
           entity: g.displayName,

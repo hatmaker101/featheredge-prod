@@ -2053,7 +2053,7 @@ async function handleFreshServiceSubmit(context, req) {
 }
 
 // Create a FreshService incident ticket from an audit finding (remediation loop).
-// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, members, requesterEmail }
+// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail }
 // findingLabel/entityLabel override the "Finding"/"Subject" header labels (default when omitted).
 // FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent.
 async function handleFreshServiceTicket(context, req) {
@@ -2073,12 +2073,13 @@ async function handleFreshServiceTicket(context, req) {
   const priority = (f.kev && f.kev.requiredAction) ? 4 : (fsRiskCode(f.risk) >= 4 ? 4 : (fsRiskCode(f.risk) || 1));
   const subject = (f.subject || `${f.product || 'Audit'} finding ${f.findingId || ''}`).slice(0, 240);
   const descParts = [];
+  if (f.entity) descParts.push(`<b>${escapeHtml(f.entityLabel || 'Subject')}:</b> ${escapeHtml(f.entity)}`);
   if (f.findingId) descParts.push(`<b>${escapeHtml(f.findingLabel || 'Finding')}:</b> ${escapeHtml(f.findingId)}`);
   if (f.product) descParts.push(`<b>Product:</b> ${escapeHtml(f.product)}`);
-  if (f.entity) descParts.push(`<b>${escapeHtml(f.entityLabel || 'Subject')}:</b> ${escapeHtml(f.entity)}`);
   if (f.risk) descParts.push(`<b>Risk:</b> ${escapeHtml(f.risk)}`);
   if (f.description) descParts.push(`<br>${escapeHtml(f.description).replace(/\n/g, '<br>')}`);
   if (f.kev && f.kev.requiredAction) descParts.push(`<br><b>⚠ CISA KEV — actively exploited${f.kev.ransomware && String(f.kev.ransomware).toLowerCase() === 'known' ? ' (known ransomware use)' : ''}.</b> Required action: ${escapeHtml(String(f.kev.requiredAction))}${f.kev.dueDate ? ` (due ${escapeHtml(String(f.kev.dueDate))})` : ''}`);
+  if (f.dueDate) descParts.push(`<br><b>Due date:</b> ${escapeHtml(String(f.dueDate))}`);
   if (Array.isArray(f.members) && f.members.length) {
     descParts.push(`<br><b>Members:</b><br>${f.members.map(m => escapeHtml(String(m))).join('<br>')}`);
   }
