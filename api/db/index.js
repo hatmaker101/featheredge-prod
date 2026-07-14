@@ -3529,6 +3529,12 @@ Details: ${j(ctx.detail)}`;
 Title: ${j(ctx.title)}
 Description: ${j(ctx.description)}
 Summary: ${j(ctx.summary)}`;
+    case 'techdebt-subtasks':
+      return `You are an engineering lead breaking a technical-debt work item into concrete, independently-completable subtasks. For each subtask give: a short imperative title; the primary security domain it touches (EXACTLY one of: Firewall, Identity, DLP, Vulnerabilities, Other); and a hands-on effort estimate in hours (whole or half numbers) reflecting its real difficulty — a from-scratch build should score much higher than a small change to something that already exists. Produce 2-8 subtasks. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"subtasks":[{"title":"<text>","area":"<domain>","hours":<number>}]}.
+
+Title: ${j(ctx.title)}
+Description: ${j(ctx.description)}
+Summary: ${j(ctx.summary)}`;
     case 'techdebt-progress':
       return `You are an engineering lead assessing how much of a technical-debt item was completed in one work session. The item's original full-effort estimate is ${j(ctx.estimateLow)}-${j(ctx.estimateHigh)} hours, and ${j(ctx.priorPercent)}% of the total was already completed by earlier sessions. Given the work log below, estimate what percentage of the ORIGINAL TOTAL effort THIS session completed (0-100, incremental — not cumulative). Respond with ONLY a JSON object — no prose, no markdown fences: {"percent": <number>, "rationale": "<one sentence>"}.
 
@@ -3542,7 +3548,7 @@ async function handleAiAssist(context, req) {
   const body = req.body || {};
   const prompt = _aiPrompt(body.task, body.context);
   if (!prompt) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing task' }) }; return; }
-  const maxTokens = body.task === 'exec-summary' ? 900 : 600;
+  const maxTokens = (body.task === 'exec-summary' || body.task === 'techdebt-subtasks') ? 900 : 600;
   const r = await callClaude(prompt, maxTokens);
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) };
 }

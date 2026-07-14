@@ -60,6 +60,23 @@ export function aiEstimate(ctx: {
   return aiJson('techdebt-estimate', ctx)
 }
 
+/** One AI-suggested subtask: a concrete deliverable + its domain + effort weight. */
+export interface SubtaskSuggestion {
+  title: string
+  area?: string
+  hours?: number
+}
+
+/** Break a debt item into concrete, effort-weighted subtasks (tagged by domain). */
+export async function aiSubtasks(ctx: {
+  title: string
+  description?: string
+  summary?: string
+}): Promise<SubtaskSuggestion[]> {
+  const r = await aiJson<{ subtasks?: SubtaskSuggestion[] }>('techdebt-subtasks', ctx)
+  return Array.isArray(r.subtasks) ? r.subtasks : []
+}
+
 /** Estimate what % of the ORIGINAL total effort a work session completed. */
 export function aiProgress(ctx: {
   title: string

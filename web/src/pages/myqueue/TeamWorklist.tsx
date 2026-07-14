@@ -6,15 +6,19 @@ import Modal from '../../components/ui/Modal'
 import AiChat from '../../components/ui/AiChat'
 import { genId } from '../../lib/util'
 import { downloadCsv, csvDate } from '../../lib/csv'
-import { aiEstimate, aiProgress } from '../../lib/ai'
+import { aiEstimate, aiProgress, aiSubtasks } from '../../lib/ai'
 import { recordTechDebtContribution } from '../../lib/bragfile'
 import {
   computePercentComplete,
   deleteTechDebtItem,
   saveTechDebtItem,
+  subtaskHoursTotal,
   useTechDebt,
   HISTORY_WINDOW_MS,
+  SUBTASK_AREAS,
   type HistoryEvent,
+  type SubTask,
+  type SubTaskArea,
   type TechDebtItem,
   type WorkSession,
 } from '../../lib/techdebt'
@@ -36,8 +40,18 @@ const STATUS_BADGE: Record<string, string> = {
 const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '')
 const first = (name: string) => name.split(/\s+/)[0]
 const now = () => new Date().toISOString()
-const estLabel = (it: TechDebtItem) =>
-  it.estimateLow != null && it.estimateHigh != null ? `${it.estimateLow}–${it.estimateHigh}h` : ''
+const estLabel = (it: TechDebtItem) => {
+  if (it.estimateLow == null || it.estimateHigh == null) return ''
+  return it.estimateLow === it.estimateHigh ? `${it.estimateLow}h` : `${it.estimateLow}–${it.estimateHigh}h`
+}
+const AREA_BADGE: Record<SubTaskArea, string> = {
+  Firewall: 'hh-badge-info',
+  Identity: 'hh-badge-warning',
+  DLP: 'hh-badge-neutral',
+  Vulnerabilities: 'hh-badge-danger',
+  Other: 'hh-badge-neutral',
+}
+const subDone = (it: TechDebtItem) => (it.subtasks ?? []).filter((s) => s.done).length
 
 function Bar({ pct }: { pct: number }) {
   return (
@@ -87,8 +101,22 @@ export default function TeamWorklist() {
       it.claimedBy = me
       it.claimedByName = myName
       it.claimedAt = now()
-      it.sessions.push({ id: genId(), by: me, byName: myName, claimedAt: now(), workLog: '', percentOfEstimate: 0, outcome: 'in-progress' })
+      it.sessions.push({ id: genId(), by: me, byName: myName, claimedAt: now(), workLog: '', percentOfEstimate: 0, startPercent: computePercentComplete(it), outcome: 'in-progress' })
       hist(it, 'claimed')
+    })
+
+  // Toggle a subtask done/undone. Recomputes the item's (effort-weighted) %.
+  // Allowed on any non-Done item so the team can collaborate on the checklist
+  // regardless of who (if anyone) has formally claimed it.
+  const toggleSubtask = (id: string, subId: string) =>
+    mutate(id, (it) => {
+      const st = (it.subtasks ?? []).find((s) => s.id === subId)
+      if (!st) return
+      st.done = !st.done
+      if (st.done) { st.doneBy = me; st.doneByName = myName; st.doneAt = now() }
+      else { st.doneBy = undefined; st.doneByName = undefined; st.doneAt = undefined }
+      it.percentComplete = computePercentComplete(it)
+      hist(it, 'subtask', `${st.done ? '✓' : '↺'} ${st.title}`)
     })
 
   const reopen = (id: string) =>
@@ -116,12 +144,22 @@ export default function TeamWorklist() {
       // never overwrite or misattribute someone else's session.
       let open = [...it.sessions].reverse().find((s) => s.outcome === 'in-progress' && s.by === me)
       if (!open) {
-        open = { id: genId(), by: me, byName: myName, claimedAt: it.claimedAt ?? now(), workLog: '', percentOfEstimate: 0, outcome: 'in-progress' }
+        open = { id: genId(), by: me, byName: myName, claimedAt: it.claimedAt ?? now(), workLog: '', percentOfEstimate: 0, startPercent: computePercentComplete(it), outcome: 'in-progress' }
         it.sessions.push(open)
       }
+      const hasSubs = (it.subtasks?.length ?? 0) > 0
+      // Completing auto-checks any still-open subtasks so the checklist matches
+      // the Done state (and credits the finisher for wrapping them up).
+      if (outcome === 'completed' && hasSubs) {
+        for (const s of it.subtasks) {
+          if (!s.done) { s.done = true; s.doneBy = me; s.doneByName = myName; s.doneAt = now() }
+        }
+      }
       open.workLog = workLog
-      open.percentOfEstimate = percent
-      open.aiRationale = rationale
+      // Subtask-driven items credit the stint with the % it advanced the checklist
+      // (now − at-claim); others use the AI/manual per-session estimate.
+      open.percentOfEstimate = hasSubs ? Math.max(0, computePercentComplete(it) - (open.startPercent ?? 0)) : percent
+      open.aiRationale = hasSubs ? '' : rationale
       open.releasedAt = now()
       open.outcome = outcome
       released = structuredClone(open)
@@ -131,10 +169,10 @@ export default function TeamWorklist() {
       if (outcome === 'completed') {
         it.status = 'Done'
         it.closedAt = now()
-        hist(it, 'completed', `${percent}% this session`)
+        hist(it, 'completed', `${Math.round(open.percentOfEstimate)}% this session`)
       } else {
         it.status = 'Open'
-        hist(it, 'returned', `${percent}% this session`)
+        hist(it, 'returned', `${Math.round(open.percentOfEstimate)}% this session`)
       }
       it.percentComplete = computePercentComplete(it)
     })
@@ -153,17 +191,24 @@ export default function TeamWorklist() {
     setWorking(null)
   }
 
-  const create = async (fields: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string }) => {
+  const create = async (fields: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; subtasks?: SubTask[] }) => {
+    const subtasks = fields.subtasks ?? []
+    // With subtasks, the item estimate IS the sum of their real hours (a more
+    // defensible number than estimating the whole blob at once). Only counts
+    // subtasks that were actually estimated — unestimated ones don't fabricate hours.
+    const subHours = subtaskHoursTotal(subtasks)
+    const subTotal = subtasks.length && subHours > 0 ? Math.round(subHours) : undefined
     const item: TechDebtItem = {
       id: genId(),
       title: fields.title,
       description: fields.description,
       summary: fields.summary,
-      estimateLow: fields.estLow,
-      estimateHigh: fields.estHigh,
-      estimateRationale: fields.estRationale,
+      estimateLow: subTotal ?? fields.estLow,
+      estimateHigh: subTotal ?? fields.estHigh,
+      estimateRationale: subtasks.length ? 'Sum of subtask estimates' : fields.estRationale,
       status: 'Open',
       percentComplete: 0,
+      subtasks,
       sessions: [],
       notes: [],
       history: [{ id: genId(), at: now(), by: me, byName: myName, kind: 'created' }],
@@ -171,7 +216,8 @@ export default function TeamWorklist() {
       createdByName: myName,
       createdAt: now(),
     }
-    if (fields.estLow != null) item.history.push({ id: genId(), at: now(), by: me, byName: myName, kind: 'estimated', detail: `${fields.estLow}–${fields.estHigh}h` })
+    const eLow = item.estimateLow, eHigh = item.estimateHigh
+    if (eLow != null) item.history.push({ id: genId(), at: now(), by: me, byName: myName, kind: 'estimated', detail: eLow === eHigh ? `${eLow}h` : `${eLow}–${eHigh}h` })
     try {
       await saveTechDebtItem(qc, item)
       setAdding(false)
@@ -197,12 +243,13 @@ export default function TeamWorklist() {
   const exportCsv = () =>
     downloadCsv(
       `tech-debt-${csvDate()}.csv`,
-      ['Title', 'Status', '% complete', 'Estimate (h)', 'Claimed by', 'Sessions', 'Created by', 'Created', 'Closed'],
+      ['Title', 'Status', '% complete', 'Estimate (h)', 'Subtasks', 'Claimed by', 'Sessions', 'Created by', 'Created', 'Closed'],
       filtered.map((i) => [
         i.title,
         i.status,
         i.percentComplete,
         estLabel(i),
+        i.subtasks.length ? `${subDone(i)}/${i.subtasks.length}` : '',
         i.claimedByName ?? '',
         i.sessions.length,
         i.createdByName,
@@ -232,14 +279,16 @@ export default function TeamWorklist() {
               {it.claimedByName && it.status === 'In Progress' && (
                 <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>· {mine ? 'you' : first(it.claimedByName)} working it</span>
               )}
+              {it.subtasks.length > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>🗒 {subDone(it)}/{it.subtasks.length}</span>}
               {it.notes.length > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>💬 {it.notes.length}</span>}
             </div>
             {it.summary && <div style={{ fontSize: 13, marginTop: 4 }}>{it.summary}</div>}
             {it.description && <div style={{ fontSize: 13, color: 'var(--hh-text-light)', marginTop: 3 }}>{it.description}</div>}
-            {(it.percentComplete > 0 || it.sessions.length > 0) && (
+            {(it.percentComplete > 0 || it.sessions.length > 0 || it.subtasks.length > 0) && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
                 <Bar pct={it.percentComplete} />
                 <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{it.percentComplete}% complete</span>
+                {it.subtasks.length > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>· {subDone(it)}/{it.subtasks.length} subtasks</span>}
                 {it.sessions.length > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>· {it.sessions.length} session{it.sessions.length === 1 ? '' : 's'}</span>}
               </div>
             )}
@@ -258,7 +307,7 @@ export default function TeamWorklist() {
             <button className="hh-btn hh-btn-sm" onClick={() => setExpanded(open ? null : it.id)}>{open ? 'Hide' : 'Details'}</button>
           </div>
         </div>
-        {open && <DetailPanel item={it} me={me} onAddNote={(t) => addNote(it.id, t)} onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }} />}
+        {open && <DetailPanel item={it} me={me} onAddNote={(t) => addNote(it.id, t)} onToggleSubtask={(subId) => toggleSubtask(it.id, subId)} onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }} />}
       </div>
     )
   }
@@ -312,16 +361,37 @@ export default function TeamWorklist() {
 }
 
 /* ---------- Detail / history panel ---------- */
-function DetailPanel({ item, me, onAddNote, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onDelete: () => void }) {
+function DetailPanel({ item, me, onAddNote, onToggleSubtask, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onToggleSubtask: (subId: string) => void; onDelete: () => void }) {
   const [note, setNote] = useState('')
   const [allHistory, setAllHistory] = useState(false)
   const cutoff = Date.now() - HISTORY_WINDOW_MS
   const events = [...item.history].sort((a, b) => b.at.localeCompare(a.at)).filter((e) => allHistory || new Date(e.at).getTime() >= cutoff)
+  const locked = item.status === 'Done'
 
   return (
     <div style={{ marginTop: 12, borderTop: '1px solid var(--hh-border-light)', paddingTop: 12 }}>
       {item.estimateRationale && (
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Estimate rationale: {item.estimateRationale}</div>
+      )}
+
+      {item.subtasks.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>
+            Subtasks — {subDone(item)}/{item.subtasks.length} · {item.percentComplete}% (effort-weighted)
+          </div>
+          {item.subtasks.map((s) => (
+            <label key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, marginBottom: 5, cursor: locked ? 'default' : 'pointer' }}>
+              <input type="checkbox" checked={s.done} disabled={locked} onChange={() => onToggleSubtask(s.id)} style={{ marginTop: 3 }} />
+              <span style={{ minWidth: 0, flex: 1 }}>
+                <span style={{ textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-text)' }}>{s.title}</span>
+                {s.area && <span className={`hh-badge ${AREA_BADGE[s.area]}`} style={{ marginLeft: 6 }}>{s.area}</span>}
+                {s.hours != null && s.hours > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>~{s.hours}h</span>}
+                {s.assignee && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· {s.assignee}</span>}
+                {s.done && s.doneByName && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· ✓ {first(s.doneByName)}</span>}
+              </span>
+            </label>
+          ))}
+        </div>
       )}
 
       {item.sessions.length > 0 && (
@@ -375,8 +445,8 @@ function DetailPanel({ item, me, onAddNote, onDelete }: { item: TechDebtItem; me
   )
 }
 
-/* ---------- New item modal (AI summary + estimate) ---------- */
-function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string }) => void }) {
+/* ---------- New item modal (AI summary + subtasks + estimate) ---------- */
+function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; subtasks?: SubTask[] }) => void }) {
   const toast = useToast()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -384,6 +454,8 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
   const [assist, setAssist] = useState(false)
   const [est, setEst] = useState<{ low: number; high: number; rationale: string } | null>(null)
   const [estBusy, setEstBusy] = useState(false)
+  const [subtasks, setSubtasks] = useState<SubTask[]>([])
+  const [subBusy, setSubBusy] = useState(false)
 
   const estimate = async () => {
     if (!title.trim()) { toast('Add a title first'); return }
@@ -397,15 +469,51 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
     }
   }
 
+  const suggestSubtasks = async () => {
+    if (!title.trim()) { toast('Add a title first'); return }
+    setSubBusy(true)
+    try {
+      const s = await aiSubtasks({ title: title.trim(), description, summary })
+      if (!s.length) { toast('No subtasks suggested — add them manually'); return }
+      setSubtasks(
+        s.map((x) => ({
+          id: genId(),
+          title: x.title,
+          area: (SUBTASK_AREAS as string[]).includes(x.area ?? '') ? (x.area as SubTaskArea) : 'Other',
+          hours: Number(x.hours) > 0 ? Number(x.hours) : undefined,
+          done: false,
+        })),
+      )
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Suggestion failed')
+    } finally {
+      setSubBusy(false)
+    }
+  }
+
+  const patchSub = (id: string, patch: Partial<SubTask>) =>
+    setSubtasks((list) => list.map((s) => (s.id === id ? { ...s, ...patch } : s)))
+  const addSub = () => setSubtasks((list) => [...list, { id: genId(), title: '', area: 'Other', done: false }])
+  const removeSub = (id: string) => setSubtasks((list) => list.filter((s) => s.id !== id))
+
+  const cleanSubs = subtasks.map((s) => ({ ...s, title: s.title.trim() })).filter((s) => s.title)
+  const subTotal = Math.round(subtaskHoursTotal(cleanSubs))
+
   return (
     <Modal
       title="Add tech-debt item"
       onClose={onClose}
-      maxWidth={640}
+      maxWidth={680}
       actions={
         <>
           <button className="hh-btn" onClick={onClose}>Cancel</button>
-          <button className="hh-btn hh-btn-primary" disabled={!title.trim()} onClick={() => onCreate({ title: title.trim(), description: description.trim(), summary: summary.trim(), estLow: est?.low, estHigh: est?.high, estRationale: est?.rationale })}>Add</button>
+          <button
+            className="hh-btn hh-btn-primary"
+            disabled={!title.trim()}
+            onClick={() => onCreate({ title: title.trim(), description: description.trim(), summary: summary.trim(), estLow: est?.low, estHigh: est?.high, estRationale: est?.rationale, subtasks: cleanSubs })}
+          >
+            Add
+          </button>
         </>
       }
     >
@@ -431,10 +539,47 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
             </div>
           )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={estBusy}>{estBusy ? '⏳ Estimating…' : '🤖 Estimate effort'}</button>
-          {est && <span style={{ fontSize: 13 }}>⏱ {est.low}–{est.high}h — <span style={{ color: 'var(--hh-text-light)' }}>{est.rationale}</span></span>}
+
+        {/* Subtasks — break the item into concrete, effort-weighted deliverables */}
+        <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>Subtasks</span>
+            {cleanSubs.length > 0 && <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{cleanSubs.length}{subTotal > 0 ? ` · ~${subTotal}h total` : ''}</span>}
+            <span style={{ flex: 1 }} />
+            <button className="hh-btn hh-btn-sm" onClick={suggestSubtasks} disabled={subBusy}>{subBusy ? '⏳ Thinking…' : '🤖 Suggest subtasks'}</button>
+            <button className="hh-btn hh-btn-sm" onClick={addSub}>+ Subtask</button>
+          </div>
+          {subtasks.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+              Optional. Break big items (e.g. “finish remote engineer VDI configs”) into deliverables — Claude can suggest them with per-task effort. % complete is then weighted by effort.
+            </div>
+          ) : (
+            subtasks.map((s) => (
+              <div key={s.id} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+                <input className="hh-input" style={{ flex: '2 1 200px', minWidth: 140 }} placeholder="Subtask" value={s.title} onChange={(e) => patchSub(s.id, { title: e.target.value })} />
+                <select className="hh-select" style={{ width: 'auto' }} value={s.area ?? 'Other'} onChange={(e) => patchSub(s.id, { area: e.target.value as SubTaskArea })}>
+                  {SUBTASK_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+                </select>
+                <input className="hh-input" style={{ width: 64 }} type="number" min={0} step={0.5} placeholder="h" value={s.hours ?? ''} onChange={(e) => patchSub(s.id, { hours: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0) })} />
+                <input className="hh-input" style={{ flex: '1 1 120px', minWidth: 100 }} placeholder="Assignee (optional)" value={s.assignee ?? ''} onChange={(e) => patchSub(s.id, { assignee: e.target.value || undefined })} />
+                <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => removeSub(s.id)}>✕</button>
+              </div>
+            ))
+          )}
         </div>
+
+        {cleanSubs.length > 0 ? (
+          subTotal > 0 ? (
+            <div style={{ fontSize: 13 }}>⏱ Estimate: <strong>{subTotal}h</strong> <span style={{ color: 'var(--hh-text-light)' }}>(sum of subtasks)</span></div>
+          ) : (
+            <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>Add hours per subtask for an effort estimate (progress still weights by them).</div>
+          )
+        ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={estBusy}>{estBusy ? '⏳ Estimating…' : '🤖 Estimate effort'}</button>
+            {est && <span style={{ fontSize: 13 }}>⏱ {est.low}–{est.high}h — <span style={{ color: 'var(--hh-text-light)' }}>{est.rationale}</span></span>}
+          </div>
+        )}
       </div>
     </Modal>
   )
@@ -447,6 +592,7 @@ function WorkModal({ item, onClose, onRelease }: { item: TechDebtItem; onClose: 
   const [percent, setPercent] = useState(0)
   const [rationale, setRationale] = useState('')
   const [busy, setBusy] = useState(false)
+  const hasSubs = (item.subtasks?.length ?? 0) > 0
 
   const estimate = async () => {
     if (!workLog.trim()) { toast('Describe what you did first'); return }
@@ -480,14 +626,22 @@ function WorkModal({ item, onClose, onRelease }: { item: TechDebtItem; onClose: 
           Estimate: {estLabel(item) || 'none'} · already {item.percentComplete}% complete
         </div>
         <textarea className="hh-input" rows={4} placeholder="What did you get done this session?" value={workLog} onChange={(e) => setWorkLog(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} autoFocus />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={busy}>{busy ? '⏳ Estimating…' : '🤖 Estimate % done'}</button>
-          <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-            This session:
-            <input type="number" className="hh-input" style={{ width: 72 }} min={0} max={100} value={percent} onChange={(e) => setPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))} />%
-          </label>
-        </div>
-        {rationale && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>🤖 {rationale}</div>}
+        {hasSubs ? (
+          <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+            🗒 Progress is tracked by subtasks ({subDone(item)}/{item.subtasks.length} done, {item.percentComplete}%). Tick them off under <strong>Details</strong>; completing here checks off any that remain.
+          </div>
+        ) : (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={busy}>{busy ? '⏳ Estimating…' : '🤖 Estimate % done'}</button>
+              <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                This session:
+                <input type="number" className="hh-input" style={{ width: 72 }} min={0} max={100} value={percent} onChange={(e) => setPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))} />%
+              </label>
+            </div>
+            {rationale && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>🤖 {rationale}</div>}
+          </>
+        )}
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
           Returning keeps your progress on the item; completing marks it 100% done. Either way this stint is saved to your Brag File.
         </div>
