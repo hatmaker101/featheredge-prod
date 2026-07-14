@@ -26,7 +26,7 @@ import { syncManagerHierarchy } from '../../lib/org'
 const SOURCE_BADGE: Record<string, string> = { manual: 'hh-badge-info', techdebt: 'hh-badge-neutral' }
 const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleDateString() : '')
 
-export default function BragFile() {
+export default function BragFile({ embedded = false }: { embedded?: boolean } = {}) {
   const { data: user } = useCurrentUser()
   const me = (user?.email ?? 'local-user').toLowerCase()
   const myName = user?.name ?? me
@@ -69,7 +69,7 @@ export default function BragFile() {
 
   return (
     <>
-      {header}
+      {!embedded && header}
       {tabBar}
       {tab === 'mine' ? (
         <MyFile

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import TeamWorklist from './TeamWorklist'
+import BragFile from '../bragfile/BragFile'
 import { useQueryClient } from '@tanstack/react-query'
 import { recordsKey, useSaveBlob } from '../../lib/hooks'
 import { upsertRecord } from '../../lib/api'
@@ -86,7 +87,7 @@ export default function WorkQueue() {
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'queue' | 'worklist'>('queue')
+  const [tab, setTab] = useState<'queue' | 'worklist' | 'brag'>('queue')
   const [scope, setScope] = useState<Scope>('smart')
   const [productFilter, setProductFilter] = useState('')
   const [slaFilter, setSlaFilter] = useState('')
@@ -129,6 +130,9 @@ export default function WorkQueue() {
       <button className={`hh-btn hh-btn-sm ${tab === 'worklist' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('worklist')}>
         🧰 Tech Debt
       </button>
+      <button className={`hh-btn hh-btn-sm ${tab === 'brag' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('brag')}>
+        🏆 Brag
+      </button>
     </div>
   )
   const titleBlock = (
@@ -142,13 +146,21 @@ export default function WorkQueue() {
     </div>
   )
 
-  // Team worklist tab renders regardless of the cross-product blobs' load state.
+  // Team worklist + Brag tabs render regardless of the cross-product blobs' load state.
   if (tab === 'worklist')
     return (
       <>
         {titleBlock}
         {tabBar}
         <TeamWorklist />
+      </>
+    )
+  if (tab === 'brag')
+    return (
+      <>
+        {titleBlock}
+        {tabBar}
+        <BragFile embedded />
       </>
     )
 

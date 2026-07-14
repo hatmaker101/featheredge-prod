@@ -12,7 +12,6 @@ const WorkQueue = lazy(() => import('./myqueue/WorkQueue'))
 const ActivityLog = lazy(() => import('./activity/ActivityLog'))
 const SyncHealth = lazy(() => import('./health/SyncHealth'))
 const Reports = lazy(() => import('./reports/Reports'))
-const BragFile = lazy(() => import('./bragfile/BragFile'))
 
 const REGISTRY: Record<string, ReactElement> = {
   exec: <ExecDashboard />,
@@ -20,7 +19,6 @@ const REGISTRY: Record<string, ReactElement> = {
   activity: <ActivityLog />,
   health: <SyncHealth />,
   reports: <Reports />,
-  bragfile: <BragFile />,
 }
 
 export function pageElement(product: string, page?: string): ReactElement | null {
