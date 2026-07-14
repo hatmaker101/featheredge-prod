@@ -543,9 +543,9 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
         {item.history.some((e) => new Date(e.at).getTime() < cutoff) ? (
           <button className="hh-btn hh-btn-sm" onClick={() => setAllHistory((v) => !v)}>{allHistory ? 'Show recent only' : 'Show full history'}</button>
         ) : <span />}
-        {item.createdBy === me && item.status !== 'In Progress' && (
-          <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={onDelete}>Delete</button>
-        )}
+        {/* Dev: unconditional delete so any test item can be cleaned up
+            (was gated to creator + not-In-Progress). Re-gate before GA. */}
+        <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={onDelete}>Delete</button>
       </div>
     </div>
   )
