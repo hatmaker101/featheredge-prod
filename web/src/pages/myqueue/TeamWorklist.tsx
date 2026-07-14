@@ -6,13 +6,15 @@ import Modal from '../../components/ui/Modal'
 import AiChat from '../../components/ui/AiChat'
 import { genId } from '../../lib/util'
 import { downloadCsv, csvDate } from '../../lib/csv'
-import { aiEstimate, aiProgress, aiSubtasks } from '../../lib/ai'
+import { aiEstimate, aiProgress, aiSubtasks, aiSubtaskHours } from '../../lib/ai'
 import { recordTechDebtContribution } from '../../lib/bragfile'
 import {
   computePercentComplete,
   deleteTechDebtItem,
   saveTechDebtItem,
+  subtaskEffortTotal,
   subtaskHoursTotal,
+  subtaskWeight,
   useTechDebt,
   HISTORY_WINDOW_MS,
   SUBTASK_AREAS,
@@ -52,6 +54,19 @@ const AREA_BADGE: Record<SubTaskArea, string> = {
   Other: 'hh-badge-neutral',
 }
 const subDone = (it: TechDebtItem) => (it.subtasks ?? []).filter((s) => s.done).length
+
+/** Derive a subtasked item's status + % from its subtasks. No-op for itemless. */
+function applySubtaskStatus(it: TechDebtItem) {
+  const subs = it.subtasks ?? []
+  if (!subs.length) return
+  const allDone = subs.every((s) => s.done)
+  const active = subs.some((s) => s.claimedBy || s.done)
+  it.status = allDone ? 'Done' : active ? 'In Progress' : 'Open'
+  it.closedAt = allDone ? (it.closedAt ?? now()) : undefined
+  it.percentComplete = computePercentComplete(it)
+  // Subtasked items are claimed per-task; clear any stale item-level claim.
+  it.claimedBy = undefined; it.claimedByName = undefined; it.claimedAt = undefined
+}
 
 function Bar({ pct }: { pct: number }) {
   return (
@@ -105,19 +120,67 @@ export default function TeamWorklist() {
       hist(it, 'claimed')
     })
 
-  // Toggle a subtask done/undone. Recomputes the item's (effort-weighted) %.
-  // Allowed on any non-Done item so the team can collaborate on the checklist
-  // regardless of who (if anyone) has formally claimed it.
-  const toggleSubtask = (id: string, subId: string) =>
+  // ---- Per-subtask workflow: anyone can pick up (claim) an individual task,
+  // then log work to complete just that task. The item's status + % derive from
+  // its subtasks (applySubtaskStatus); the item auto-completes when all are done.
+  const claimSubtask = (id: string, subId: string) =>
     mutate(id, (it) => {
-      const st = (it.subtasks ?? []).find((s) => s.id === subId)
-      if (!st) return
-      st.done = !st.done
-      if (st.done) { st.doneBy = me; st.doneByName = myName; st.doneAt = now() }
-      else { st.doneBy = undefined; st.doneByName = undefined; st.doneAt = undefined }
-      it.percentComplete = computePercentComplete(it)
-      hist(it, 'subtask', `${st.done ? '✓' : '↺'} ${st.title}`)
+      const st = it.subtasks.find((s) => s.id === subId)
+      if (!st || st.done || st.claimedBy) return
+      st.claimedBy = me; st.claimedByName = myName; st.claimedAt = now()
+      applySubtaskStatus(it)
+      hist(it, 'claimed', st.title)
     })
+
+  const releaseSubtask = (id: string, subId: string) =>
+    mutate(id, (it) => {
+      const st = it.subtasks.find((s) => s.id === subId)
+      if (!st || st.claimedBy !== me) return
+      st.claimedBy = undefined; st.claimedByName = undefined; st.claimedAt = undefined
+      applySubtaskStatus(it)
+      hist(it, 'returned', st.title)
+    })
+
+  const reopenSubtask = (id: string, subId: string) =>
+    mutate(id, (it) => {
+      const st = it.subtasks.find((s) => s.id === subId)
+      if (!st || !st.done) return
+      st.done = false; st.doneBy = undefined; st.doneByName = undefined; st.doneAt = undefined; st.workLog = undefined
+      applySubtaskStatus(it)
+      hist(it, 'reopened', st.title)
+    })
+
+  // Complete just this subtask: mark done, record the work log, credit the user
+  // a session worth this subtask's share of total effort (→ their Brag File).
+  const completeSubtask = async (id: string, subId: string, workLog: string): Promise<boolean> => {
+    let released: WorkSession | null = null
+    let stTitle = ''
+    const ok = await mutate(id, (it) => {
+      const st = it.subtasks.find((s) => s.id === subId)
+      if (!st || st.done) return
+      stTitle = st.title
+      const total = subtaskEffortTotal(it.subtasks)
+      const share = total > 0 ? Math.round((subtaskWeight(st) / total) * 100) : 0
+      const claimedAt = st.claimedAt ?? now()
+      st.done = true; st.doneBy = me; st.doneByName = myName; st.doneAt = now(); st.workLog = workLog
+      st.claimedBy = undefined; st.claimedByName = undefined; st.claimedAt = undefined
+      const session: WorkSession = { id: genId(), by: me, byName: myName, claimedAt, releasedAt: now(), workLog, percentOfEstimate: share, outcome: 'completed' }
+      it.sessions.push(session)
+      released = structuredClone(session)
+      applySubtaskStatus(it)
+      hist(it, 'completed', st.title)
+    })
+    if (!ok) return false // save failed — keep the modal + work log so they can retry
+    if (released) {
+      try {
+        await recordTechDebtContribution(me, myName, { id, title: items.find((x) => x.id === id)?.title ?? '' }, released, stTitle)
+        qc.invalidateQueries({ queryKey: ['brag', me.toLowerCase()] })
+      } catch {
+        toast('Saved. (Couldn’t update your Brag File just now.)')
+      }
+    }
+    return true
+  }
 
   const reopen = (id: string) =>
     mutate(id, (it) => {
@@ -230,7 +293,7 @@ export default function TeamWorklist() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return items.filter((it) => {
-      if (mineOnly && it.claimedBy !== me && it.createdBy !== me) return false
+      if (mineOnly && it.claimedBy !== me && it.createdBy !== me && !(it.subtasks ?? []).some((s) => s.claimedBy === me || s.assignee === me)) return false
       if (!q) return true
       return it.title.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) || (it.summary ?? '').toLowerCase().includes(q)
     })
@@ -268,6 +331,7 @@ export default function TeamWorklist() {
   const card = (it: TechDebtItem) => {
     const open = expanded === it.id
     const mine = it.claimedBy === me
+    const hasSubs = it.subtasks.length > 0
     return (
       <div key={it.id} className="hh-card" style={{ marginBottom: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
@@ -295,19 +359,34 @@ export default function TeamWorklist() {
             <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 4 }}>added by {first(it.createdByName)} · {fmt(it.createdAt)}</div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {it.status === 'Open' && (
+            {/* Item-level claim/log/reopen apply only to itemless items; subtasked
+                items are claimed & completed per-task inside Details. */}
+            {!hasSubs && it.status === 'Open' && (
               <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => claim(it.id)}>Claim</button>
             )}
-            {it.status === 'In Progress' && mine && (
+            {!hasSubs && it.status === 'In Progress' && mine && (
               <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => setWorking(it)}>Log work…</button>
             )}
-            {it.status === 'Done' && (
+            {!hasSubs && it.status === 'Done' && (
               <button className="hh-btn hh-btn-sm" onClick={() => reopen(it.id)}>↺ Reopen</button>
             )}
-            <button className="hh-btn hh-btn-sm" onClick={() => setExpanded(open ? null : it.id)}>{open ? 'Hide' : 'Details'}</button>
+            <button className="hh-btn hh-btn-sm" onClick={() => setExpanded(open ? null : it.id)}>
+              {open ? 'Hide' : hasSubs ? `Tasks (${subDone(it)}/${it.subtasks.length})` : 'Details'}
+            </button>
           </div>
         </div>
-        {open && <DetailPanel item={it} me={me} onAddNote={(t) => addNote(it.id, t)} onToggleSubtask={(subId) => toggleSubtask(it.id, subId)} onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }} />}
+        {open && (
+          <DetailPanel
+            item={it}
+            me={me}
+            onAddNote={(t) => addNote(it.id, t)}
+            onClaimSubtask={(subId) => claimSubtask(it.id, subId)}
+            onReleaseSubtask={(subId) => releaseSubtask(it.id, subId)}
+            onCompleteSubtask={(subId, log) => completeSubtask(it.id, subId, log)} // returns Promise<boolean>
+            onReopenSubtask={(subId) => reopenSubtask(it.id, subId)}
+            onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }}
+          />
+        )}
       </div>
     )
   }
@@ -361,12 +440,12 @@ export default function TeamWorklist() {
 }
 
 /* ---------- Detail / history panel ---------- */
-function DetailPanel({ item, me, onAddNote, onToggleSubtask, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onToggleSubtask: (subId: string) => void; onDelete: () => void }) {
+function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onDelete: () => void }) {
   const [note, setNote] = useState('')
   const [allHistory, setAllHistory] = useState(false)
+  const [completing, setCompleting] = useState<SubTask | null>(null)
   const cutoff = Date.now() - HISTORY_WINDOW_MS
   const events = [...item.history].sort((a, b) => b.at.localeCompare(a.at)).filter((e) => allHistory || new Date(e.at).getTime() >= cutoff)
-  const locked = item.status === 'Done'
 
   return (
     <div style={{ marginTop: 12, borderTop: '1px solid var(--hh-border-light)', paddingTop: 12 }}>
@@ -377,21 +456,48 @@ function DetailPanel({ item, me, onAddNote, onToggleSubtask, onDelete }: { item:
       {item.subtasks.length > 0 && (
         <div style={{ marginBottom: 12 }}>
           <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>
-            Subtasks — {subDone(item)}/{item.subtasks.length} · {item.percentComplete}% (effort-weighted)
+            Tasks — {subDone(item)}/{item.subtasks.length} · {item.percentComplete}% (effort-weighted)
           </div>
-          {item.subtasks.map((s) => (
-            <label key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, marginBottom: 5, cursor: locked ? 'default' : 'pointer' }}>
-              <input type="checkbox" checked={s.done} disabled={locked} onChange={() => onToggleSubtask(s.id)} style={{ marginTop: 3 }} />
-              <span style={{ minWidth: 0, flex: 1 }}>
-                <span style={{ textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-text)' }}>{s.title}</span>
-                {s.area && <span className={`hh-badge ${AREA_BADGE[s.area]}`} style={{ marginLeft: 6 }}>{s.area}</span>}
-                {s.hours != null && s.hours > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>~{s.hours}h</span>}
-                {s.assignee && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· {s.assignee}</span>}
-                {s.done && s.doneByName && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· ✓ {first(s.doneByName)}</span>}
-              </span>
-            </label>
-          ))}
+          {item.subtasks.map((s) => {
+            const mineSub = s.claimedBy === me
+            return (
+              <div key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, marginBottom: 6 }}>
+                <span style={{ marginTop: 1 }}>{s.done ? '✅' : s.claimedBy ? '🔧' : '⬜'}</span>
+                <span style={{ minWidth: 0, flex: 1 }}>
+                  <span style={{ textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-text)' }}>{s.title}</span>
+                  {s.area && <span className={`hh-badge ${AREA_BADGE[s.area]}`} style={{ marginLeft: 6 }}>{s.area}</span>}
+                  {s.hours != null && s.hours > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>~{s.hours}h</span>}
+                  {s.assignee && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· 👤 {s.assignee}</span>}
+                  {s.done
+                    ? s.doneByName && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· ✓ {first(s.doneByName)}</span>
+                    : s.claimedBy && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· {mineSub ? 'you' : first(s.claimedByName || s.claimedBy)} working it</span>}
+                </span>
+                <span style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                  {s.done ? (
+                    <button className="hh-btn hh-btn-sm" onClick={() => onReopenSubtask(s.id)}>↺</button>
+                  ) : s.claimedBy ? (
+                    mineSub && (
+                      <>
+                        <button className="hh-btn hh-btn-sm hh-btn-success" onClick={() => setCompleting(s)}>Log work ✓</button>
+                        <button className="hh-btn hh-btn-sm" onClick={() => onReleaseSubtask(s.id)}>Release</button>
+                      </>
+                    )
+                  ) : (
+                    <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => onClaimSubtask(s.id)}>Claim</button>
+                  )}
+                </span>
+              </div>
+            )
+          })}
         </div>
+      )}
+
+      {completing && (
+        <SubtaskWorkModal
+          sub={completing}
+          onClose={() => setCompleting(null)}
+          onComplete={(log) => onCompleteSubtask(completing.id, log)}
+        />
       )}
 
       {item.sessions.length > 0 && (
@@ -456,6 +562,7 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
   const [estBusy, setEstBusy] = useState(false)
   const [subtasks, setSubtasks] = useState<SubTask[]>([])
   const [subBusy, setSubBusy] = useState(false)
+  const [hoursBusy, setHoursBusy] = useState(false)
 
   const estimate = async () => {
     if (!title.trim()) { toast('Add a title first'); return }
@@ -488,6 +595,20 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
       toast(e instanceof Error ? e.message : 'Suggestion failed')
     } finally {
       setSubBusy(false)
+    }
+  }
+
+  const estimateHours = async () => {
+    const titles = subtasks.map((s) => s.title.trim()).filter(Boolean)
+    if (!titles.length) { toast('Add subtasks first'); return }
+    setHoursBusy(true)
+    try {
+      const map = await aiSubtaskHours({ title: title.trim(), description, summary, subtasks: titles })
+      setSubtasks((list) => list.map((s) => (map[s.title.trim()] != null ? { ...s, hours: map[s.title.trim()] } : s)))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Estimate failed')
+    } finally {
+      setHoursBusy(false)
     }
   }
 
@@ -546,6 +667,7 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
             <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>Subtasks</span>
             {cleanSubs.length > 0 && <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{cleanSubs.length}{subTotal > 0 ? ` · ~${subTotal}h total` : ''}</span>}
             <span style={{ flex: 1 }} />
+            {cleanSubs.length > 0 && <button className="hh-btn hh-btn-sm" onClick={estimateHours} disabled={hoursBusy}>{hoursBusy ? '⏳ Estimating…' : '🤖 Estimate hours'}</button>}
             <button className="hh-btn hh-btn-sm" onClick={suggestSubtasks} disabled={subBusy}>{subBusy ? '⏳ Thinking…' : '🤖 Suggest subtasks'}</button>
             <button className="hh-btn hh-btn-sm" onClick={addSub}>+ Subtask</button>
           </div>
@@ -585,6 +707,38 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
   )
 }
 
+/* ---------- Per-subtask complete modal ---------- */
+function SubtaskWorkModal({ sub, onClose, onComplete }: { sub: SubTask; onClose: () => void; onComplete: (workLog: string) => Promise<boolean> }) {
+  const [log, setLog] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async () => {
+    setBusy(true)
+    const ok = await onComplete(log.trim())
+    setBusy(false)
+    if (ok) onClose() // on failure keep the modal + work log so they can retry
+  }
+  return (
+    <Modal
+      title={`Complete task — ${sub.title}`}
+      onClose={onClose}
+      maxWidth={520}
+      actions={
+        <>
+          <button className="hh-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button className="hh-btn hh-btn-success" onClick={submit} disabled={busy}>{busy ? '⏳ Saving…' : '✓ Complete task'}</button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <textarea className="hh-input" rows={3} placeholder="What did you get done? (optional)" value={log} onChange={(e) => setLog(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} autoFocus />
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+          Completes only this task and credits it to your Brag File. When every task is done, the item is marked complete automatically.
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
 /* ---------- Work / release modal ---------- */
 function WorkModal({ item, onClose, onRelease }: { item: TechDebtItem; onClose: () => void; onRelease: (item: TechDebtItem, workLog: string, percent: number, rationale: string, outcome: 'returned' | 'completed') => void }) {
   const toast = useToast()
@@ -592,7 +746,6 @@ function WorkModal({ item, onClose, onRelease }: { item: TechDebtItem; onClose: 
   const [percent, setPercent] = useState(0)
   const [rationale, setRationale] = useState('')
   const [busy, setBusy] = useState(false)
-  const hasSubs = (item.subtasks?.length ?? 0) > 0
 
   const estimate = async () => {
     if (!workLog.trim()) { toast('Describe what you did first'); return }
@@ -626,22 +779,14 @@ function WorkModal({ item, onClose, onRelease }: { item: TechDebtItem; onClose: 
           Estimate: {estLabel(item) || 'none'} · already {item.percentComplete}% complete
         </div>
         <textarea className="hh-input" rows={4} placeholder="What did you get done this session?" value={workLog} onChange={(e) => setWorkLog(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} autoFocus />
-        {hasSubs ? (
-          <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
-            🗒 Progress is tracked by subtasks ({subDone(item)}/{item.subtasks.length} done, {item.percentComplete}%). Tick them off under <strong>Details</strong>; completing here checks off any that remain.
-          </div>
-        ) : (
-          <>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={busy}>{busy ? '⏳ Estimating…' : '🤖 Estimate % done'}</button>
-              <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                This session:
-                <input type="number" className="hh-input" style={{ width: 72 }} min={0} max={100} value={percent} onChange={(e) => setPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))} />%
-              </label>
-            </div>
-            {rationale && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>🤖 {rationale}</div>}
-          </>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={busy}>{busy ? '⏳ Estimating…' : '🤖 Estimate % done'}</button>
+          <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+            This session:
+            <input type="number" className="hh-input" style={{ width: 72 }} min={0} max={100} value={percent} onChange={(e) => setPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))} />%
+          </label>
+        </div>
+        {rationale && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>🤖 {rationale}</div>}
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
           Returning keeps your progress on the item; completing marks it 100% done. Either way this stint is saved to your Brag File.
         </div>

@@ -77,6 +77,22 @@ export async function aiSubtasks(ctx: {
   return Array.isArray(r.subtasks) ? r.subtasks : []
 }
 
+/** Estimate hours for each of the given subtask titles, in the item's context.
+ *  Returns a title→hours map (titles echoed verbatim by the model). */
+export async function aiSubtaskHours(ctx: {
+  title: string
+  description?: string
+  summary?: string
+  subtasks: string[]
+}): Promise<Record<string, number>> {
+  const r = await aiJson<{ hours?: { title?: string; hours?: number }[] }>('techdebt-subtask-hours', ctx)
+  const out: Record<string, number> = {}
+  for (const h of r.hours ?? []) {
+    if (h.title && Number(h.hours) > 0) out[h.title] = Number(h.hours)
+  }
+  return out
+}
+
 /** Estimate what % of the ORIGINAL total effort a work session completed. */
 export function aiProgress(ctx: {
   title: string

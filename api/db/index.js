@@ -3535,6 +3535,13 @@ Summary: ${j(ctx.summary)}`;
 Title: ${j(ctx.title)}
 Description: ${j(ctx.description)}
 Summary: ${j(ctx.summary)}`;
+    case 'techdebt-subtask-hours':
+      return `You are an engineering lead estimating effort for the subtasks of a technical-debt work item. Using the item context and the list of subtask titles below, estimate hands-on hours for EACH subtask (whole or half numbers) reflecting its real difficulty — building something from scratch should score much higher than a small change to something that already exists. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"hours":[{"title":"<verbatim subtask title>","hours":<number>}]}. Include every subtask exactly once, echoing its title verbatim.
+
+Item title: ${j(ctx.title)}
+Description: ${j(ctx.description)}
+Summary: ${j(ctx.summary)}
+Subtasks: ${j(ctx.subtasks)}`;
     case 'techdebt-progress':
       return `You are an engineering lead assessing how much of a technical-debt item was completed in one work session. The item's original full-effort estimate is ${j(ctx.estimateLow)}-${j(ctx.estimateHigh)} hours, and ${j(ctx.priorPercent)}% of the total was already completed by earlier sessions. Given the work log below, estimate what percentage of the ORIGINAL TOTAL effort THIS session completed (0-100, incremental — not cumulative). Respond with ONLY a JSON object — no prose, no markdown fences: {"percent": <number>, "rationale": "<one sentence>"}.
 
@@ -3548,7 +3555,7 @@ async function handleAiAssist(context, req) {
   const body = req.body || {};
   const prompt = _aiPrompt(body.task, body.context);
   if (!prompt) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing task' }) }; return; }
-  const maxTokens = (body.task === 'exec-summary' || body.task === 'techdebt-subtasks') ? 900 : 600;
+  const maxTokens = (body.task === 'exec-summary' || body.task === 'techdebt-subtasks' || body.task === 'techdebt-subtask-hours') ? 900 : 600;
   const r = await callClaude(prompt, maxTokens);
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) };
 }

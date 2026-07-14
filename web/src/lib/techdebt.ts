@@ -49,13 +49,21 @@ export type SubTaskArea = 'Firewall' | 'Identity' | 'DLP' | 'Vulnerabilities' | 
 export const SUBTASK_AREAS: SubTaskArea[] = ['Firewall', 'Identity', 'DLP', 'Vulnerabilities', 'Other']
 
 /** A concrete, independently-completable piece of a debt item. `hours` is the
- *  AI-estimated effort weight; item % complete = completed effort / total effort. */
+ *  AI-estimated effort weight; item % complete = completed effort / total effort.
+ *  Each subtask can be claimed and completed independently by any user. */
 export interface SubTask {
   id: string
   title: string
   area?: SubTaskArea
   hours?: number
+  /** Optional pre-assigned owner (free-text name/email). */
   assignee?: string
+  /** Who has actively picked up this subtask (cleared on complete/release). */
+  claimedBy?: string
+  claimedByName?: string
+  claimedAt?: string
+  /** Work log captured when the subtask was completed. */
+  workLog?: string
   done: boolean
   doneBy?: string
   doneByName?: string
@@ -67,7 +75,7 @@ export interface HistoryEvent {
   at: string
   by: string
   byName: string
-  kind: 'created' | 'claimed' | 'returned' | 'completed' | 'reopened' | 'note' | 'estimated' | 'subtask'
+  kind: 'created' | 'claimed' | 'returned' | 'completed' | 'reopened' | 'note' | 'estimated'
   detail?: string
 }
 

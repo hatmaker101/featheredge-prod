@@ -110,15 +110,19 @@ export async function recordTechDebtContribution(
   ownerName: string,
   item: Pick<TechDebtItem, 'id' | 'title'>,
   session: WorkSession,
+  subtaskTitle?: string,
 ): Promise<void> {
   const at = session.releasedAt ?? new Date().toISOString()
   const verb = session.outcome === 'completed' ? 'Completed' : 'Advanced'
+  const what = subtaskTitle
+    ? `the subtask “${subtaskTitle}” of tech-debt item “${item.title}”`
+    : `the tech-debt item “${item.title}”`
   await addAccomplishment(owner, ownerName, {
     id: `td:${item.id}:${session.id}`,
     at,
     title: item.title,
     polished:
-      `${verb} the tech-debt item “${item.title}” (~${Math.round(session.percentOfEstimate)}% of the estimated effort).` +
+      `${verb} ${what} (~${Math.round(session.percentOfEstimate)}% of the estimated effort).` +
       (session.workLog ? ` ${session.workLog}` : ''),
     source: 'techdebt',
     techDebtItemId: item.id,
