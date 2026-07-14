@@ -42,3 +42,12 @@ export async function notifyAssignment(input: {
 }): Promise<void> {
   await callAction('techdebt-notify', { body: input })
 }
+
+/** Post a congrats to the team channel when a tech-debt item is completed —
+ *  names of everyone who worked on it, no percentages. Best-effort. */
+export async function notifyTechDebtCompleted(input: {
+  title: string
+  contributors: string[]
+}): Promise<void> {
+  await callAction('techdebt-completed', { body: input })
+}

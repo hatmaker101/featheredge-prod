@@ -8,7 +8,7 @@ import { genId } from '../../lib/util'
 import { downloadCsv, csvDate } from '../../lib/csv'
 import { aiEstimate, aiPriority, aiProgress, aiSubtasks, aiSubtaskHours } from '../../lib/ai'
 import { recordTechDebtContribution } from '../../lib/bragfile'
-import { listOrgPeople, notifyAssignment } from '../../lib/org'
+import { listOrgPeople, notifyAssignment, notifyTechDebtCompleted } from '../../lib/org'
 import {
   computePercentComplete,
   deleteTechDebtItem,
@@ -59,6 +59,14 @@ const AREA_BADGE: Record<SubTaskArea, string> = {
   Other: 'hh-badge-neutral',
 }
 const subDone = (it: TechDebtItem) => (it.subtasks ?? []).filter((s) => s.done).length
+
+/** Distinct display names of everyone who worked an item (sessions + task completers). */
+const contributorNames = (it: TechDebtItem): string[] => {
+  const names = new Set<string>()
+  for (const s of it.sessions) if (s.byName) names.add(s.byName)
+  for (const s of it.subtasks ?? []) if (s.done && s.doneByName) names.add(s.doneByName)
+  return [...names]
+}
 
 const PRIORITY_BADGE: Record<TechDebtPriority, string> = {
   Critical: 'hh-badge-danger',
@@ -197,6 +205,7 @@ export default function TeamWorklist() {
   const completeSubtask = async (id: string, subId: string, workLog: string): Promise<boolean> => {
     let released: WorkSession | null = null
     let stTitle = ''
+    let completed: { title: string; contributors: string[] } | null = null
     const ok = await mutate(id, (it) => {
       const st = it.subtasks.find((s) => s.id === subId)
       if (!st || st.done) return
@@ -211,8 +220,11 @@ export default function TeamWorklist() {
       released = structuredClone(session)
       applySubtaskStatus(it)
       hist(it, 'completed', st.title)
+      // Completing the LAST task finishes the item — celebrate in the channel.
+      if (it.status === 'Done') completed = { title: it.title, contributors: contributorNames(it) }
     })
     if (!ok) return false // save failed — keep the modal + work log so they can retry
+    if (completed) notifyTechDebtCompleted(completed).catch(() => {})
     if (released) {
       try {
         await recordTechDebtContribution(me, myName, { id, title: items.find((x) => x.id === id)?.title ?? '' }, released, stTitle)
@@ -243,6 +255,7 @@ export default function TeamWorklist() {
   // add the contribution to the working user's own brag file.
   const release = async (item: TechDebtItem, workLog: string, percent: number, rationale: string, outcome: 'returned' | 'completed') => {
     let released: WorkSession | null = null
+    let completed: { title: string; contributors: string[] } | null = null
     const ok = await mutate(item.id, (it) => {
       // Only ever edit MY own in-progress session; synthesize one if missing
       // (e.g. a legacy/migrated item that predates the session model) so we
@@ -275,6 +288,7 @@ export default function TeamWorklist() {
         it.status = 'Done'
         it.closedAt = now()
         hist(it, 'completed', `${Math.round(open.percentOfEstimate)}% this session`)
+        completed = { title: it.title, contributors: contributorNames(it) }
       } else {
         it.status = 'Open'
         hist(it, 'returned', `${Math.round(open.percentOfEstimate)}% this session`)
@@ -282,6 +296,7 @@ export default function TeamWorklist() {
       it.percentComplete = computePercentComplete(it)
     })
     if (!ok) return // save failed — keep the modal + work log so they can retry
+    if (completed) notifyTechDebtCompleted(completed).catch(() => {})
     if (released) {
       try {
         await recordTechDebtContribution(me, myName, { id: item.id, title: item.title }, released)

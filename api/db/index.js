@@ -4389,6 +4389,45 @@ async function handleReviewDigest(context, req) {
   }
 }
 
+// Celebrate a completed tech-debt item in the team channel — names of everyone
+// who worked on it + a congrats. No percentages/breakdown, by request.
+async function handleTechDebtCompleted(context, req) {
+  try {
+    const b = req.body || {};
+    const title = String(b.title || '').slice(0, 200);
+    if (!title) { context.res = { status: 400, body: JSON.stringify({ error: 'title required' }) }; return; }
+    const contributors = [...new Set((Array.isArray(b.contributors) ? b.contributors : []).map(s => String(s).trim()).filter(Boolean))].slice(0, 50);
+    const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+    const who = contributors.length ? contributors.join(', ') : 'the team';
+    const heading = '🎉 Tech debt completed';
+    const lead = `“${title}” is done — nice work!`;
+    const thanks = `Thanks to ${who} for getting this across the line. 🙌`;
+    const out = {};
+    if (process.env.TEAMS_WORKFLOW_URL) {
+      const card = {
+        type: 'AdaptiveCard', $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', version: '1.4',
+        body: [
+          { type: 'TextBlock', size: 'Large', weight: 'Bolder', color: 'Good', text: heading },
+          { type: 'TextBlock', wrap: true, text: lead },
+          { type: 'TextBlock', wrap: true, text: thanks },
+        ],
+      };
+      if (baseUrl) card.actions = [{ type: 'Action.OpenUrl', title: 'Open Work Queue', url: feDeepLink(baseUrl, 'myqueue') }];
+      try { out.teams = await postTeams(process.env.TEAMS_WORKFLOW_URL, { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: card }] }); }
+      catch (e) { out.teamsError = e.message; }
+    }
+    if (process.env.REVIEW_DIGEST_FROM && process.env.REVIEW_DIGEST_TO) {
+      try { out.email = await graphSendMail('🎉 ' + heading, buildEntityAlertHtml(heading, lead, [thanks], baseUrl, 'myqueue')); }
+      catch (e) { out.emailError = e.message; }
+    }
+    if (!process.env.TEAMS_WORKFLOW_URL && !process.env.REVIEW_DIGEST_FROM) out.warning = 'No channel configured';
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: true, ...out }) };
+  } catch (e) {
+    context.log.error('techdebt-completed failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* ============================================================
    SERVER-SIDE IDENTITY AUTO-SYNC — fetch + merge + persist for the
    daily cron, mirroring the client merges. Fires new-addition alerts
@@ -5683,6 +5722,11 @@ module.exports = async function (context, req) {
       if (action === 'techdebt-notify') {
         if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'techdebt-notify requires POST' } }; return; }
         await handleTechDebtNotify(context, req);
+        return;
+      }
+      if (action === 'techdebt-completed') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'techdebt-completed requires POST' } }; return; }
+        await handleTechDebtCompleted(context, req);
         return;
       }
       if (action === 'brag-get') {
