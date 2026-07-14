@@ -666,6 +666,62 @@ async function handleMemberAccountsSync(context) {
 }
 
 /* ============================================================
+   MANAGER HIERARCHY SYNC — each member user's manager, via
+   Graph $expand=manager. Used to authorize brag-file visibility
+   (owner + manager + manager's manager). Uses the existing
+   User.Read.All app permission. Returns a compact email→manager-
+   email map that the frontend persists as the org-hierarchy blob;
+   the backend reads that blob to gate brag access.
+   ============================================================ */
+async function fetchManagerHierarchy() {
+  const token = await getGraphToken();
+  const url = 'https://graph.microsoft.com/v1.0/users?' +
+    '$filter=' + encodeURIComponent("userType eq 'Member'") +
+    '&$select=id,displayName,userPrincipalName,mail' +
+    '&$expand=' + encodeURIComponent('manager($select=id,displayName,userPrincipalName,mail)') +
+    '&$count=true&$top=100';
+  const raw = await graphGetAllPages(token, url);
+  const norm = s => (s || '').trim().toLowerCase();
+  const map = {};    // employee email → manager email
+  const names = {};  // email → displayName (for UI)
+  let withManager = 0;
+  for (const u of raw) {
+    const email = norm(u.mail || u.userPrincipalName);
+    if (!email) continue;
+    if (u.displayName) names[email] = u.displayName;
+    const mgr = u.manager;
+    const mgrEmail = mgr ? norm(mgr.mail || mgr.userPrincipalName) : '';
+    if (mgrEmail) {
+      map[email] = mgrEmail;
+      withManager++;
+      if (mgr.displayName && !names[mgrEmail]) names[mgrEmail] = mgr.displayName;
+    }
+  }
+  return { map, names, total: raw.length, withManager, syncedAt: new Date().toISOString() };
+}
+async function handleManagerSync(context) {
+  try {
+    const result = await fetchManagerHierarchy();
+    // Persist SERVER-SIDE and block generic writes to this id: the org map is
+    // the brag authorization source, so a client-writable copy would let a
+    // caller grant itself manager rights and read others' brag files.
+    const { container: c, error } = getContainers();
+    if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+    await c.items.upsert({ id: 'org-hierarchy', ...result });
+    cachedOrgMap = result.map;
+    cachedOrgMapAt = Date.now();
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ total: result.total, withManager: result.withManager, syncedAt: result.syncedAt }),
+    };
+  } catch (e) {
+    context.log.error('Manager hierarchy sync failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    PURVIEW INFORMATION PROTECTION — published sensitivity labels.
    App-only via InformationProtectionPolicy.Read.All on the beta
    informationProtection/policy/labels endpoint. (Auto-label policy
@@ -3314,6 +3370,21 @@ async function callClaude(prompt, maxTokens, modelOverride) {
     return { model, text: (j.content || []).map(b => b.text || '').join('\n').trim() };
   } catch (e) { return { error: e.message }; }
 }
+// Multi-turn Claude call. `messages` is an array of {role:'user'|'assistant', content}.
+// `system` is the system prompt string. Returns { model, text } | { error } | { skipped }.
+async function callClaudeChat(system, messages, maxTokens, modelOverride) {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) return { skipped: 'ANTHROPIC_API_KEY not set' };
+  const model = modelOverride || process.env.VULN_AI_MODEL || 'claude-haiku-4-5-20251001';
+  const payload = { model, max_tokens: maxTokens || 800, messages };
+  if (system) payload.system = system;
+  try {
+    const res = await curlPostJsonHeaders('https://api.anthropic.com/v1/messages', JSON.stringify(payload), { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, 60);
+    if (res.status !== 200) return { error: 'Claude ' + res.status + ': ' + (res.body || '').slice(0, 200) };
+    const j = JSON.parse(res.body);
+    return { model, text: (j.content || []).map(b => b.text || '').join('\n').trim() };
+  } catch (e) { return { error: e.message }; }
+}
 async function claudeRemediationSummary(cve, nvd, kev) {
   const refLines = ((nvd && nvd.references) || []).slice(0, 15).map(r => `- ${r.url} [${(r.tags || []).join(', ')}]`).join('\n');
   return callClaude(`You are a security remediation assistant. Using only the data below, give concise, actionable remediation steps for ${cve} — specific patch versions, configuration changes, or workarounds where possible. Respond as 4-6 short bullet points, no preamble.
@@ -3357,6 +3428,17 @@ Observation / notes: ${j(ctx.observation)}`;
 Item: ${j(ctx.entity)}
 Outcome: ${j(ctx.outcome)}
 Details: ${j(ctx.detail)}`;
+    case 'techdebt-estimate':
+      return `You are an engineering lead estimating effort for a technical-debt work item. Using only the item below, estimate the hands-on effort to complete it as a range in hours. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"low": <number>, "high": <number>, "rationale": "<one or two sentences>"}. Use whole or half-hour numbers and ensure low <= high.
+
+Title: ${j(ctx.title)}
+Description: ${j(ctx.description)}
+Summary: ${j(ctx.summary)}`;
+    case 'techdebt-progress':
+      return `You are an engineering lead assessing how much of a technical-debt item was completed in one work session. The item's original full-effort estimate is ${j(ctx.estimateLow)}-${j(ctx.estimateHigh)} hours, and ${j(ctx.priorPercent)}% of the total was already completed by earlier sessions. Given the work log below, estimate what percentage of the ORIGINAL TOTAL effort THIS session completed (0-100, incremental — not cumulative). Respond with ONLY a JSON object — no prose, no markdown fences: {"percent": <number>, "rationale": "<one sentence>"}.
+
+Item: ${j(ctx.title)}
+Work completed this session: ${j(ctx.workLog)}`;
     default:
       return null;
   }
@@ -3367,6 +3449,47 @@ async function handleAiAssist(context, req) {
   if (!prompt) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing task' }) }; return; }
   const maxTokens = body.task === 'exec-summary' ? 900 : 600;
   const r = await callClaude(prompt, maxTokens);
+  context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) };
+}
+// Multi-turn chat system prompts, keyed by task. Powers ?action=ai-chat — the
+// back-and-forth used for tech-debt summaries, brag-file polishing, and review Q&A.
+function _aiChatSystem(task, ctx) {
+  ctx = ctx || {};
+  const j = v => (v == null ? 'n/a' : (typeof v === 'string' ? v : JSON.stringify(v)));
+  switch (task) {
+    case 'techdebt-summary':
+      return `You are helping an engineer write a clear, concise summary for a technical-debt work item so any teammate could pick it up cold. Keep summaries to 2-4 sentences: what the debt is, why it matters, and what "done" looks like. When the user gives rough notes, produce a tightened summary; when they ask for changes, revise it. Reply with just the summary text unless the user asks you a direct question.
+
+Item title: ${j(ctx.title)}
+Current description: ${j(ctx.description)}`;
+    case 'brag-polish':
+      return `You help an employee turn rough notes or stream-of-consciousness into a single polished, professional accomplishment statement for a performance review or brag document. Write in first person, past tense, results-oriented, as one short paragraph (2-4 sentences). Lead with impact. Where the notes imply scale or outcomes, SUGGEST concrete measurables the employee could quantify (e.g. "~[N] hours saved", "[N] systems", "[X]% reduction") — but never invent specific numbers; leave them as bracketed placeholders for the employee to fill in. When asked to revise, revise. Reply with just the polished statement unless the user asks you a direct question.`;
+    case 'brag-review':
+      return `You are helping an employee prepare for a performance review using their accomplishments ("brag file"), provided below as JSON. Answer their questions — including standard review prompts like "what was your most important accomplishment this year?" — grounded ONLY in the provided accomplishments. Be specific, reference the relevant items, and group by theme where useful. If the file lacks evidence for a question, say so plainly rather than inventing. Be concise and professional.
+
+Brag file (accomplishments): ${j(ctx.accomplishments)}`;
+    default:
+      return null;
+  }
+}
+async function handleAiChat(context, req) {
+  const body = req.body || {};
+  const system = _aiChatSystem(body.task, body.context);
+  if (!system) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing chat task' }) }; return; }
+  const messages = Array.isArray(body.messages)
+    ? body.messages.filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    : [];
+  if (!messages.length || messages[messages.length - 1].role !== 'user') {
+    context.res = { status: 400, body: JSON.stringify({ error: 'messages must be a non-empty array ending with a user turn' }) };
+    return;
+  }
+  // Bound the conversation so an authenticated caller can't drive an unbounded
+  // (cost-bearing) LLM request through the proxy.
+  if (messages.length > 40 || messages.reduce((n, m) => n + m.content.length, 0) > 60000) {
+    context.res = { status: 400, body: JSON.stringify({ error: 'Conversation too long' }) };
+    return;
+  }
+  const r = await callClaudeChat(system, messages, 900);
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) };
 }
 async function handleVulnMitigation(context, req) {
@@ -5001,6 +5124,128 @@ async function handleVantaPush(context, req) {
 }
 
 /* ============================================================
+   BRAG FILE — personal accomplishment records with SERVER-SIDE
+   visibility enforcement. A brag doc is a Cosmos item with
+   id `brag:<owner-email>` and type 'brag'. Only the owner, the
+   owner's manager, and the manager's manager may READ it; only
+   the owner may WRITE it. The generic blob/record handler blocks
+   the `brag:` id space and the 'brag' type, so these brag-* actions
+   are the ONLY access path.
+   ============================================================ */
+const BRAG_PREFIX = 'brag:';
+const BRAG_TYPE = 'brag';
+const bragDocId = email => BRAG_PREFIX + String(email || '').trim().toLowerCase();
+
+// Decode the SWA client-principal header → caller email (lowercased) or ''.
+function callerEmail(req) {
+  const hdr = req.headers['x-ms-client-principal'];
+  if (!hdr) return '';
+  try {
+    const p = JSON.parse(Buffer.from(hdr, 'base64').toString('utf8'));
+    return String(p.userDetails || '').trim().toLowerCase();
+  } catch { return ''; }
+}
+
+// org-hierarchy map (email → manager email), cached briefly across warm calls.
+let cachedOrgMap = null;
+let cachedOrgMapAt = 0;
+async function getOrgMap(context) {
+  const now = Date.now();
+  if (cachedOrgMap && now - cachedOrgMapAt < 300_000) return cachedOrgMap;
+  const { container: c, error } = getContainers();
+  if (error) return cachedOrgMap || {};
+  try {
+    const { resource } = await c.item('org-hierarchy', 'org-hierarchy').read();
+    cachedOrgMap = (resource && resource.map) || {};
+    cachedOrgMapAt = now;
+  } catch (e) {
+    if (e.code === 404) { cachedOrgMap = {}; cachedOrgMapAt = now; }
+    // Transient error: keep any prior map but DON'T extend the cache window,
+    // so the next call retries instead of pinning a stale/empty map for 5 min.
+    else if (context) context.log.error('org-hierarchy read failed:', e.message);
+  }
+  return cachedOrgMap || {};
+}
+
+// Can `caller` view `owner`'s brag file? Owner, owner's manager, or manager's manager.
+function canViewBrag(caller, owner, orgMap) {
+  caller = (caller || '').toLowerCase();
+  owner = (owner || '').toLowerCase();
+  if (!caller || !owner) return false;
+  if (caller === owner) return true;
+  const mgr = (orgMap[owner] || '').toLowerCase();
+  if (mgr && caller === mgr) return true;
+  const mgr2 = mgr ? (orgMap[mgr] || '').toLowerCase() : '';
+  if (mgr2 && caller === mgr2) return true;
+  return false;
+}
+
+async function handleBragGet(context, req) {
+  const caller = callerEmail(req);
+  if (!caller) { context.res = { status: 401, body: JSON.stringify({ error: 'No caller identity' }) }; return; }
+  const owner = String(req.query.user || caller).trim().toLowerCase();
+  const orgMap = await getOrgMap(context);
+  if (!canViewBrag(caller, owner, orgMap)) {
+    context.res = { status: 403, body: JSON.stringify({ error: 'Not authorized to view this brag file' }) };
+    return;
+  }
+  const { container: c, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  const readOnly = caller !== owner;
+  try {
+    const { resource } = await c.item(bragDocId(owner), bragDocId(owner)).read();
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc: resource || null, readOnly, owner }) };
+  } catch (e) {
+    if (e.code === 404) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc: null, readOnly, owner }) }; return; }
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+async function handleBragSave(context, req) {
+  const caller = callerEmail(req);
+  if (!caller) { context.res = { status: 401, body: JSON.stringify({ error: 'No caller identity' }) }; return; }
+  const doc = (req.body && req.body.doc) || req.body || {};
+  const owner = String(doc.owner || '').trim().toLowerCase();
+  if (!owner) { context.res = { status: 400, body: JSON.stringify({ error: 'doc.owner required' }) }; return; }
+  if (caller !== owner) { context.res = { status: 403, body: JSON.stringify({ error: 'You may only edit your own brag file' }) }; return; }
+  const { container: c, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  const toSave = { ...doc, id: bragDocId(owner), type: BRAG_TYPE, owner, updatedAt: new Date().toISOString() };
+  try {
+    const { resource } = await c.items.upsert(toSave);
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resource) };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+async function handleBragListVisible(context, req) {
+  const caller = callerEmail(req);
+  if (!caller) { context.res = { status: 401, body: JSON.stringify({ error: 'No caller identity' }) }; return; }
+  const orgMap = await getOrgMap(context);
+  const { container: c, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  try {
+    const { resources } = await c.items.query({
+      query: 'SELECT c.owner, c.ownerName, c.updatedAt, c.accomplishments FROM c WHERE c.type = @t',
+      parameters: [{ name: '@t', value: BRAG_TYPE }],
+    }).fetchAll();
+    const files = resources
+      .filter(d => canViewBrag(caller, d.owner, orgMap))
+      .map(d => ({
+        owner: d.owner,
+        ownerName: d.ownerName || d.owner,
+        updatedAt: d.updatedAt || '',
+        count: Array.isArray(d.accomplishments) ? d.accomplishments.length : 0,
+        relation: d.owner === caller ? 'self' : 'report',
+      }));
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ files }) };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
    MAIN HANDLER
    ============================================================ */
 
@@ -5159,6 +5404,28 @@ module.exports = async function (context, req) {
         await handleAiAssist(context, req);
         return;
       }
+      if (action === 'ai-chat') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'ai-chat requires POST' } }; return; }
+        await handleAiChat(context, req);
+        return;
+      }
+      if (action === 'graph-manager-sync') {
+        await handleManagerSync(context);
+        return;
+      }
+      if (action === 'brag-get') {
+        await handleBragGet(context, req);
+        return;
+      }
+      if (action === 'brag-save') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'brag-save requires POST' } }; return; }
+        await handleBragSave(context, req);
+        return;
+      }
+      if (action === 'brag-list-visible') {
+        await handleBragListVisible(context, req);
+        return;
+      }
       if (action === 'fs-ticket-status') {
         await handleFsTicketStatus(context, req);
         return;
@@ -5280,6 +5547,27 @@ module.exports = async function (context, req) {
   }
   const id = req.query.id || req.query.blob?.replace(/\.json$/, '') || '';
 
+  // Brag files are private: reachable ONLY via the authorized brag-* actions,
+  // never the generic blob/record store. Block the id space from the query AND
+  // the request body (POST/PUT/PATCH take the id from body.id), any body that
+  // carries type='brag', and the brag type filter.
+  const effId = String(id || (req.body && req.body.id) || '').toLowerCase();
+  if (effId.startsWith(BRAG_PREFIX) || (req.body && req.body.type === BRAG_TYPE)) {
+    context.res = { status: 403, body: { error: 'Brag files are accessible only via brag-* actions' } };
+    return;
+  }
+  if ((req.query.filter_field || '') === 'type' && String(req.query.filter_value || '').toLowerCase() === BRAG_TYPE) {
+    context.res = { status: 403, body: { error: 'Brag files are accessible only via brag-* actions' } };
+    return;
+  }
+  // The org-hierarchy doc is the brag authorization source — server-managed
+  // only. Reads are fine (directory data), but block every client write so
+  // nobody can grant themselves a manager relationship and escalate brag access.
+  if (effId === 'org-hierarchy' && method !== 'GET') {
+    context.res = { status: 403, body: { error: 'org-hierarchy is server-managed (use ?action=graph-manager-sync)' } };
+    return;
+  }
+
   try {
     let result;
     if (method === 'GET') {
@@ -5302,7 +5590,9 @@ module.exports = async function (context, req) {
           querySpec = { query: 'SELECT * FROM c' };
         }
         const { resources } = await target.items.query(querySpec).fetchAll();
-        result = resources;
+        // Never expose brag docs through the generic store (belt-and-suspenders
+        // with the id/type guards above — covers unfiltered SELECT * scans).
+        result = resources.filter(r => !(r && (r.type === BRAG_TYPE || (typeof r.id === 'string' && r.id.toLowerCase().startsWith(BRAG_PREFIX)))));
       }
     } else if (method === 'POST') {
       const body = req.body || {};

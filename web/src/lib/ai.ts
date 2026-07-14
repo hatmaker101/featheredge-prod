@@ -2,10 +2,71 @@ import { callAction } from './api'
 
 /** Claude assist (finding write-ups, remediation, exec summaries) via ?action=ai-assist. */
 export async function aiAssist(task: string, context: Record<string, unknown>): Promise<string> {
-  const r = await callAction<{ text?: string; skipped?: boolean; error?: string }>('ai-assist', {
+  const r = await callAction<{ text?: string; skipped?: string; error?: string }>('ai-assist', {
     body: { task, context },
   })
   if (r.skipped) throw new Error('AI not configured — set ANTHROPIC_API_KEY')
   if (r.error) throw new Error(r.error)
   return r.text || ''
+}
+
+/** One chat turn. `role` is the author; `content` is the message text. */
+export interface ChatTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+/**
+ * Multi-turn Claude chat via ?action=ai-chat. `task` selects a server-side
+ * system prompt (techdebt-summary | brag-polish | brag-review); `context`
+ * is folded into that system prompt; `messages` is the running conversation
+ * and MUST end with a user turn. Returns the assistant's reply text.
+ */
+export async function aiChat(
+  task: string,
+  context: Record<string, unknown>,
+  messages: ChatTurn[],
+): Promise<string> {
+  const r = await callAction<{ text?: string; skipped?: string; error?: string }>('ai-chat', {
+    body: { task, context, messages },
+  })
+  if (r.skipped) throw new Error('AI not configured — set ANTHROPIC_API_KEY')
+  if (r.error) throw new Error(r.error)
+  return r.text || ''
+}
+
+/**
+ * Ask Claude for a one-shot JSON answer and parse it. Tolerates markdown
+ * fences / stray prose by extracting the first `{…}` block. Throws if no
+ * parseable object is found.
+ */
+export async function aiJson<T>(task: string, context: Record<string, unknown>): Promise<T> {
+  const text = await aiAssist(task, context)
+  const match = text.match(/\{[\s\S]*\}/)
+  if (!match) throw new Error('AI did not return a usable answer — please try again')
+  try {
+    return JSON.parse(match[0]) as T
+  } catch {
+    throw new Error('AI did not return a usable answer — please try again')
+  }
+}
+
+/** Effort estimate for a tech-debt item (hours range + rationale). */
+export function aiEstimate(ctx: {
+  title: string
+  description?: string
+  summary?: string
+}): Promise<{ low: number; high: number; rationale: string }> {
+  return aiJson('techdebt-estimate', ctx)
+}
+
+/** Estimate what % of the ORIGINAL total effort a work session completed. */
+export function aiProgress(ctx: {
+  title: string
+  workLog: string
+  estimateLow?: number
+  estimateHigh?: number
+  priorPercent?: number
+}): Promise<{ percent: number; rationale: string }> {
+  return aiJson('techdebt-progress', ctx)
 }
