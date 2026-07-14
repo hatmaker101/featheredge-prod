@@ -116,6 +116,9 @@ export default function AdminPanel() {
           <button className="hh-btn hh-btn-primary" onClick={() => runMigration('identity-migrate', 'Identity migration')} disabled={!!busy}>
             {busy === 'identity-migrate' ? '…' : 'Run identity migration'}
           </button>
+          <button className="hh-btn hh-btn-primary" onClick={() => runMigration('techdebt-migrate', 'Tech Debt migration')} disabled={!!busy}>
+            {busy === 'techdebt-migrate' ? '…' : 'Run Tech Debt migration'}
+          </button>
         </div>
         <p style={{ fontSize: 12, color: 'var(--hh-text-light)', marginTop: 10 }}>
           Migrations are non-destructive and idempotent — they split the large monolith blobs into per-record / per-collection stores. Results are also logged to the browser console.
