@@ -50,4 +50,5 @@ jobs:
           call "labels-auto-sync";                  sleep $STAGGER
           call "tanium-sync";                       sleep $STAGGER
           call "tanium-patch-sync";                 sleep $STAGGER
+          call "graph-manager-sync";                sleep $STAGGER
           call "storage-check"

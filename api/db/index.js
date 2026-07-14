@@ -673,31 +673,69 @@ async function handleMemberAccountsSync(context) {
    email map that the frontend persists as the org-hierarchy blob;
    the backend reads that blob to gate brag access.
    ============================================================ */
+// Scope the manager-hierarchy sync to specific Entra groups (Security, IT, …)
+// rather than the whole tenant. MANAGER_SYNC_GROUP_IDS is a comma-separated
+// list of group Object IDs (GUIDs); brag visibility only needs the teams that
+// actually use the Brag File. A member's DIRECT manager always resolves (it
+// comes from $expand=manager regardless of the manager's own group membership);
+// the manager's-manager level only resolves if that person is also in a synced
+// group — acceptable while the feature is scoped to these teams.
 async function fetchManagerHierarchy() {
+  const groupIds = (process.env.MANAGER_SYNC_GROUP_IDS || '')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  if (!groupIds.length) {
+    throw new Error('MANAGER_SYNC_GROUP_IDS not configured — set one or more Entra group Object IDs (comma-separated)');
+  }
+  const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const token = await getGraphToken();
-  const url = 'https://graph.microsoft.com/v1.0/users?' +
-    '$filter=' + encodeURIComponent("userType eq 'Member'") +
-    '&$select=id,displayName,userPrincipalName,mail' +
-    '&$expand=' + encodeURIComponent('manager($select=id,displayName,userPrincipalName,mail)') +
-    '&$count=true&$top=100';
-  const raw = await graphGetAllPages(token, url);
   const norm = s => (s || '').trim().toLowerCase();
   const map = {};    // employee email → manager email
   const names = {};  // email → displayName (for UI)
+  const errors = [];
+  const seen = new Set();  // dedupe members shared across groups
+  let total = 0;
   let withManager = 0;
-  for (const u of raw) {
-    const email = norm(u.mail || u.userPrincipalName);
-    if (!email) continue;
-    if (u.displayName) names[email] = u.displayName;
-    const mgr = u.manager;
-    const mgrEmail = mgr ? norm(mgr.mail || mgr.userPrincipalName) : '';
-    if (mgrEmail) {
-      map[email] = mgrEmail;
-      withManager++;
-      if (mgr.displayName && !names[mgrEmail]) names[mgrEmail] = mgr.displayName;
+  for (const gid of groupIds) {
+    if (!GUID_RE.test(gid)) { errors.push({ groupId: gid, error: 'invalid GUID — skipped' }); continue; }
+    // No $count here: combining $count with $expand on the member cast endpoint
+    // trips Graph's advanced-query restriction (400, or $expand silently dropped).
+    const url = 'https://graph.microsoft.com/v1.0/groups/' + encodeURIComponent(gid) +
+      '/members/microsoft.graph.user?$select=id,displayName,userPrincipalName,mail' +
+      '&$expand=' + encodeURIComponent('manager($select=id,displayName,userPrincipalName,mail)') +
+      '&$top=100';
+    let raw;
+    try { raw = await graphGetAllPages(token, url); }
+    catch (e) { errors.push({ groupId: gid, error: e.message }); continue; }
+    for (const u of raw) {
+      const email = norm(u.mail || u.userPrincipalName);
+      if (!email || seen.has(email)) continue;
+      seen.add(email);
+      total++;
+      if (u.displayName) names[email] = u.displayName;
+      const mgr = u.manager;
+      const mgrEmail = mgr ? norm(mgr.mail || mgr.userPrincipalName) : '';
+      if (mgrEmail) {
+        map[email] = mgrEmail;
+        withManager++;
+        if (mgr.displayName && !names[mgrEmail]) names[mgrEmail] = mgr.displayName;
+      }
     }
   }
-  return { map, names, total: raw.length, withManager, syncedAt: new Date().toISOString() };
+  // The org map is the SOLE server-side brag-authz source, so this sync is
+  // all-or-nothing: never overwrite a good map with a partial/empty one, which
+  // would silently revoke visibility. Throwing here → handleManagerSync 500s and
+  // does NOT upsert, so the previously-synced map is preserved (fail-safe).
+  //   - any group failing to fetch (transient throttle, 404, page-truncation) →
+  //     the result is missing that group's members;
+  //   - zero manager relationships (e.g. $expand silently dropped, or an empty/
+  //     misconfigured group) → the map can't grant any manager/skip-level read.
+  if (errors.length) {
+    throw new Error('Manager sync incomplete — not overwriting org map; group errors: ' + JSON.stringify(errors));
+  }
+  if (!withManager) {
+    throw new Error('Manager sync produced no manager relationships (' + total + ' members) — not overwriting org map');
+  }
+  return { map, names, total, withManager, groupIds, errors, syncedAt: new Date().toISOString() };
 }
 async function handleManagerSync(context) {
   try {
@@ -713,7 +751,7 @@ async function handleManagerSync(context) {
     context.res = {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ total: result.total, withManager: result.withManager, syncedAt: result.syncedAt }),
+      body: JSON.stringify({ total: result.total, withManager: result.withManager, groups: result.groupIds.length, errors: result.errors, syncedAt: result.syncedAt }),
     };
   } catch (e) {
     context.log.error('Manager hierarchy sync failed:', e.message);
@@ -5367,7 +5405,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'tanium-patch-sync', 'storage-check']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'tanium-patch-sync', 'storage-check', 'graph-manager-sync']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
