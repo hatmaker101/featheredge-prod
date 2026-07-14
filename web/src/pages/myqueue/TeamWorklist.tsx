@@ -363,6 +363,27 @@ export default function TeamWorklist() {
     }
   }
 
+  // Append tasks to an existing item. Converting an itemless item switches it to
+  // subtask-driven progress; close any open item-level stint so it isn't orphaned,
+  // and set the estimate to the summed task hours (matching create()).
+  const addSubtasks = async (id: string, newSubs: SubTask[]): Promise<boolean> => {
+    const ok = await mutate(id, (it) => {
+      if ((it.subtasks?.length ?? 0) === 0) {
+        for (const s of it.sessions) if (s.outcome === 'in-progress') { s.outcome = 'returned'; s.releasedAt = now() }
+      }
+      it.subtasks = [...(it.subtasks ?? []), ...newSubs]
+      const hrs = subtaskHoursTotal(it.subtasks)
+      if (hrs > 0) { it.estimateLow = Math.round(hrs); it.estimateHigh = Math.round(hrs); it.estimateRationale = 'Sum of subtask estimates' }
+      applySubtaskStatus(it)
+      hist(it, 'note', `Added ${newSubs.length} task${newSubs.length === 1 ? '' : 's'}`)
+    })
+    if (ok) {
+      const it = items.find((x) => x.id === id)
+      for (const s of newSubs) if (s.assignee && s.assignee.toLowerCase() !== meLower) notify(s.assignee, it?.title, s.title)
+    }
+    return ok
+  }
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return items.filter((it) => {
@@ -472,6 +493,7 @@ export default function TeamWorklist() {
             onSetItemPriority={(p) => setItemPriority(it.id, p)}
             onSetItemDue={(d) => setItemDue(it.id, d)}
             onSetSubAssignee={(subId, email, name) => setSubAssignee(it.id, subId, email, name)}
+            onAddSubtasks={(subs) => addSubtasks(it.id, subs)}
             onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }}
           />
         )}
@@ -528,10 +550,11 @@ export default function TeamWorklist() {
 }
 
 /* ---------- Detail / history panel ---------- */
-function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onSetItemAssignee, onSetItemPriority, onSetItemDue, onSetSubAssignee, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onSetItemAssignee: (email: string, name: string) => void; onSetItemPriority: (p: TechDebtPriority) => void; onSetItemDue: (d: string) => void; onSetSubAssignee: (subId: string, email: string, name: string) => void; onDelete: () => void }) {
+function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onSetItemAssignee, onSetItemPriority, onSetItemDue, onSetSubAssignee, onAddSubtasks, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onSetItemAssignee: (email: string, name: string) => void; onSetItemPriority: (p: TechDebtPriority) => void; onSetItemDue: (d: string) => void; onSetSubAssignee: (subId: string, email: string, name: string) => void; onAddSubtasks: (subs: SubTask[]) => Promise<boolean>; onDelete: () => void }) {
   const [note, setNote] = useState('')
   const [allHistory, setAllHistory] = useState(false)
   const [completing, setCompleting] = useState<SubTask | null>(null)
+  const [addingTasks, setAddingTasks] = useState(false)
   const cutoff = Date.now() - HISTORY_WINDOW_MS
   const events = [...item.history].sort((a, b) => b.at.localeCompare(a.at)).filter((e) => allHistory || new Date(e.at).getTime() >= cutoff)
 
@@ -561,12 +584,18 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Estimate rationale: {item.estimateRationale}</div>
       )}
 
-      {item.subtasks.length > 0 && (
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>
-            Tasks — {subDone(item)}/{item.subtasks.length} · {item.percentComplete}% (effort-weighted)
-          </div>
-          {item.subtasks.map((s) => {
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+          <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>
+            {item.subtasks.length > 0 ? `Tasks — ${subDone(item)}/${item.subtasks.length} · ${item.percentComplete}% (effort-weighted)` : 'Tasks'}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button className="hh-btn hh-btn-sm" onClick={() => setAddingTasks(true)}>+ Add task{item.subtasks.length === 0 ? 's' : ''}</button>
+        </div>
+        {item.subtasks.length === 0 && (
+          <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 6 }}>No tasks — this whole item is the unit of work. Add tasks to split it into effort-weighted pieces people can claim individually.</div>
+        )}
+        {item.subtasks.map((s) => {
             const mineSub = s.claimedBy === me
             return (
               <div key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, marginBottom: 6 }}>
@@ -598,9 +627,11 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
               </div>
             )
           })}
-        </div>
-      )}
+      </div>
 
+      {addingTasks && (
+        <AddSubtaskModal item={item} onClose={() => setAddingTasks(false)} onAdd={onAddSubtasks} />
+      )}
       {completing && (
         <SubtaskWorkModal
           sub={completing}
@@ -660,6 +691,123 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
   )
 }
 
+/* ---------- Shared subtask editor (rows + AI suggest + estimate hours) ---------- */
+function SubtaskEditor({ subtasks, setSubtasks, aiCtx }: { subtasks: SubTask[]; setSubtasks: React.Dispatch<React.SetStateAction<SubTask[]>>; aiCtx: { title: string; description?: string; summary?: string } }) {
+  const toast = useToast()
+  const [subBusy, setSubBusy] = useState(false)
+  const [hoursBusy, setHoursBusy] = useState(false)
+  const cleanSubs = subtasks.map((s) => ({ ...s, title: s.title.trim() })).filter((s) => s.title)
+  const subTotal = Math.round(subtaskHoursTotal(cleanSubs))
+
+  const suggestSubtasks = async () => {
+    if (!aiCtx.title.trim()) { toast('Add a title first'); return }
+    setSubBusy(true)
+    try {
+      const s = await aiSubtasks({ title: aiCtx.title.trim(), description: aiCtx.description, summary: aiCtx.summary })
+      if (!s.length) { toast('No subtasks suggested — add them manually'); return }
+      setSubtasks((list) => [
+        ...list,
+        ...s.map((x) => ({
+          id: genId(),
+          title: x.title,
+          area: (SUBTASK_AREAS as string[]).includes(x.area ?? '') ? (x.area as SubTaskArea) : 'Other',
+          hours: Number(x.hours) > 0 ? Number(x.hours) : undefined,
+          done: false,
+        })),
+      ])
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Suggestion failed')
+    } finally {
+      setSubBusy(false)
+    }
+  }
+
+  const estimateHours = async () => {
+    const titles = subtasks.map((s) => s.title.trim()).filter(Boolean)
+    if (!titles.length) { toast('Add subtasks first'); return }
+    setHoursBusy(true)
+    try {
+      const map = await aiSubtaskHours({ title: aiCtx.title.trim(), description: aiCtx.description, summary: aiCtx.summary, subtasks: titles })
+      setSubtasks((list) => list.map((s) => (map[s.title.trim()] != null ? { ...s, hours: map[s.title.trim()] } : s)))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Estimate failed')
+    } finally {
+      setHoursBusy(false)
+    }
+  }
+
+  const patchSub = (id: string, patch: Partial<SubTask>) => setSubtasks((list) => list.map((s) => (s.id === id ? { ...s, ...patch } : s)))
+  const addSub = () => setSubtasks((list) => [...list, { id: genId(), title: '', area: 'Other', done: false }])
+  const removeSub = (id: string) => setSubtasks((list) => list.filter((s) => s.id !== id))
+
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>Tasks</span>
+        {cleanSubs.length > 0 && <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{cleanSubs.length}{subTotal > 0 ? ` · ~${subTotal}h total` : ''}</span>}
+        <span style={{ flex: 1 }} />
+        {cleanSubs.length > 0 && <button className="hh-btn hh-btn-sm" onClick={estimateHours} disabled={hoursBusy}>{hoursBusy ? '⏳ Estimating…' : '🤖 Estimate hours'}</button>}
+        <button className="hh-btn hh-btn-sm" onClick={suggestSubtasks} disabled={subBusy}>{subBusy ? '⏳ Thinking…' : '🤖 Suggest tasks'}</button>
+        <button className="hh-btn hh-btn-sm" onClick={addSub}>+ Task</button>
+      </div>
+      {subtasks.length === 0 ? (
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+          Break the work into deliverables (e.g. “finish remote engineer VDI configs” → firewall cleanup, CA policy, Zscaler profile). Claude can suggest them with per-task effort; % complete is then weighted by effort.
+        </div>
+      ) : (
+        subtasks.map((s) => (
+          <div key={s.id} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+            <input className="hh-input" style={{ flex: '2 1 200px', minWidth: 140 }} placeholder="Task" value={s.title} onChange={(e) => patchSub(s.id, { title: e.target.value })} />
+            <select className="hh-select" style={{ width: 'auto' }} value={s.area ?? 'Other'} onChange={(e) => patchSub(s.id, { area: e.target.value as SubTaskArea })}>
+              {SUBTASK_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+            <input className="hh-input" style={{ width: 64 }} type="number" min={0} step={0.5} placeholder="h" value={s.hours ?? ''} onChange={(e) => patchSub(s.id, { hours: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0) })} />
+            <AssigneePicker value={s.assignee} onChange={(email, name) => patchSub(s.id, { assignee: email || undefined, assigneeName: email ? name : undefined })} style={{ flex: '1 1 120px', minWidth: 100 }} />
+            <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => removeSub(s.id)}>✕</button>
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
+/* ---------- Add-tasks-to-existing-item modal ---------- */
+function AddSubtaskModal({ item, onClose, onAdd }: { item: TechDebtItem; onClose: () => void; onAdd: (subs: SubTask[]) => Promise<boolean> }) {
+  const toast = useToast()
+  const [subtasks, setSubtasks] = useState<SubTask[]>([{ id: genId(), title: '', area: 'Other', done: false }])
+  const [busy, setBusy] = useState(false)
+  const cleanSubs = subtasks.map((s) => ({ ...s, title: s.title.trim() })).filter((s) => s.title)
+  const submit = async () => {
+    if (!cleanSubs.length) { toast('Add at least one task'); return }
+    setBusy(true)
+    const ok = await onAdd(cleanSubs)
+    setBusy(false)
+    if (ok) onClose() // on failure keep the draft so they can retry
+  }
+  return (
+    <Modal
+      title={`Add tasks — ${item.title}`}
+      onClose={onClose}
+      maxWidth={680}
+      actions={
+        <>
+          <button className="hh-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button className="hh-btn hh-btn-primary" onClick={submit} disabled={busy || !cleanSubs.length}>{busy ? 'Adding…' : `Add ${cleanSubs.length || ''} task${cleanSubs.length === 1 ? '' : 's'}`}</button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {item.subtasks.length === 0 && (
+          <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+            Adding tasks switches this item to effort-weighted progress (% = completed effort ÷ total). Its estimate becomes the sum of task hours.
+          </div>
+        )}
+        <SubtaskEditor subtasks={subtasks} setSubtasks={setSubtasks} aiCtx={{ title: item.title, description: item.description, summary: item.summary }} />
+      </div>
+    </Modal>
+  )
+}
+
 /* ---------- New item modal (AI summary + subtasks + estimate) ---------- */
 function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; priority: TechDebtPriority; priorityRationale?: string; dueDate?: string; assignee?: string; assigneeName?: string; subtasks?: SubTask[] }) => void }) {
   const toast = useToast()
@@ -670,8 +818,6 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
   const [est, setEst] = useState<{ low: number; high: number; rationale: string } | null>(null)
   const [estBusy, setEstBusy] = useState(false)
   const [subtasks, setSubtasks] = useState<SubTask[]>([])
-  const [subBusy, setSubBusy] = useState(false)
-  const [hoursBusy, setHoursBusy] = useState(false)
   const [priority, setPriority] = useState<TechDebtPriority>('Medium')
   const [prioRationale, setPrioRationale] = useState<string | undefined>()
   const [prioBusy, setPrioBusy] = useState(false)
@@ -703,47 +849,6 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
       setEstBusy(false)
     }
   }
-
-  const suggestSubtasks = async () => {
-    if (!title.trim()) { toast('Add a title first'); return }
-    setSubBusy(true)
-    try {
-      const s = await aiSubtasks({ title: title.trim(), description, summary })
-      if (!s.length) { toast('No subtasks suggested — add them manually'); return }
-      setSubtasks(
-        s.map((x) => ({
-          id: genId(),
-          title: x.title,
-          area: (SUBTASK_AREAS as string[]).includes(x.area ?? '') ? (x.area as SubTaskArea) : 'Other',
-          hours: Number(x.hours) > 0 ? Number(x.hours) : undefined,
-          done: false,
-        })),
-      )
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Suggestion failed')
-    } finally {
-      setSubBusy(false)
-    }
-  }
-
-  const estimateHours = async () => {
-    const titles = subtasks.map((s) => s.title.trim()).filter(Boolean)
-    if (!titles.length) { toast('Add subtasks first'); return }
-    setHoursBusy(true)
-    try {
-      const map = await aiSubtaskHours({ title: title.trim(), description, summary, subtasks: titles })
-      setSubtasks((list) => list.map((s) => (map[s.title.trim()] != null ? { ...s, hours: map[s.title.trim()] } : s)))
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Estimate failed')
-    } finally {
-      setHoursBusy(false)
-    }
-  }
-
-  const patchSub = (id: string, patch: Partial<SubTask>) =>
-    setSubtasks((list) => list.map((s) => (s.id === id ? { ...s, ...patch } : s)))
-  const addSub = () => setSubtasks((list) => [...list, { id: genId(), title: '', area: 'Other', done: false }])
-  const removeSub = (id: string) => setSubtasks((list) => list.filter((s) => s.id !== id))
 
   const cleanSubs = subtasks.map((s) => ({ ...s, title: s.title.trim() })).filter((s) => s.title)
   const subTotal = Math.round(subtaskHoursTotal(cleanSubs))
@@ -811,31 +916,7 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
 
         {/* Subtasks — break the item into concrete, effort-weighted deliverables */}
         <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-            <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>Subtasks</span>
-            {cleanSubs.length > 0 && <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{cleanSubs.length}{subTotal > 0 ? ` · ~${subTotal}h total` : ''}</span>}
-            <span style={{ flex: 1 }} />
-            {cleanSubs.length > 0 && <button className="hh-btn hh-btn-sm" onClick={estimateHours} disabled={hoursBusy}>{hoursBusy ? '⏳ Estimating…' : '🤖 Estimate hours'}</button>}
-            <button className="hh-btn hh-btn-sm" onClick={suggestSubtasks} disabled={subBusy}>{subBusy ? '⏳ Thinking…' : '🤖 Suggest subtasks'}</button>
-            <button className="hh-btn hh-btn-sm" onClick={addSub}>+ Subtask</button>
-          </div>
-          {subtasks.length === 0 ? (
-            <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
-              Optional. Break big items (e.g. “finish remote engineer VDI configs”) into deliverables — Claude can suggest them with per-task effort. % complete is then weighted by effort.
-            </div>
-          ) : (
-            subtasks.map((s) => (
-              <div key={s.id} style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
-                <input className="hh-input" style={{ flex: '2 1 200px', minWidth: 140 }} placeholder="Subtask" value={s.title} onChange={(e) => patchSub(s.id, { title: e.target.value })} />
-                <select className="hh-select" style={{ width: 'auto' }} value={s.area ?? 'Other'} onChange={(e) => patchSub(s.id, { area: e.target.value as SubTaskArea })}>
-                  {SUBTASK_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
-                </select>
-                <input className="hh-input" style={{ width: 64 }} type="number" min={0} step={0.5} placeholder="h" value={s.hours ?? ''} onChange={(e) => patchSub(s.id, { hours: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0) })} />
-                <AssigneePicker value={s.assignee} onChange={(email, name) => patchSub(s.id, { assignee: email || undefined, assigneeName: email ? name : undefined })} style={{ flex: '1 1 120px', minWidth: 100 }} />
-                <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => removeSub(s.id)}>✕</button>
-              </div>
-            ))
-          )}
+          <SubtaskEditor subtasks={subtasks} setSubtasks={setSubtasks} aiCtx={{ title, description, summary }} />
         </div>
 
         {cleanSubs.length > 0 ? (
