@@ -46,7 +46,7 @@ export interface HistoryEvent {
   at: string
   by: string
   byName: string
-  kind: 'created' | 'claimed' | 'returned' | 'completed' | 'reopened' | 'note' | 'estimated' | 'progress' | 'edited'
+  kind: 'created' | 'claimed' | 'returned' | 'completed' | 'reopened' | 'note' | 'estimated'
   detail?: string
 }
 

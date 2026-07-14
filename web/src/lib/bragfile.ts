@@ -60,11 +60,6 @@ export function getBrag(user?: string): Promise<BragGetResult> {
   return callAction<BragGetResult>('brag-get', { params: user ? { user } : {} })
 }
 
-/** Save the caller's own brag file. */
-export function saveBrag(doc: BragDoc): Promise<BragDoc> {
-  return callAction<BragDoc>('brag-save', { body: { doc } })
-}
-
 /** List brag files the caller may see (self + reports one/two levels down). */
 export function listVisibleBrag(): Promise<{ files: BragFileMeta[] }> {
   return callAction<{ files: BragFileMeta[] }>('brag-list-visible')

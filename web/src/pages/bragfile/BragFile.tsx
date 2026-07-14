@@ -83,7 +83,7 @@ export default function BragFile() {
       ) : viewing ? (
         <div>
           <button className="hh-btn hh-btn-sm" style={{ marginBottom: 12 }} onClick={() => setViewing(null)}>← Back to team</button>
-          <MyFile q={viewed} me={me} readOnly onDelete={deleteAcc} />
+          <MyFile q={viewed} me={me} readOnly />
         </div>
       ) : (
         <TeamList q={team} me={me} onOpen={(o) => setViewing(o)} onSync={async () => {
@@ -131,7 +131,7 @@ function MyFile({
   me: string
   onAdd?: () => void
   onReview?: () => void
-  onDelete: (id: string) => void
+  onDelete?: (id: string) => void
   readOnly: boolean
 }) {
   const doc = q.data?.doc
@@ -198,7 +198,7 @@ function MyFile({
                     )}
                     <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 4 }}>{fmt(a.at)}</div>
                   </div>
-                  {editable && doc && (
+                  {editable && doc && onDelete && (
                     <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => onDelete(a.id)}>Remove</button>
                   )}
                 </div>
