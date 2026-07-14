@@ -132,7 +132,7 @@ export default function WorkQueue() {
         🧰 Tech Debt
       </button>
       <button className={`hh-btn hh-btn-sm ${tab === 'delegations' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('delegations')}>
-        📋 Delegations
+        🐦 Magpie
       </button>
       <button className={`hh-btn hh-btn-sm ${tab === 'brag' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('brag')}>
         🏆 Brag

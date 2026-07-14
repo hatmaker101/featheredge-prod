@@ -8,7 +8,7 @@
  */
 import { type QueryClient } from '@tanstack/react-query'
 import { deleteRecord, upsertRecord } from './api'
-import { recordsKey, useRecords } from './hooks'
+import { recordsKey, useBlob, useRecords, useSaveBlob } from './hooks'
 import { genId } from './util'
 
 export const DELEGATION_TYPE = 'delegation'
@@ -56,6 +56,8 @@ export interface Delegation {
   outcome?: string       // filled on close
   link?: DelegationLink  // optional origin (Tech Debt item / finding)
   sortOrder: number
+  /** When the card last entered its current status — drives card aging. */
+  stageSince?: string
   completedAt?: string   // set when status → done, cleared when moved back
   updates: DelegationUpdate[]
   createdBy: string
@@ -85,7 +87,10 @@ export function normalizeDelegation(raw: LegacyDelegation): Delegation {
     tags: raw.tags ?? [],
     outcome: raw.outcome,
     link: raw.link,
-    sortOrder: raw.sortOrder ?? 0,
+    // Legacy cards get a createdAt-derived order so they're distinct (avoids
+    // all-0 collisions that would make drag-reorder among them a no-op).
+    sortOrder: raw.sortOrder ?? (raw.createdAt ? new Date(raw.createdAt).getTime() : Date.now()),
+    stageSince: raw.stageSince ?? raw.updatedAt ?? raw.createdAt ?? now,
     completedAt: raw.completedAt,
     updates: raw.updates ?? [],
     createdBy: raw.createdBy ?? 'unknown',
@@ -174,6 +179,55 @@ export function normalizeDelegationPriority(p?: string): DelegationPriority {
   return (DELEGATION_PRIORITIES as string[]).includes(v) ? (v as DelegationPriority) : 'medium'
 }
 
+// ---- Kanban board config (WIP limits + aging thresholds), board-wide blob ----
+
+export interface MagpieConfig {
+  /** Per-column WIP limit; a column with no entry is unlimited. */
+  wip: Partial<Record<DelegationStatus, number>>
+  ageAmberDays: number
+  ageRedDays: number
+}
+export const DEFAULT_MAGPIE_CONFIG: MagpieConfig = { wip: { in_progress: 3 }, ageAmberDays: 7, ageRedDays: 14 }
+const MAGPIE_CONFIG_BLOB = 'magpie-config.json'
+
+/** Board-wide Magpie config with defaults + a save fn. */
+export function useMagpieConfig(): { config: MagpieConfig; save: (c: MagpieConfig) => Promise<void> } {
+  const q = useBlob<Partial<MagpieConfig>>(MAGPIE_CONFIG_BLOB)
+  const saver = useSaveBlob<MagpieConfig>(MAGPIE_CONFIG_BLOB)
+  const config: MagpieConfig = {
+    wip: q.data?.wip ?? DEFAULT_MAGPIE_CONFIG.wip,
+    ageAmberDays: q.data?.ageAmberDays ?? DEFAULT_MAGPIE_CONFIG.ageAmberDays,
+    ageRedDays: q.data?.ageRedDays ?? DEFAULT_MAGPIE_CONFIG.ageRedDays,
+  }
+  return { config, save: (c) => saver.mutateAsync(c).then(() => undefined) }
+}
+
+// ---- Card aging ----
+
+/** Whole days the card has sat in its current status. */
+export const daysInStage = (d: Delegation): number => {
+  const t = d.stageSince ? new Date(d.stageSince).getTime() : new Date(d.createdAt).getTime()
+  return Math.max(0, Math.floor((Date.now() - t) / 86_400_000))
+}
+export type AgingTier = 'none' | 'amber' | 'red'
+export const agingTier = (d: Delegation, cfg: MagpieConfig): AgingTier => {
+  if (d.status === 'done') return 'none'
+  const days = daysInStage(d)
+  if (days >= cfg.ageRedDays) return 'red'
+  if (days >= cfg.ageAmberDays) return 'amber'
+  return 'none'
+}
+
+// ---- Fractional ordering for persisted drag-reorder ----
+
+/** A sortOrder strictly between two neighbors (or just outside when at an edge). */
+export function orderBetween(prev?: number, next?: number): number {
+  if (prev == null && next == null) return Date.now()
+  if (prev == null) return (next as number) - 1
+  if (next == null) return prev + 1
+  return (prev + next) / 2
+}
+
 /** Sort: open before done, then priority, then soonest due, then newest. */
 export const delegationByUrgency = (a: Delegation, b: Delegation): number =>
   Number(a.status === 'done') - Number(b.status === 'done') ||
@@ -185,6 +239,7 @@ export const delegationByUrgency = (a: Delegation, b: Delegation): number =>
 export function applyStatusChange(d: Delegation, next: DelegationStatus, by: string, byName: string): void {
   if (d.status === next) return
   d.status = next
+  d.stageSince = new Date().toISOString()
   d.completedAt = next === 'done' ? (d.completedAt ?? new Date().toISOString()) : undefined
   d.updatedAt = new Date().toISOString()
   d.updates.unshift({
