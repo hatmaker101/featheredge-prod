@@ -1,41 +1,33 @@
-import { useState } from 'react'
-import { useBlob, useSaveBlob } from '../../lib/hooks'
+import { useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
+import Modal from '../../components/ui/Modal'
+import AiChat from '../../components/ui/AiChat'
 import { genId } from '../../lib/util'
+import { downloadCsv, csvDate } from '../../lib/csv'
+import { aiEstimate, aiProgress } from '../../lib/ai'
+import { recordTechDebtContribution } from '../../lib/bragfile'
+import {
+  computePercentComplete,
+  deleteTechDebtItem,
+  saveTechDebtItem,
+  useTechDebt,
+  HISTORY_WINDOW_MS,
+  type HistoryEvent,
+  type TechDebtItem,
+  type WorkSession,
+} from '../../lib/techdebt'
 
 /**
- * Shared team worklist — a backlog every logged-in user sees. Add items, claim
- * one while you work it, log notes/progress, then return it to the queue or
- * close it out. Persists to the shared team-worklist.json blob.
+ * Tech Debt worklist. Add items (Claude can draft a summary + estimate effort in
+ * hours), claim one to your queue, log what you did (Claude estimates the % of
+ * the original effort you completed), then return it to the backlog or complete
+ * it. Multiple people can contribute to one item; each stint is recorded and
+ * the full 2-year history is viewable. Completing/advancing an item also drops
+ * a contribution into the working user's Brag File.
  */
 
-interface Note {
-  id: string
-  at: string
-  by: string
-  byName: string
-  text: string
-}
-interface Item {
-  id: string
-  title: string
-  description?: string
-  status: 'Open' | 'In Progress' | 'Done'
-  claimedBy?: string
-  claimedByName?: string
-  claimedAt?: string
-  notes: Note[]
-  createdBy: string
-  createdByName: string
-  createdAt: string
-  closedAt?: string
-}
-interface Worklist {
-  items: Item[]
-}
-
-const BLOB = 'team-worklist.json'
 const STATUS_BADGE: Record<string, string> = {
   Open: 'hh-badge-info',
   'In Progress': 'hh-badge-warning',
@@ -43,278 +35,463 @@ const STATUS_BADGE: Record<string, string> = {
 }
 const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '')
 const first = (name: string) => name.split(/\s+/)[0]
+const now = () => new Date().toISOString()
+const estLabel = (it: TechDebtItem) =>
+  it.estimateLow != null && it.estimateHigh != null ? `${it.estimateLow}–${it.estimateHigh}h` : ''
+
+function Bar({ pct }: { pct: number }) {
+  return (
+    <div style={{ height: 6, borderRadius: 4, background: 'var(--hh-border-light)', overflow: 'hidden', minWidth: 80 }}>
+      <div style={{ width: `${Math.max(0, Math.min(100, pct))}%`, height: '100%', background: pct >= 100 ? 'var(--hh-mint, #38a169)' : 'var(--hh-frost, #4a90d9)' }} />
+    </div>
+  )
+}
 
 export default function TeamWorklist() {
-  const q = useBlob<Worklist>(BLOB)
-  const saveBlob = useSaveBlob<Worklist>(BLOB)
+  const { items, isPending, isError } = useTechDebt()
+  const qc = useQueryClient()
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const me = user?.email ?? 'local-user'
   const myName = user?.name ?? me
 
-  const [title, setTitle] = useState('')
-  const [desc, setDesc] = useState('')
+  const [search, setSearch] = useState('')
+  const [mineOnly, setMineOnly] = useState(false)
+  const [showCompleted, setShowCompleted] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [noteDraft, setNoteDraft] = useState<Record<string, string>>({})
-  const [filter, setFilter] = useState<'active' | 'mine' | 'all'>('active')
+  const [adding, setAdding] = useState(false)
+  const [working, setWorking] = useState<TechDebtItem | null>(null)
 
-  const items = q.data?.items ?? []
-
-  // Guard: never persist over real data while a load is pending or errored.
-  const save = async (mutate: (d: Worklist) => void) => {
-    if (q.isPending || q.isError) {
-      toast('Still loading — try again in a moment')
-      return
-    }
-    const draft: Worklist = structuredClone(q.data ?? { items: [] })
-    if (!draft.items) draft.items = []
-    mutate(draft)
+  // Apply a mutator to one item and persist its record. Returns whether the save
+  // succeeded. % complete is set by the workflow that changes session progress
+  // (release); other mutations (claim/note/reopen) leave it untouched.
+  const mutate = async (id: string, fn: (it: TechDebtItem) => void): Promise<boolean> => {
+    const cur = items.find((x) => x.id === id)
+    if (!cur) return false
+    const next = structuredClone(cur)
+    fn(next)
     try {
-      await saveBlob.mutateAsync(draft)
+      await saveTechDebtItem(qc, next)
+      return true
+    } catch {
+      toast('Save failed (temporary) — try again')
+      return false
+    }
+  }
+  const hist = (it: TechDebtItem, kind: HistoryEvent['kind'], detail?: string) =>
+    it.history.push({ id: genId(), at: now(), by: me, byName: myName, kind, detail })
+
+  const claim = (id: string) =>
+    mutate(id, (it) => {
+      it.status = 'In Progress'
+      it.claimedBy = me
+      it.claimedByName = myName
+      it.claimedAt = now()
+      it.sessions.push({ id: genId(), by: me, byName: myName, claimedAt: now(), workLog: '', percentOfEstimate: 0, outcome: 'in-progress' })
+      hist(it, 'claimed')
+    })
+
+  const reopen = (id: string) =>
+    mutate(id, (it) => {
+      it.status = it.claimedBy ? 'In Progress' : 'Open'
+      it.closedAt = undefined
+      hist(it, 'reopened')
+    })
+
+  const addNote = (id: string, text: string) =>
+    mutate(id, (it) => {
+      it.notes.push({ id: genId(), at: now(), by: me, byName: myName, text })
+      hist(it, 'note')
+    })
+
+  const del = (id: string) => deleteTechDebtItem(qc, id).catch(() => toast('Delete failed — try again'))
+
+  // Release the current stint: log work, record the AI %, set outcome, then
+  // add the contribution to the working user's own brag file.
+  const release = async (item: TechDebtItem, workLog: string, percent: number, rationale: string, outcome: 'returned' | 'completed') => {
+    let released: WorkSession | null = null
+    const ok = await mutate(item.id, (it) => {
+      // Only ever edit MY own in-progress session; synthesize one if missing
+      // (e.g. a legacy/migrated item that predates the session model) so we
+      // never overwrite or misattribute someone else's session.
+      let open = [...it.sessions].reverse().find((s) => s.outcome === 'in-progress' && s.by === me)
+      if (!open) {
+        open = { id: genId(), by: me, byName: myName, claimedAt: it.claimedAt ?? now(), workLog: '', percentOfEstimate: 0, outcome: 'in-progress' }
+        it.sessions.push(open)
+      }
+      open.workLog = workLog
+      open.percentOfEstimate = percent
+      open.aiRationale = rationale
+      open.releasedAt = now()
+      open.outcome = outcome
+      released = structuredClone(open)
+      it.claimedBy = undefined
+      it.claimedByName = undefined
+      it.claimedAt = undefined
+      if (outcome === 'completed') {
+        it.status = 'Done'
+        it.closedAt = now()
+        hist(it, 'completed', `${percent}% this session`)
+      } else {
+        it.status = 'Open'
+        hist(it, 'returned', `${percent}% this session`)
+      }
+      it.percentComplete = computePercentComplete(it)
+    })
+    if (!ok) return // save failed — keep the modal + work log so they can retry
+    if (released) {
+      try {
+        await recordTechDebtContribution(me, myName, { id: item.id, title: item.title }, released)
+        // Brag page keys its query on the lowercased email — match it so the
+        // auto-added contribution shows without a manual refresh.
+        qc.invalidateQueries({ queryKey: ['brag', me.toLowerCase()] })
+      } catch {
+        // Brag write is best-effort — the item change already saved.
+        toast('Saved. (Couldn’t update your Brag File just now.)')
+      }
+    }
+    setWorking(null)
+  }
+
+  const create = async (fields: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string }) => {
+    const item: TechDebtItem = {
+      id: genId(),
+      title: fields.title,
+      description: fields.description,
+      summary: fields.summary,
+      estimateLow: fields.estLow,
+      estimateHigh: fields.estHigh,
+      estimateRationale: fields.estRationale,
+      status: 'Open',
+      percentComplete: 0,
+      sessions: [],
+      notes: [],
+      history: [{ id: genId(), at: now(), by: me, byName: myName, kind: 'created' }],
+      createdBy: me,
+      createdByName: myName,
+      createdAt: now(),
+    }
+    if (fields.estLow != null) item.history.push({ id: genId(), at: now(), by: me, byName: myName, kind: 'estimated', detail: `${fields.estLow}–${fields.estHigh}h` })
+    try {
+      await saveTechDebtItem(qc, item)
+      setAdding(false)
+      toast('Added to Tech Debt')
     } catch {
       toast('Save failed (temporary) — try again')
     }
   }
 
-  const add = async () => {
-    if (!title.trim()) {
-      toast('Give the item a title')
-      return
-    }
-    const now = new Date().toISOString()
-    await save((d) =>
-      d.items.unshift({
-        id: genId(),
-        title: title.trim(),
-        description: desc.trim(),
-        status: 'Open',
-        notes: [],
-        createdBy: me,
-        createdByName: myName,
-        createdAt: now,
-      }),
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return items.filter((it) => {
+      if (mineOnly && it.claimedBy !== me && it.createdBy !== me) return false
+      if (!q) return true
+      return it.title.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) || (it.summary ?? '').toLowerCase().includes(q)
+    })
+  }, [items, search, mineOnly, me])
+
+  const debt = filtered.filter((i) => i.status === 'Open')
+  const assigned = filtered.filter((i) => i.status === 'In Progress')
+  const completed = filtered.filter((i) => i.status === 'Done')
+
+  const exportCsv = () =>
+    downloadCsv(
+      `tech-debt-${csvDate()}.csv`,
+      ['Title', 'Status', '% complete', 'Estimate (h)', 'Claimed by', 'Sessions', 'Created by', 'Created', 'Closed'],
+      filtered.map((i) => [
+        i.title,
+        i.status,
+        i.percentComplete,
+        estLabel(i),
+        i.claimedByName ?? '',
+        i.sessions.length,
+        i.createdByName,
+        fmt(i.createdAt),
+        fmt(i.closedAt),
+      ]),
     )
-    setTitle('')
-    setDesc('')
-    toast('Added to the team worklist')
-  }
 
-  const claim = (id: string) =>
-    save((d) => {
-      const it = d.items.find((x) => x.id === id)
-      if (!it) return
-      it.status = 'In Progress'
-      it.claimedBy = me
-      it.claimedByName = myName
-      it.claimedAt = new Date().toISOString()
-    })
-
-  const requeue = (id: string) =>
-    save((d) => {
-      const it = d.items.find((x) => x.id === id)
-      if (!it) return
-      it.status = 'Open'
-      it.claimedBy = undefined
-      it.claimedByName = undefined
-      it.claimedAt = undefined
-    })
-
-  const close = (id: string) =>
-    save((d) => {
-      const it = d.items.find((x) => x.id === id)
-      if (!it) return
-      it.status = 'Done'
-      it.closedAt = new Date().toISOString()
-    })
-
-  const reopen = (id: string) =>
-    save((d) => {
-      const it = d.items.find((x) => x.id === id)
-      if (!it) return
-      it.status = it.claimedBy ? 'In Progress' : 'Open'
-      it.closedAt = undefined
-    })
-
-  const addNote = async (id: string) => {
-    const text = (noteDraft[id] || '').trim()
-    if (!text) return
-    await save((d) => {
-      const it = d.items.find((x) => x.id === id)
-      if (!it) return
-      it.notes = it.notes || []
-      it.notes.push({ id: genId(), at: new Date().toISOString(), by: me, byName: myName, text })
-    })
-    setNoteDraft((p) => ({ ...p, [id]: '' }))
-  }
-
-  const del = (id: string) =>
-    save((d) => {
-      d.items = d.items.filter((x) => x.id !== id)
-    })
-
-  if (q.isError)
+  if (isError)
     return (
       <div className="hh-state">
-        <p>Couldn’t load the team worklist (temporary). Refresh to retry.</p>
+        <p>Couldn’t load Tech Debt (temporary). Refresh to retry.</p>
       </div>
     )
 
-  const shown = items.filter((it) => {
-    if (filter === 'active') return it.status !== 'Done'
-    if (filter === 'mine') return it.claimedBy === me && it.status !== 'Done'
-    return true
-  })
-  const openCount = items.filter((i) => i.status === 'Open').length
-  const wipCount = items.filter((i) => i.status === 'In Progress').length
+  const card = (it: TechDebtItem) => {
+    const open = expanded === it.id
+    const mine = it.claimedBy === me
+    return (
+      <div key={it.id} className="hh-card" style={{ marginBottom: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className={`hh-badge ${STATUS_BADGE[it.status]}`}>{it.status}</span>
+              <strong>{it.title}</strong>
+              {estLabel(it) && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>⏱ {estLabel(it)}</span>}
+              {it.claimedByName && it.status === 'In Progress' && (
+                <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>· {mine ? 'you' : first(it.claimedByName)} working it</span>
+              )}
+              {it.notes.length > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>💬 {it.notes.length}</span>}
+            </div>
+            {it.summary && <div style={{ fontSize: 13, marginTop: 4 }}>{it.summary}</div>}
+            {it.description && <div style={{ fontSize: 13, color: 'var(--hh-text-light)', marginTop: 3 }}>{it.description}</div>}
+            {(it.percentComplete > 0 || it.sessions.length > 0) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                <Bar pct={it.percentComplete} />
+                <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{it.percentComplete}% complete</span>
+                {it.sessions.length > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>· {it.sessions.length} session{it.sessions.length === 1 ? '' : 's'}</span>}
+              </div>
+            )}
+            <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 4 }}>added by {first(it.createdByName)} · {fmt(it.createdAt)}</div>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {it.status === 'Open' && (
+              <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => claim(it.id)}>Claim</button>
+            )}
+            {it.status === 'In Progress' && mine && (
+              <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => setWorking(it)}>Log work…</button>
+            )}
+            {it.status === 'Done' && (
+              <button className="hh-btn hh-btn-sm" onClick={() => reopen(it.id)}>↺ Reopen</button>
+            )}
+            <button className="hh-btn hh-btn-sm" onClick={() => setExpanded(open ? null : it.id)}>{open ? 'Hide' : 'Details'}</button>
+          </div>
+        </div>
+        {open && <DetailPanel item={it} me={me} onAddNote={(t) => addNote(it.id, t)} onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }} />}
+      </div>
+    )
+  }
+
+  const section = (label: string, list: TechDebtItem[], emptyHint?: string) => (
+    <div style={{ marginBottom: 18 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '4px 0 10px' }}>
+        <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: 'var(--hh-mid)' }}>{label}</span>
+        <span className="hh-badge hh-badge-neutral">{list.length}</span>
+        <span style={{ flex: 1, height: 1, background: 'var(--hh-border)' }} />
+      </div>
+      {list.length === 0 ? (
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)', padding: '2px 0 8px' }}>{emptyHint ?? 'Nothing here.'}</div>
+      ) : (
+        list.map(card)
+      )}
+    </div>
+  )
 
   return (
     <div>
-      <div className="hh-card" style={{ marginBottom: 16 }}>
-        <div className="hh-card-header">
-          <span className="hh-card-title">🧰 Add to Tech Debt</span>
-          <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
-            {openCount} open · {wipCount} in progress
-          </span>
-        </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          <input
-            className="hh-input"
-            style={{ flex: '1 1 220px' }}
-            placeholder="What needs doing? (title)"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void add()
-            }}
-          />
-          <input
-            className="hh-input"
-            style={{ flex: '2 1 300px' }}
-            placeholder="Optional detail / context"
-            value={desc}
-            onChange={(e) => setDesc(e.target.value)}
-          />
-          <button className="hh-btn hh-btn-primary" onClick={add}>
-            + Add
-          </button>
-        </div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
+        <button className="hh-btn hh-btn-primary" onClick={() => setAdding(true)}>+ Add item</button>
+        <input className="hh-input" style={{ flex: '1 1 220px', minWidth: 160 }} placeholder="Search tech debt…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+          <input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} /> Mine only
+        </label>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+          <input type="checkbox" checked={showCompleted} onChange={(e) => setShowCompleted(e.target.checked)} /> Show completed
+        </label>
+        <button className="hh-btn" onClick={exportCsv} disabled={filtered.length === 0}>Export CSV</button>
       </div>
 
-      <div className="hh-toolbar-group" style={{ marginBottom: 12 }}>
-        {(['active', 'mine', 'all'] as const).map((f) => (
-          <button
-            key={f}
-            className={`hh-btn hh-btn-sm ${filter === f ? 'hh-btn-primary' : ''}`}
-            onClick={() => setFilter(f)}
-          >
-            {f === 'active' ? 'Active' : f === 'mine' ? 'Mine' : 'All'}
-          </button>
-        ))}
-      </div>
-
-      {q.isPending ? (
+      {isPending ? (
         <div className="hh-state">
           <div className="hh-spinner" />
           <span>Loading tech debt…</span>
         </div>
-      ) : shown.length === 0 ? (
-        <div className="hh-card">
-          <div className="hh-state">
-            <div style={{ fontSize: 40, marginBottom: 8 }}>🗒️</div>
-            <p>No items{filter !== 'all' ? ' in this view' : ''}. Add something the team needs to circle back on.</p>
-          </div>
-        </div>
       ) : (
-        shown.map((it) => {
-          const open = expanded === it.id
-          const mine = it.claimedBy === me
-          return (
-            <div key={it.id} className="hh-card" style={{ marginBottom: 10 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span className={`hh-badge ${STATUS_BADGE[it.status]}`}>{it.status}</span>
-                    <strong>{it.title}</strong>
-                    {it.claimedByName && it.status !== 'Done' && (
-                      <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
-                        · {mine ? 'you' : first(it.claimedByName)} working it
-                      </span>
-                    )}
-                    {it.notes.length > 0 && (
-                      <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>💬 {it.notes.length}</span>
-                    )}
-                  </div>
-                  {it.description && (
-                    <div style={{ fontSize: 13, color: 'var(--hh-text-light)', marginTop: 3 }}>{it.description}</div>
-                  )}
-                  <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 3 }}>
-                    added by {first(it.createdByName)} · {fmt(it.createdAt)}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                  {it.status === 'Open' && (
-                    <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => claim(it.id)}>
-                      Claim
-                    </button>
-                  )}
-                  {it.status === 'In Progress' && (
-                    <>
-                      <button className="hh-btn hh-btn-sm" onClick={() => requeue(it.id)}>
-                        ↩ Return
-                      </button>
-                      <button className="hh-btn hh-btn-sm hh-btn-success" onClick={() => close(it.id)}>
-                        ✓ Close
-                      </button>
-                    </>
-                  )}
-                  {it.status === 'Done' && (
-                    <button className="hh-btn hh-btn-sm" onClick={() => reopen(it.id)}>
-                      ↺ Reopen
-                    </button>
-                  )}
-                  <button className="hh-btn hh-btn-sm" onClick={() => setExpanded(open ? null : it.id)}>
-                    {open ? 'Hide' : 'Notes'}
-                  </button>
-                </div>
-              </div>
-              {open && (
-                <div style={{ marginTop: 12, borderTop: '1px solid var(--hh-border-light)', paddingTop: 12 }}>
-                  {(it.notes || []).map((n) => (
-                    <div key={n.id} style={{ fontSize: 13, marginBottom: 6 }}>
-                      <span style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>
-                        {first(n.byName || n.by)} · {fmt(n.at)}
-                      </span>
-                      <div>{n.text}</div>
-                    </div>
-                  ))}
-                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                    <input
-                      className="hh-input"
-                      placeholder="Add a progress note…"
-                      value={noteDraft[it.id] || ''}
-                      onChange={(e) => setNoteDraft((p) => ({ ...p, [it.id]: e.target.value }))}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void addNote(it.id)
-                      }}
-                    />
-                    <button className="hh-btn hh-btn-sm" onClick={() => addNote(it.id)}>
-                      Add note
-                    </button>
-                    <button
-                      className="hh-btn hh-btn-sm hh-btn-danger"
-                      onClick={() => {
-                        if (confirm('Delete this worklist item?')) del(it.id)
-                      }}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )
-        })
+        <>
+          {section('Debt', debt, 'No open debt — nice.')}
+          {section('Assigned', assigned, 'Nobody is actively working an item.')}
+          {showCompleted && section('Completed', completed, 'No completed items yet.')}
+        </>
       )}
+
+      {adding && <NewItemModal onClose={() => setAdding(false)} onCreate={create} />}
+      {working && <WorkModal item={working} onClose={() => setWorking(null)} onRelease={release} />}
     </div>
+  )
+}
+
+/* ---------- Detail / history panel ---------- */
+function DetailPanel({ item, me, onAddNote, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onDelete: () => void }) {
+  const [note, setNote] = useState('')
+  const [allHistory, setAllHistory] = useState(false)
+  const cutoff = Date.now() - HISTORY_WINDOW_MS
+  const events = [...item.history].sort((a, b) => b.at.localeCompare(a.at)).filter((e) => allHistory || new Date(e.at).getTime() >= cutoff)
+
+  return (
+    <div style={{ marginTop: 12, borderTop: '1px solid var(--hh-border-light)', paddingTop: 12 }}>
+      {item.estimateRationale && (
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Estimate rationale: {item.estimateRationale}</div>
+      )}
+
+      {item.sessions.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>Work sessions</div>
+          {item.sessions.map((s) => (
+            <div key={s.id} style={{ fontSize: 13, marginBottom: 6, paddingLeft: 8, borderLeft: '2px solid var(--hh-border)' }}>
+              <div style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>
+                {first(s.byName || s.by)} · {fmt(s.claimedAt)}{s.releasedAt ? ` → ${fmt(s.releasedAt)}` : ' · in progress'} · {s.outcome} · {Math.round(s.percentOfEstimate)}% of estimate
+              </div>
+              {s.workLog && <div>{s.workLog}</div>}
+              {s.aiRationale && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>🤖 {s.aiRationale}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {item.notes.length > 0 && (
+        <div style={{ marginBottom: 10 }}>
+          {item.notes.map((n) => (
+            <div key={n.id} style={{ fontSize: 13, marginBottom: 6 }}>
+              <span style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>{first(n.byName || n.by)} · {fmt(n.at)}</span>
+              <div>{n.text}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <input className="hh-input" placeholder="Add a note…" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && note.trim()) { onAddNote(note.trim()); setNote('') } }} />
+        <button className="hh-btn hh-btn-sm" onClick={() => { if (note.trim()) { onAddNote(note.trim()); setNote('') } }}>Add note</button>
+      </div>
+
+      <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>
+        History{!allHistory ? ' (last 2 years)' : ''}
+      </div>
+      {events.map((e) => (
+        <div key={e.id} style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 3 }}>
+          {fmt(e.at)} · {first(e.byName || e.by)} · {e.kind}{e.detail ? ` · ${e.detail}` : ''}
+        </div>
+      ))}
+      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
+        {item.history.some((e) => new Date(e.at).getTime() < cutoff) ? (
+          <button className="hh-btn hh-btn-sm" onClick={() => setAllHistory((v) => !v)}>{allHistory ? 'Show recent only' : 'Show full history'}</button>
+        ) : <span />}
+        {item.createdBy === me && item.status !== 'In Progress' && (
+          <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={onDelete}>Delete</button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/* ---------- New item modal (AI summary + estimate) ---------- */
+function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string }) => void }) {
+  const toast = useToast()
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [summary, setSummary] = useState('')
+  const [assist, setAssist] = useState(false)
+  const [est, setEst] = useState<{ low: number; high: number; rationale: string } | null>(null)
+  const [estBusy, setEstBusy] = useState(false)
+
+  const estimate = async () => {
+    if (!title.trim()) { toast('Add a title first'); return }
+    setEstBusy(true)
+    try {
+      setEst(await aiEstimate({ title: title.trim(), description, summary }))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Estimate failed')
+    } finally {
+      setEstBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="Add tech-debt item"
+      onClose={onClose}
+      maxWidth={640}
+      actions={
+        <>
+          <button className="hh-btn" onClick={onClose}>Cancel</button>
+          <button className="hh-btn hh-btn-primary" disabled={!title.trim()} onClick={() => onCreate({ title: title.trim(), description: description.trim(), summary: summary.trim(), estLow: est?.low, estHigh: est?.high, estRationale: est?.rationale })}>Add</button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <input className="hh-input" placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+        <textarea className="hh-input" rows={2} placeholder="Description / context" value={description} onChange={(e) => setDescription(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input className="hh-input" style={{ flex: 1 }} placeholder="Summary (what/why/done)" value={summary} onChange={(e) => setSummary(e.target.value)} />
+            <button className="hh-btn hh-btn-sm" onClick={() => setAssist((v) => !v)}>{assist ? 'Hide AI' : '🤖 Draft summary'}</button>
+          </div>
+          {assist && (
+            <div style={{ marginTop: 8 }}>
+              <AiChat
+                task="techdebt-summary"
+                context={{ title, description }}
+                placeholder="Paste rough notes; Claude will tighten them into a summary…"
+                intro="Give me the rough idea and I’ll draft a crisp summary any teammate could pick up."
+                onAccept={(t) => setSummary(t)}
+                acceptLabel="Use as summary"
+                height={200}
+              />
+            </div>
+          )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={estBusy}>{estBusy ? '⏳ Estimating…' : '🤖 Estimate effort'}</button>
+          {est && <span style={{ fontSize: 13 }}>⏱ {est.low}–{est.high}h — <span style={{ color: 'var(--hh-text-light)' }}>{est.rationale}</span></span>}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/* ---------- Work / release modal ---------- */
+function WorkModal({ item, onClose, onRelease }: { item: TechDebtItem; onClose: () => void; onRelease: (item: TechDebtItem, workLog: string, percent: number, rationale: string, outcome: 'returned' | 'completed') => void }) {
+  const toast = useToast()
+  const [workLog, setWorkLog] = useState('')
+  const [percent, setPercent] = useState(0)
+  const [rationale, setRationale] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const estimate = async () => {
+    if (!workLog.trim()) { toast('Describe what you did first'); return }
+    setBusy(true)
+    try {
+      const r = await aiProgress({ title: item.title, workLog: workLog.trim(), estimateLow: item.estimateLow, estimateHigh: item.estimateHigh, priorPercent: item.percentComplete })
+      setPercent(Math.max(0, Math.min(100, Math.round(r.percent))))
+      setRationale(r.rationale)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Estimate failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={`Log work — ${item.title}`}
+      onClose={onClose}
+      maxWidth={620}
+      actions={
+        <>
+          <button className="hh-btn" onClick={onClose}>Cancel</button>
+          <button className="hh-btn" onClick={() => onRelease(item, workLog.trim(), percent, rationale, 'returned')}>↩ Return to backlog</button>
+          <button className="hh-btn hh-btn-success" onClick={() => onRelease(item, workLog.trim(), percent, rationale, 'completed')}>✓ Mark complete</button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+          Estimate: {estLabel(item) || 'none'} · already {item.percentComplete}% complete
+        </div>
+        <textarea className="hh-input" rows={4} placeholder="What did you get done this session?" value={workLog} onChange={(e) => setWorkLog(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} autoFocus />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button className="hh-btn hh-btn-sm" onClick={estimate} disabled={busy}>{busy ? '⏳ Estimating…' : '🤖 Estimate % done'}</button>
+          <label style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+            This session:
+            <input type="number" className="hh-input" style={{ width: 72 }} min={0} max={100} value={percent} onChange={(e) => setPercent(Math.max(0, Math.min(100, Number(e.target.value) || 0)))} />%
+          </label>
+        </div>
+        {rationale && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>🤖 {rationale}</div>}
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>
+          Returning keeps your progress on the item; completing marks it 100% done. Either way this stint is saved to your Brag File.
+        </div>
+      </div>
+    </Modal>
   )
 }

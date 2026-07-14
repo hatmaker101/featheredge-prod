@@ -1,0 +1,301 @@
+import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCurrentUser } from '../../lib/auth'
+import { useToast } from '../../components/ToastProvider'
+import Modal from '../../components/ui/Modal'
+import AiChat from '../../components/ui/AiChat'
+import { downloadCsv, csvDate } from '../../lib/csv'
+import {
+  addManualAccomplishment,
+  getBrag,
+  listVisibleBrag,
+  removeAccomplishment,
+  type Accomplishment,
+  type BragDoc,
+} from '../../lib/bragfile'
+import { syncManagerHierarchy } from '../../lib/org'
+
+/**
+ * Brag File — a private, per-user record of accomplishments. Tech-debt work you
+ * complete lands here automatically; you can also add your own wins (Claude
+ * polishes rough notes into review-ready statements and suggests measurables),
+ * and ask Claude review questions against the whole file. Visibility is enforced
+ * server-side: only you, your manager, and your manager's manager can read it.
+ */
+
+const SOURCE_BADGE: Record<string, string> = { manual: 'hh-badge-info', techdebt: 'hh-badge-neutral' }
+const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleDateString() : '')
+
+export default function BragFile() {
+  const { data: user } = useCurrentUser()
+  const me = (user?.email ?? 'local-user').toLowerCase()
+  const myName = user?.name ?? me
+  const qc = useQueryClient()
+  const toast = useToast()
+
+  const [tab, setTab] = useState<'mine' | 'team'>('mine')
+  const [viewing, setViewing] = useState<string | null>(null) // owner email being viewed (team)
+  const [adding, setAdding] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
+
+  const mine = useQuery({ queryKey: ['brag', me], queryFn: () => getBrag(), enabled: !!user })
+  const team = useQuery({ queryKey: ['brag-list'], queryFn: listVisibleBrag, enabled: tab === 'team' && !!user })
+  const viewed = useQuery({ queryKey: ['brag', viewing], queryFn: () => getBrag(viewing!), enabled: !!viewing })
+
+  const refreshMine = () => qc.invalidateQueries({ queryKey: ['brag', me] })
+
+  const deleteAcc = async (id: string) => {
+    if (!confirm('Remove this accomplishment?')) return
+    try {
+      await removeAccomplishment(me, id)
+      refreshMine()
+    } catch {
+      toast('Couldn’t remove — try again')
+    }
+  }
+
+  const header = (
+    <div style={{ marginBottom: 4 }}>
+      <div style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--hh-coral)', marginBottom: 5 }}>Accomplishments</div>
+      <h1 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 28, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.1 }}>🏆 Brag File</h1>
+    </div>
+  )
+  const tabBar = (
+    <div style={{ display: 'inline-flex', gap: 3, padding: 3, background: 'var(--surface-3)', borderRadius: 8, margin: '14px 0 16px' }}>
+      <button className={`hh-btn hh-btn-sm ${tab === 'mine' ? 'hh-btn-primary' : ''}`} onClick={() => { setTab('mine'); setViewing(null) }}>My File</button>
+      <button className={`hh-btn hh-btn-sm ${tab === 'team' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('team')}>My Team</button>
+    </div>
+  )
+
+  return (
+    <>
+      {header}
+      {tabBar}
+      {tab === 'mine' ? (
+        <MyFile
+          q={mine}
+          me={me}
+          onAdd={() => setAdding(true)}
+          onReview={() => setReviewing(true)}
+          onDelete={deleteAcc}
+          readOnly={false}
+        />
+      ) : viewing ? (
+        <div>
+          <button className="hh-btn hh-btn-sm" style={{ marginBottom: 12 }} onClick={() => setViewing(null)}>← Back to team</button>
+          <MyFile q={viewed} me={me} readOnly />
+        </div>
+      ) : (
+        <TeamList q={team} me={me} onOpen={(o) => setViewing(o)} onSync={async () => {
+          try { const r = await syncManagerHierarchy(); toast(`Org chart synced — ${r.withManager}/${r.total} users`); team.refetch() }
+          catch { toast('Org sync failed — check Graph permissions') }
+        }} />
+      )}
+
+      {adding && (
+        <AddModal
+          me={me}
+          myName={myName}
+          onClose={() => setAdding(false)}
+          onSaved={() => { setAdding(false); refreshMine() }}
+        />
+      )}
+      {reviewing && mine.data?.doc && (
+        <Modal title="Prep for your review" onClose={() => setReviewing(false)} maxWidth={720} actions={<button className="hh-btn" onClick={() => setReviewing(false)}>Close</button>}>
+          <div style={{ fontSize: 13, color: 'var(--hh-text-light)', marginBottom: 10 }}>
+            Ask review questions against your accomplishments — e.g. “What was my most important accomplishment this year?” or “Summarize my Q3 impact.”
+          </div>
+          <AiChat
+            task="brag-review"
+            context={{ accomplishments: mine.data.doc.accomplishments }}
+            placeholder="Ask a review question…"
+            intro="I’ve got your brag file. Ask me anything you need for your review."
+            height={340}
+          />
+        </Modal>
+      )}
+    </>
+  )
+}
+
+/* ---------- One person's file (own = editable, report = read-only) ---------- */
+function MyFile({
+  q,
+  me,
+  onAdd,
+  onReview,
+  onDelete,
+  readOnly,
+}: {
+  q: { data?: { doc: BragDoc | null; readOnly: boolean; owner: string }; isPending: boolean; isError: boolean }
+  me: string
+  onAdd?: () => void
+  onReview?: () => void
+  onDelete?: (id: string) => void
+  readOnly: boolean
+}) {
+  const doc = q.data?.doc
+
+  // Group by period, newest first. (Hooks must run before any early return.)
+  const groups = useMemo(() => {
+    const list0 = doc?.accomplishments ?? []
+    const m = new Map<string, Accomplishment[]>()
+    for (const a of [...list0].sort((x, y) => y.at.localeCompare(x.at))) {
+      const list = m.get(a.period) ?? []
+      list.push(a)
+      m.set(a.period, list)
+    }
+    return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0]))
+  }, [doc])
+
+  if (q.isPending) return <div className="hh-state"><div className="hh-spinner" /><span>Loading brag file…</span></div>
+  if (q.isError) return <div className="hh-state"><p>Couldn’t load this brag file (you may not have access, or it’s a temporary error).</p></div>
+
+  const owner = q.data?.owner ?? me
+  const editable = !readOnly && !q.data?.readOnly
+  const accs = doc?.accomplishments ?? []
+
+  const exportCsv = () => {
+    downloadCsv(
+      `brag-${owner.split('@')[0]}-${csvDate()}.csv`,
+      ['Period', 'Date', 'Title', 'Accomplishment', 'Measurables', 'Source', '% contributed'],
+      accs.map((a) => [a.period, fmt(a.at), a.title, a.polished, (a.measurables ?? []).join('; '), a.source, a.percentContributed ?? '']),
+    )
+  }
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
+        {editable && <button className="hh-btn hh-btn-primary" onClick={onAdd}>+ Add accomplishment</button>}
+        {editable && <button className="hh-btn" onClick={onReview} disabled={accs.length === 0}>🤖 Prep for review</button>}
+        <button className="hh-btn" onClick={exportCsv} disabled={accs.length === 0}>Export CSV</button>
+        {readOnly && <span className="hh-badge hh-badge-info">Read-only</span>}
+        <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{accs.length} accomplishment{accs.length === 1 ? '' : 's'}</span>
+      </div>
+
+      {accs.length === 0 ? (
+        <div className="hh-card"><div className="hh-state"><div style={{ fontSize: 40, marginBottom: 8 }}>🏆</div><p>Nothing here yet. {editable ? 'Add a win, or complete tech-debt items to populate this automatically.' : ''}</p></div></div>
+      ) : (
+        groups.map(([period, list]) => (
+          <div key={period} style={{ marginBottom: 18 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 700, color: 'var(--hh-dark)' }}>{period}</span>
+              <span className="hh-badge hh-badge-neutral">{list.length}</span>
+              <span style={{ flex: 1, height: 1, background: 'var(--hh-border)' }} />
+            </div>
+            {list.map((a) => (
+              <div key={a.id} className="hh-card" style={{ marginBottom: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <strong>{a.title}</strong>
+                      <span className={`hh-badge ${SOURCE_BADGE[a.source]}`}>{a.source === 'techdebt' ? 'Tech Debt' : 'Manual'}</span>
+                      {a.percentContributed != null && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{a.percentContributed}% contributed</span>}
+                    </div>
+                    <div style={{ fontSize: 13, marginTop: 4 }}>{a.polished}</div>
+                    {(a.measurables ?? []).length > 0 && (
+                      <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginTop: 4 }}>📊 {(a.measurables ?? []).join(' · ')}</div>
+                    )}
+                    <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 4 }}>{fmt(a.at)}</div>
+                  </div>
+                  {editable && doc && onDelete && (
+                    <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => onDelete(a.id)}>Remove</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
+/* ---------- Team list (reports one/two levels down) ---------- */
+function TeamList({ q, me, onOpen, onSync }: { q: { data?: { files: { owner: string; ownerName: string; updatedAt: string; count: number; relation: string }[] }; isPending: boolean; isError: boolean; refetch: () => void }; me: string; onOpen: (owner: string) => void; onSync: () => void }) {
+  if (q.isPending) return <div className="hh-state"><div className="hh-spinner" /><span>Loading team…</span></div>
+  if (q.isError) return <div className="hh-state"><p>Couldn’t load team brag files (temporary).</p></div>
+  const reports = (q.data?.files ?? []).filter((f) => f.owner !== me)
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14 }}>
+        <button className="hh-btn hh-btn-sm" onClick={onSync}>↻ Sync org chart</button>
+        <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>You can view the brag files of people who report to you (up to two levels down).</span>
+      </div>
+      {reports.length === 0 ? (
+        <div className="hh-card"><div className="hh-state"><p>No reports’ brag files visible. If you manage people, sync the org chart above; otherwise this is expected.</p></div></div>
+      ) : (
+        reports.map((f) => (
+          <div key={f.owner} className="hh-card" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <strong>{f.ownerName}</strong>
+              <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{f.owner} · {f.count} accomplishment{f.count === 1 ? '' : 's'}{f.updatedAt ? ` · updated ${fmt(f.updatedAt)}` : ''}</div>
+            </div>
+            <button className="hh-btn hh-btn-sm" onClick={() => onOpen(f.owner)}>View</button>
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
+/* ---------- Add accomplishment (AI polish + measurables) ---------- */
+function AddModal({ me, myName, onClose, onSaved }: { me: string; myName: string; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast()
+  const [title, setTitle] = useState('')
+  const [raw, setRaw] = useState('')
+  const [polished, setPolished] = useState('')
+  const [measurables, setMeasurables] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const save = async () => {
+    if (!title.trim() || !polished.trim()) { toast('Add a title and a polished statement'); return }
+    setSaving(true)
+    try {
+      await addManualAccomplishment(me, myName, {
+        title: title.trim(),
+        polished: polished.trim(),
+        raw: raw.trim() || undefined,
+        measurables: measurables.split(',').map((s) => s.trim()).filter(Boolean),
+      })
+      onSaved()
+    } catch {
+      toast('Save failed — try again')
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      title="Add accomplishment"
+      onClose={onClose}
+      maxWidth={720}
+      actions={
+        <>
+          <button className="hh-btn" onClick={onClose}>Cancel</button>
+          <button className="hh-btn hh-btn-primary" disabled={saving || !title.trim() || !polished.trim()} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <input className="hh-input" placeholder="Short title (e.g. “Cut identity sync time”)" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+        <div>
+          <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 4 }}>Rough notes / stream of consciousness — Claude will shape it into a review-ready statement and suggest measurables.</div>
+          <AiChat
+            task="brag-polish"
+            context={{}}
+            seed={raw}
+            placeholder="Dump what you did, however messy…"
+            intro="Tell me what you did — bullet points or a brain-dump — and I’ll turn it into a polished accomplishment with suggested numbers to quantify."
+            onAccept={(t) => setPolished(t)}
+            acceptLabel="Use as statement"
+            height={220}
+          />
+        </div>
+        <textarea className="hh-input" rows={3} placeholder="Polished statement (edit freely)" value={polished} onChange={(e) => setPolished(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+        <input className="hh-input" placeholder="Measurables, comma-separated (e.g. 40% faster, 12 systems)" value={measurables} onChange={(e) => setMeasurables(e.target.value)} />
+        <textarea className="hh-input" rows={2} placeholder="Original notes (optional, kept for your reference)" value={raw} onChange={(e) => setRaw(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+      </div>
+    </Modal>
+  )
+}

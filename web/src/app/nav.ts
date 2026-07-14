@@ -90,6 +90,7 @@ export const PRODUCTS: Product[] = [
   { id: 'reports', label: 'Reports', icon: '📄', pages: [] },
   { id: 'health', label: 'Sync Health', icon: '🩺', pages: [] },
   { id: 'activity', label: 'Activity Log', icon: '📜', pages: [] },
+  { id: 'bragfile', label: 'Brag File', icon: '🏆', pages: [] },
 ]
 
 export const PRODUCT_BY_ID: Record<string, Product> = Object.fromEntries(
