@@ -3200,6 +3200,31 @@ async function handleVulnMigrate(context) {
   }
 }
 
+// Migrate the legacy team-worklist.json blob into per-record techdebt docs
+// (one Cosmos item per item, so 2-year history can't blow the 2 MB item cap).
+// Idempotent: only seeds items that don't already have a record.
+async function handleTechDebtMigrate(context) {
+  const { container, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  try {
+    const legacy = await loadStore(container, 'team-worklist');
+    const items = (legacy && Array.isArray(legacy.items)) ? legacy.items : [];
+    const existing = await container.items.query({ query: 'SELECT c.id FROM c WHERE c.type = @t', parameters: [{ name: '@t', value: 'techdebt' }] }).fetchAll();
+    const have = new Set((existing.resources || []).map(r => r.id));
+    const docs = items
+      .filter(it => it && it.id)
+      .map(it => ({ id: 'techdebt:' + it.id, type: 'techdebt', item: it }))
+      .filter(d => !have.has(d.id));
+    await upsertMany(container, docs);
+    // Drain the legacy blob so per-record deletions stick (the client falls back
+    // to this blob only while it's non-empty) and we never re-migrate ghosts.
+    if (items.length) await container.items.upsert({ id: 'team-worklist', items: [], migratedAt: new Date().toISOString() });
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ migrated: docs.length, legacyItems: items.length }) };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 async function handleTaniumSync(context, req) {
   const { container, error } = getContainers();
   if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
@@ -5245,6 +5270,78 @@ async function handleBragListVisible(context, req) {
   }
 }
 
+// Merge a single accomplishment into the caller's own brag file, server-side,
+// with etag optimistic concurrency + retry. Sending one accomplishment (not the
+// whole doc) makes concurrent appends safe — no lost updates from read-modify-
+// write races. Keyed by accomplishment id, so re-sends update rather than dupe.
+async function handleBragAddAcc(context, req) {
+  const caller = callerEmail(req);
+  if (!caller) { context.res = { status: 401, body: JSON.stringify({ error: 'No caller identity' }) }; return; }
+  const body = req.body || {};
+  const owner = String(body.owner || caller).trim().toLowerCase();
+  if (caller !== owner) { context.res = { status: 403, body: JSON.stringify({ error: 'You may only edit your own brag file' }) }; return; }
+  const acc = body.accomplishment;
+  if (!acc || !acc.id) { context.res = { status: 400, body: JSON.stringify({ error: 'accomplishment (with id) required' }) }; return; }
+  const ownerName = body.ownerName || owner;
+  const { container: c, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  const docId = bragDocId(owner);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let existing = null, etag = null;
+    try { const r = await c.item(docId, docId).read(); existing = r.resource; etag = existing && existing._etag; }
+    catch (e) { if (e.code !== 404) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; return; } }
+    const base = existing || { id: docId, type: BRAG_TYPE, owner, ownerName, accomplishments: [] };
+    base.id = docId; base.type = BRAG_TYPE; base.owner = owner; base.ownerName = ownerName;
+    base.accomplishments = Array.isArray(base.accomplishments) ? base.accomplishments : [];
+    const i = base.accomplishments.findIndex(a => a.id === acc.id);
+    if (i >= 0) base.accomplishments[i] = { ...base.accomplishments[i], ...acc };
+    else base.accomplishments.unshift(acc);
+    base.updatedAt = new Date().toISOString();
+    try {
+      const opts = etag ? { accessCondition: { type: 'IfMatch', condition: etag } } : { accessCondition: { type: 'IfNoneMatch', condition: '*' } };
+      const { resource } = await c.items.upsert(base, opts);
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resource) };
+      return;
+    } catch (e) {
+      if (e.code === 412) continue; // concurrent writer — re-read and retry
+      context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+      return;
+    }
+  }
+  context.res = { status: 409, body: JSON.stringify({ error: 'Concurrent update conflict — try again' }) };
+}
+
+// Remove one accomplishment by id from the caller's own brag file (etag + retry).
+async function handleBragRemoveAcc(context, req) {
+  const caller = callerEmail(req);
+  if (!caller) { context.res = { status: 401, body: JSON.stringify({ error: 'No caller identity' }) }; return; }
+  const body = req.body || {};
+  const owner = String(body.owner || caller).trim().toLowerCase();
+  if (caller !== owner) { context.res = { status: 403, body: JSON.stringify({ error: 'You may only edit your own brag file' }) }; return; }
+  const accId = body.id;
+  if (!accId) { context.res = { status: 400, body: JSON.stringify({ error: 'id required' }) }; return; }
+  const { container: c, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+  const docId = bragDocId(owner);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let existing = null, etag = null;
+    try { const r = await c.item(docId, docId).read(); existing = r.resource; etag = existing && existing._etag; }
+    catch (e) { if (e.code === 404) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ removed: 0 }) }; return; } context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; return; }
+    existing.accomplishments = (existing.accomplishments || []).filter(a => a.id !== accId);
+    existing.updatedAt = new Date().toISOString();
+    try {
+      const { resource } = await c.items.upsert(existing, { accessCondition: { type: 'IfMatch', condition: etag } });
+      context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(resource) };
+      return;
+    } catch (e) {
+      if (e.code === 412) continue;
+      context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+      return;
+    }
+  }
+  context.res = { status: 409, body: JSON.stringify({ error: 'Concurrent update conflict — try again' }) };
+}
+
 /* ============================================================
    MAIN HANDLER
    ============================================================ */
@@ -5360,6 +5457,10 @@ module.exports = async function (context, req) {
         await handleVulnMigrate(context);
         return;
       }
+      if (action === 'techdebt-migrate') {
+        await handleTechDebtMigrate(context);
+        return;
+      }
       if (action === 'tanium-test') {
         await handleTaniumTest(context);
         return;
@@ -5420,6 +5521,16 @@ module.exports = async function (context, req) {
       if (action === 'brag-save') {
         if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'brag-save requires POST' } }; return; }
         await handleBragSave(context, req);
+        return;
+      }
+      if (action === 'brag-add-acc') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'brag-add-acc requires POST' } }; return; }
+        await handleBragAddAcc(context, req);
+        return;
+      }
+      if (action === 'brag-remove-acc') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'brag-remove-acc requires POST' } }; return; }
+        await handleBragRemoveAcc(context, req);
         return;
       }
       if (action === 'brag-list-visible') {
