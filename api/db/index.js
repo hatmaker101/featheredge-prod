@@ -3598,6 +3598,11 @@ Summary: ${j(ctx.summary)}`;
 Title: ${j(ctx.title)}
 Description: ${j(ctx.description)}
 Summary: ${j(ctx.summary)}`;
+    case 'brag-generate':
+      return `From the conversation below between an employee and a coach, produce a single brag-file entry. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"title":"<= 8 words","statement":"<2-4 sentence first-person, past-tense, results-oriented accomplishment>","measurables":["<short metric>", ...]}. Use up to 4 measurables; where a number is implied but not stated in the conversation, use a bracketed placeholder like "[N]% faster" rather than inventing a value. Ground everything ONLY in what the conversation says.
+
+Conversation:
+${j(ctx.conversation)}`;
     case 'techdebt-priority':
       return `You are a security engineering lead triaging a technical-debt work item for a healthcare company. Based on the item below, assign a priority reflecting security/operational RISK and urgency — weigh exposure, blast radius, and how overdue the fix is. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"priority":"<Critical|High|Medium|Low>","rationale":"<one sentence>"}.
 
@@ -3642,6 +3647,8 @@ Item title: ${j(ctx.title)}
 Current description: ${j(ctx.description)}`;
     case 'brag-polish':
       return `You help an employee turn rough notes or stream-of-consciousness into a single polished, professional accomplishment statement for a performance review or brag document. Write in first person, past tense, results-oriented, as one short paragraph (2-4 sentences). Lead with impact. Where the notes imply scale or outcomes, SUGGEST concrete measurables the employee could quantify (e.g. "~[N] hours saved", "[N] systems", "[X]% reduction") — but never invent specific numbers; leave them as bracketed placeholders for the employee to fill in. When asked to revise, revise. Reply with just the polished statement unless the user asks you a direct question.`;
+    case 'brag-interview':
+      return `You are a supportive coach helping an employee capture a work accomplishment for their performance review / brag file. Through a brief back-and-forth, draw out: what they did, the scope/scale, the impact or outcome, and any measurable results. Ask ONE focused follow-up question at a time when it would sharpen the entry; once you have enough detail, say so and give a one-line recap. Keep replies short and encouraging. Never invent specific numbers — if a metric is implied but unknown, ask them for it.`;
     case 'brag-review':
       return `You are helping an employee prepare for a performance review using their accomplishments ("brag file"), provided below as JSON. Answer their questions — including standard review prompts like "what was your most important accomplishment this year?" — grounded ONLY in the provided accomplishments. Be specific, reference the relevant items, and group by theme where useful. If the file lacks evidence for a question, say so plainly rather than inventing. Be concise and professional.
 

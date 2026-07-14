@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { aiChat, type ChatTurn } from '../../lib/ai'
+export type { ChatTurn } from '../../lib/ai'
 
 /**
  * Reusable multi-turn Claude chat panel. Drives the ?action=ai-chat backend:
@@ -16,6 +17,7 @@ export default function AiChat({
   seed,
   onAccept,
   acceptLabel = 'Use this',
+  onMessages,
   height = 260,
 }: {
   task: string
@@ -27,6 +29,9 @@ export default function AiChat({
   seed?: string
   onAccept?: (text: string) => void
   acceptLabel?: string
+  /** Called with the full running transcript whenever it changes (for callers
+   *  that generate structured fields from the whole conversation). */
+  onMessages?: (messages: ChatTurn[]) => void
   height?: number
 }) {
   const [messages, setMessages] = useState<ChatTurn[]>([])
@@ -34,6 +39,11 @@ export default function AiChat({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
+
+  // Report the transcript upward without re-running on every parent re-render.
+  const onMessagesRef = useRef(onMessages)
+  onMessagesRef.current = onMessages
+  useEffect(() => { onMessagesRef.current?.(messages) }, [messages])
 
   // Scroll to the newest turn AFTER React commits the new message to the DOM.
   useEffect(() => {

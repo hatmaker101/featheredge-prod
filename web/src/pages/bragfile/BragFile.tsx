@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
 import Modal from '../../components/ui/Modal'
-import AiChat from '../../components/ui/AiChat'
+import AiChat, { type ChatTurn } from '../../components/ui/AiChat'
+import { aiBragGenerate } from '../../lib/ai'
 import { downloadCsv, csvDate } from '../../lib/csv'
 import {
   addManualAccomplishment,
@@ -243,19 +244,40 @@ function TeamList({ q, me, onOpen, onSync }: { q: { data?: { files: { owner: str
 function AddModal({ me, myName, onClose, onSaved }: { me: string; myName: string; onClose: () => void; onSaved: () => void }) {
   const toast = useToast()
   const [title, setTitle] = useState('')
-  const [raw, setRaw] = useState('')
   const [polished, setPolished] = useState('')
   const [measurables, setMeasurables] = useState('')
+  const [transcript, setTranscript] = useState<ChatTurn[]>([])
+  const [generating, setGenerating] = useState(false)
   const [saving, setSaving] = useState(false)
 
+  const hasChat = transcript.some((m) => m.role === 'assistant')
+  const fmtTranscript = () => transcript.map((m) => `${m.role === 'user' ? 'Me' : 'Coach'}: ${m.content}`).join('\n\n')
+
+  // Turn the whole coaching conversation into a suggested title/statement/measurables.
+  const generate = async () => {
+    if (!hasChat) { toast('Chat with the coach first, then generate'); return }
+    setGenerating(true)
+    try {
+      const r = await aiBragGenerate(fmtTranscript())
+      if (r.title) setTitle(r.title)
+      if (r.statement) setPolished(r.statement)
+      if (r.measurables.length) setMeasurables(r.measurables.join(', '))
+      toast('Draft generated — review and edit below')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Generate failed')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
   const save = async () => {
-    if (!title.trim() || !polished.trim()) { toast('Add a title and a polished statement'); return }
+    if (!title.trim() || !polished.trim()) { toast('Add a title and a statement'); return }
     setSaving(true)
     try {
       await addManualAccomplishment(me, myName, {
         title: title.trim(),
         polished: polished.trim(),
-        raw: raw.trim() || undefined,
+        raw: fmtTranscript() || undefined,
         measurables: measurables.split(',').map((s) => s.trim()).filter(Boolean),
       })
       onSaved()
@@ -277,24 +299,33 @@ function AddModal({ me, myName, onClose, onSaved }: { me: string; myName: string
         </>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <input className="hh-input" placeholder="Short title (e.g. “Cut identity sync time”)" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {/* Lead with a coaching chat; generate the entry from the whole exchange. */}
         <div>
-          <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 4 }}>Rough notes / stream of consciousness — Claude will shape it into a review-ready statement and suggest measurables.</div>
+          <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 4 }}>
+            Talk it through with the coach — what you did, the impact, any numbers. Then generate a draft title &amp; statement from the conversation (you can edit everything, or just type your own below).
+          </div>
           <AiChat
-            task="brag-polish"
+            task="brag-interview"
             context={{}}
-            seed={raw}
-            placeholder="Dump what you did, however messy…"
-            intro="Tell me what you did — bullet points or a brain-dump — and I’ll turn it into a polished accomplishment with suggested numbers to quantify."
-            onAccept={(t) => setPolished(t)}
-            acceptLabel="Use as statement"
-            height={220}
+            placeholder="Tell me what you accomplished…"
+            intro="Let’s capture a win. What did you get done, and why did it matter?"
+            onMessages={setTranscript}
+            height={240}
           />
+          <div style={{ marginTop: 8 }}>
+            <button className="hh-btn hh-btn-primary" onClick={generate} disabled={generating || !hasChat}>
+              {generating ? '⏳ Generating…' : '✨ Generate title & statement from chat'}
+            </button>
+          </div>
         </div>
-        <textarea className="hh-input" rows={3} placeholder="Polished statement (edit freely)" value={polished} onChange={(e) => setPolished(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} />
-        <input className="hh-input" placeholder="Measurables, comma-separated (e.g. 40% faster, 12 systems)" value={measurables} onChange={(e) => setMeasurables(e.target.value)} />
-        <textarea className="hh-input" rows={2} placeholder="Original notes (optional, kept for your reference)" value={raw} onChange={(e) => setRaw(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+
+        <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>Entry (edit freely)</div>
+          <input className="hh-input" placeholder="Short title (e.g. “Cut identity sync time”)" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <textarea className="hh-input" rows={3} placeholder="Polished statement" value={polished} onChange={(e) => setPolished(e.target.value)} style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+          <input className="hh-input" placeholder="Measurables, comma-separated (e.g. 40% faster, 12 systems)" value={measurables} onChange={(e) => setMeasurables(e.target.value)} />
+        </div>
       </div>
     </Modal>
   )

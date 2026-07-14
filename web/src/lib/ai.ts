@@ -67,6 +67,12 @@ export interface SubtaskSuggestion {
   hours?: number
 }
 
+/** Turn a brag-file coaching conversation into a suggested entry. */
+export async function aiBragGenerate(conversation: string): Promise<{ title: string; statement: string; measurables: string[] }> {
+  const r = await aiJson<{ title?: string; statement?: string; measurables?: string[] }>('brag-generate', { conversation })
+  return { title: r.title ?? '', statement: r.statement ?? '', measurables: Array.isArray(r.measurables) ? r.measurables : [] }
+}
+
 /** Suggest a risk-based priority for a debt item. */
 export function aiPriority(ctx: {
   title: string
