@@ -3599,6 +3599,16 @@ Summary: ${j(ctx.summary)}`;
 Title: ${j(ctx.title)}
 Description: ${j(ctx.description)}
 Summary: ${j(ctx.summary)}`;
+    case 'brag-import':
+      return `Extract every distinct accomplishment from the text below into brag-file entries (the text may be a list, an email, notes, or a review doc). Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<= 8 words","statement":"<1-3 sentence first-person, past-tense, results-oriented>","measurables":["<short metric>"]}]}. One entry per distinct accomplishment. Where a number is implied but not stated, use a bracketed placeholder like "[N]% faster" rather than inventing one. Ground everything ONLY in the text.
+
+Text:
+${j(ctx.text)}`;
+    case 'delegation-import':
+      return `Extract every distinct delegated task from the text below (a list, an email, meeting notes, etc.). Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<short>","assignee":"<name or email exactly as written, else empty>","priority":"<urgent|high|medium|low|none>","dueDate":"<YYYY-MM-DD or empty>","checkInDate":"<YYYY-MM-DD or empty>","description":"<optional short context>","tags":["<optional>"]}]}. Default priority to "medium" when unclear. Only include a date the text actually specifies. Ground everything ONLY in the text.
+
+Text:
+${j(ctx.text)}`;
     case 'brag-generate':
       return `From the conversation below between an employee and a coach, produce a single brag-file entry. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"title":"<= 8 words","statement":"<2-4 sentence first-person, past-tense, results-oriented accomplishment>","measurables":["<short metric>", ...]}. Use up to 4 measurables; where a number is implied but not stated in the conversation, use a bracketed placeholder like "[N]% faster" rather than inventing a value. Ground everything ONLY in what the conversation says.
 
@@ -3631,7 +3641,9 @@ async function handleAiAssist(context, req) {
   const body = req.body || {};
   const prompt = _aiPrompt(body.task, body.context);
   if (!prompt) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing task' }) }; return; }
-  const maxTokens = (body.task === 'exec-summary' || body.task === 'techdebt-subtasks' || body.task === 'techdebt-subtask-hours') ? 900 : 600;
+  const maxTokens = (body.task === 'brag-import' || body.task === 'delegation-import') ? 2000
+    : (body.task === 'exec-summary' || body.task === 'techdebt-subtasks' || body.task === 'techdebt-subtask-hours') ? 900
+    : 600;
   const r = await callClaude(prompt, maxTokens);
   context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(r) };
 }

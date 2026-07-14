@@ -73,6 +73,41 @@ export async function aiBragGenerate(conversation: string): Promise<{ title: str
   return { title: r.title ?? '', statement: r.statement ?? '', measurables: Array.isArray(r.measurables) ? r.measurables : [] }
 }
 
+/** Extract brag-file accomplishments from pasted free text. */
+export interface BragImportItem { title: string; statement: string; measurables: string[] }
+export async function aiBragImport(text: string): Promise<BragImportItem[]> {
+  const r = await aiJson<{ items?: { title?: string; statement?: string; measurables?: string[] }[] }>('brag-import', { text })
+  return (r.items ?? [])
+    .filter((x) => x && x.title)
+    .map((x) => ({ title: String(x.title), statement: String(x.statement ?? ''), measurables: Array.isArray(x.measurables) ? x.measurables.map(String) : [] }))
+}
+
+/** Extract delegations from pasted free text. Assignee is raw (name/email) — the
+ *  caller resolves it against the org directory. */
+export interface DelegationImportItem {
+  title: string
+  assignee?: string
+  priority?: string
+  dueDate?: string
+  checkInDate?: string
+  description?: string
+  tags?: string[]
+}
+export async function aiDelegationImport(text: string): Promise<DelegationImportItem[]> {
+  const r = await aiJson<{ items?: DelegationImportItem[] }>('delegation-import', { text })
+  return (r.items ?? [])
+    .filter((x) => x && x.title)
+    .map((x) => ({
+      title: String(x.title),
+      assignee: x.assignee ? String(x.assignee) : undefined,
+      priority: x.priority ? String(x.priority) : undefined,
+      dueDate: x.dueDate ? String(x.dueDate).slice(0, 10) : undefined,
+      checkInDate: x.checkInDate ? String(x.checkInDate).slice(0, 10) : undefined,
+      description: x.description ? String(x.description) : undefined,
+      tags: Array.isArray(x.tags) ? x.tags.map(String) : undefined,
+    }))
+}
+
 /** Suggest a risk-based priority for a debt item. */
 export function aiPriority(ctx: {
   title: string

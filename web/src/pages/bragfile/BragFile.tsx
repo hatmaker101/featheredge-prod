@@ -4,7 +4,8 @@ import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
 import Modal from '../../components/ui/Modal'
 import AiChat, { type ChatTurn } from '../../components/ui/AiChat'
-import { aiBragGenerate } from '../../lib/ai'
+import AiImportModal from '../../components/ui/AiImportModal'
+import { aiBragGenerate, aiBragImport, type BragImportItem } from '../../lib/ai'
 import { downloadCsv, csvDate } from '../../lib/csv'
 import {
   addManualAccomplishment,
@@ -38,6 +39,7 @@ export default function BragFile({ embedded = false }: { embedded?: boolean } = 
   const [viewing, setViewing] = useState<string | null>(null) // owner email being viewed (team)
   const [adding, setAdding] = useState(false)
   const [reviewing, setReviewing] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   const mine = useQuery({ queryKey: ['brag', me], queryFn: () => getBrag(), enabled: !!user })
   const team = useQuery({ queryKey: ['brag-list'], queryFn: listVisibleBrag, enabled: tab === 'team' && !!user })
@@ -78,6 +80,7 @@ export default function BragFile({ embedded = false }: { embedded?: boolean } = 
           me={me}
           onAdd={() => setAdding(true)}
           onReview={() => setReviewing(true)}
+          onImport={() => setImporting(true)}
           onDelete={deleteAcc}
           readOnly={false}
         />
@@ -99,6 +102,31 @@ export default function BragFile({ embedded = false }: { embedded?: boolean } = 
           myName={myName}
           onClose={() => setAdding(false)}
           onSaved={() => { setAdding(false); refreshMine() }}
+        />
+      )}
+      {importing && (
+        <AiImportModal<BragImportItem>
+          title="Import accomplishments"
+          help="Paste a list, an old review doc, or notes — Claude will turn each into a polished accomplishment. They're added to your Brag File; edit any afterward."
+          placeholder={'e.g.\n- Led the identity access review, cleaned up ~40 stale guest accounts\n- Cut the nightly sync from 2h to 20m\n- Ran the Q3 phishing simulation and the follow-up training'}
+          extract={aiBragImport}
+          previewRow={(it) => (
+            <div>
+              <strong style={{ fontSize: 13 }}>{it.title}</strong>
+              <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginTop: 2 }}>{it.statement}</div>
+              {it.measurables.length > 0 && <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 2 }}>📊 {it.measurables.join(' · ')}</div>}
+            </div>
+          )}
+          onImport={async (rows) => {
+            let n = 0
+            for (const it of rows) {
+              await addManualAccomplishment(me, myName, { title: it.title, polished: it.statement || it.title, measurables: it.measurables })
+              n++
+            }
+            refreshMine()
+            return n
+          }}
+          onClose={() => setImporting(false)}
         />
       )}
       {reviewing && mine.data?.doc && (
@@ -125,6 +153,7 @@ function MyFile({
   me,
   onAdd,
   onReview,
+  onImport,
   onDelete,
   readOnly,
 }: {
@@ -132,6 +161,7 @@ function MyFile({
   me: string
   onAdd?: () => void
   onReview?: () => void
+  onImport?: () => void
   onDelete?: (id: string) => void
   readOnly: boolean
 }) {
@@ -168,6 +198,7 @@ function MyFile({
     <div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
         {editable && <button className="hh-btn hh-btn-primary" onClick={onAdd}>+ Add accomplishment</button>}
+        {editable && <button className="hh-btn" onClick={onImport}>⬆ Import</button>}
         {editable && <button className="hh-btn" onClick={onReview} disabled={accs.length === 0}>🤖 Prep for review</button>}
         <button className="hh-btn" onClick={exportCsv} disabled={accs.length === 0}>Export CSV</button>
         {readOnly && <span className="hh-badge hh-badge-info">Read-only</span>}

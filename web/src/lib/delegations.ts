@@ -154,6 +154,26 @@ export const needsFollowUp = (d: Delegation): boolean => {
   return t != null && t <= endOfToday()
 }
 
+/** Resolve an imported assignee string (name or email) against the org people
+ *  list → { email, name }. Email match wins, then exact name; a raw email is
+ *  kept as-is; an unmatched name resolves to nothing (import unassigned). */
+export function resolveAssignee(raw: string | undefined, people: { email: string; name: string }[]): { email?: string; name?: string } {
+  const s = (raw ?? '').trim()
+  if (!s) return {}
+  const lower = s.toLowerCase()
+  const byEmail = people.find((p) => p.email.toLowerCase() === lower)
+  if (byEmail) return { email: byEmail.email, name: byEmail.name }
+  const byName = people.find((p) => p.name.toLowerCase() === lower)
+  if (byName) return { email: byName.email, name: byName.name }
+  if (/^[^@\s]+@[^@\s]+$/.test(s)) return { email: lower, name: s }
+  return {}
+}
+
+export function normalizeDelegationPriority(p?: string): DelegationPriority {
+  const v = (p ?? '').trim().toLowerCase()
+  return (DELEGATION_PRIORITIES as string[]).includes(v) ? (v as DelegationPriority) : 'medium'
+}
+
 /** Sort: open before done, then priority, then soonest due, then newest. */
 export const delegationByUrgency = (a: Delegation, b: Delegation): number =>
   Number(a.status === 'done') - Number(b.status === 'done') ||

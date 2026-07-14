@@ -3,16 +3,18 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
 import { genId } from '../../lib/util'
-import AssigneePicker from '../../components/ui/AssigneePicker'
+import AssigneePicker, { useOrgPeople } from '../../components/ui/AssigneePicker'
 import KanbanBoard, { type KanbanColumn } from '../../components/ui/KanbanBoard'
+import AiImportModal from '../../components/ui/AiImportModal'
 import DelegationCard from './DelegationCard'
 import DelegationDetailModal from './DelegationDetailModal'
 import { notifyAssignment } from '../../lib/org'
 import { addManualAccomplishment } from '../../lib/bragfile'
+import { aiDelegationImport, type DelegationImportItem } from '../../lib/ai'
 import { useTechDebt } from '../../lib/techdebt'
 import {
   applyStatusChange, deleteDelegation, delegationByUrgency, delegationOverdue, needsFollowUp,
-  parseLocalDate, saveDelegation, useDelegations,
+  normalizeDelegationPriority, parseLocalDate, resolveAssignee, saveDelegation, useDelegations,
   DELEGATION_STATUS_LABEL, DELEGATION_STATUS_ORDER,
   type Delegation, type DelegationLink, type DelegationStatus,
 } from '../../lib/delegations'
@@ -31,6 +33,7 @@ const now = () => new Date().toISOString()
 export default function Delegations() {
   const { items, isPending, isError } = useDelegations()
   const { items: techDebt } = useTechDebt()
+  const { data: people = [] } = useOrgPeople()
   const qc = useQueryClient()
   const { data: user } = useCurrentUser()
   const toast = useToast()
@@ -40,6 +43,7 @@ export default function Delegations() {
 
   const [view, setView] = useState<View>('board')
   const [viewing, setViewing] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
   const [qaTitle, setQaTitle] = useState('')
   const [qaAssignee, setQaAssignee] = useState('')
   const [qaAssigneeName, setQaAssigneeName] = useState('')
@@ -110,6 +114,25 @@ export default function Delegations() {
     } catch { toast('Couldn’t log the win — try again') }
   }
 
+  // Bulk-create delegations from AI-extracted rows (no per-item notify on import).
+  const importDelegations = async (rows: DelegationImportItem[]): Promise<number> => {
+    let n = 0
+    for (const r of rows) {
+      const who = resolveAssignee(r.assignee, people)
+      const d: Delegation = {
+        id: genId(), title: r.title, description: r.description || '',
+        assignee: who.email, assigneeName: who.email ? who.name : undefined,
+        status: 'assigned', priority: normalizeDelegationPriority(r.priority),
+        dueDate: r.dueDate || undefined, checkInDate: r.checkInDate || undefined,
+        tags: r.tags ?? [], sortOrder: Date.now() + n,
+        updates: [], createdBy: me, createdByName: myName, createdAt: now(), updatedAt: now(),
+      }
+      await saveDelegation(qc, d)
+      n++
+    }
+    return n
+  }
+
   if (isError) return <div className="hh-state"><p>Couldn’t load delegations (temporary). Refresh to retry.</p></div>
 
   const columns: KanbanColumn<DelegationStatus>[] = DELEGATION_STATUS_ORDER.map((s) => ({ id: s, label: DELEGATION_STATUS_LABEL[s], accent: STATUS_ACCENT[s] }))
@@ -127,6 +150,7 @@ export default function Delegations() {
         <AssigneePicker value={qaAssignee} onChange={(email, name) => { setQaAssignee(email); setQaAssigneeName(name) }} style={{ width: 'auto' }} />
         <input type="date" className="hh-input" style={{ width: 'auto' }} value={qaDue} onChange={(e) => setQaDue(e.target.value)} />
         <button className="hh-btn hh-btn-primary" onClick={create} disabled={!qaTitle.trim()}>Delegate</button>
+        <button className="hh-btn" onClick={() => setImporting(true)}>⬆ Import</button>
       </div>
 
       {/* View switcher */}
@@ -155,6 +179,28 @@ export default function Delegations() {
         <Section items={items.filter(needsFollowUp).sort(delegationByUrgency)} empty="Nothing needs a follow-up — check-ins are current." card={card} />
       ) : (
         <Timeline items={items} card={card} />
+      )}
+
+      {importing && (
+        <AiImportModal<DelegationImportItem>
+          title="Import delegations"
+          help="Paste a list, an email, or meeting notes — Claude will turn it into delegations. Assignees are matched to your directory by name or email."
+          placeholder={'e.g.\n- Ask Priya to rotate the vendor API keys by Friday (high)\n- Have Sam document the on-call runbook, check in next week\n- Delegate the SIEM alert tuning to jordan@…'}
+          extract={aiDelegationImport}
+          previewRow={(r) => {
+            const who = resolveAssignee(r.assignee, people)
+            return (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
+                <span className="hh-badge hh-badge-neutral">{normalizeDelegationPriority(r.priority)}</span>
+                <strong>{r.title}</strong>
+                {r.assignee && <span style={{ fontSize: 11, color: who.email ? 'var(--hh-text-light)' : 'var(--hh-amber)' }}>👤 {who.name ?? r.assignee}{who.email ? '' : ' (unmatched → unassigned)'}</span>}
+                {r.dueDate && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>📅 {r.dueDate}</span>}
+              </div>
+            )
+          }}
+          onImport={importDelegations}
+          onClose={() => setImporting(false)}
+        />
       )}
 
       {active && (
