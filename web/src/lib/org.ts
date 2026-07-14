@@ -39,6 +39,8 @@ export async function notifyAssignment(input: {
   itemTitle: string
   taskTitle?: string
   assignerName?: string
+  /** Noun used in the message copy, e.g. 'tech-debt item' (default) or 'delegation'. */
+  itemKind?: string
 }): Promise<void> {
   await callAction('techdebt-notify', { body: input })
 }

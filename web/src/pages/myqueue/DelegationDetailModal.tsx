@@ -1,0 +1,137 @@
+import { useState } from 'react'
+import Modal from '../../components/ui/Modal'
+import AssigneePicker from '../../components/ui/AssigneePicker'
+import {
+  DELEGATION_PRIORITIES, DELEGATION_STATUS_ORDER, DELEGATION_STATUS_LABEL,
+  type Delegation, type DelegationLink, type DelegationPriority, type DelegationStatus,
+} from '../../lib/delegations'
+
+const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '')
+const first = (name?: string) => (name || '').split(/\s+/)[0]
+
+export default function DelegationDetailModal({
+  d, techDebtOptions, onPatch, onStatus, onSetAssignee, onSetLink, onAddUpdate, onLogWin, onDelete, onClose,
+}: {
+  d: Delegation
+  techDebtOptions: { id: string; title: string }[]
+  onPatch: (patch: Partial<Delegation>) => void
+  onStatus: (next: DelegationStatus) => void
+  onSetAssignee: (email: string, name: string) => void
+  onSetLink: (link: DelegationLink | undefined) => void
+  onAddUpdate: (content: string) => void
+  onLogWin: (outcome: string) => void
+  onDelete: () => void
+  onClose: () => void
+}) {
+  const [title, setTitle] = useState(d.title)
+  const [description, setDescription] = useState(d.description ?? '')
+  const [outcome, setOutcome] = useState(d.outcome ?? '')
+  const [tags, setTags] = useState((d.tags ?? []).join(', '))
+  const [note, setNote] = useState('')
+
+  const saveText = () => onPatch({
+    title: title.trim() || d.title,
+    description: description.trim(),
+    outcome: outcome.trim() || undefined,
+    tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
+  })
+
+  const lbl: React.CSSProperties = { fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }
+
+  return (
+    <Modal
+      title="Delegation"
+      onClose={onClose}
+      maxWidth={720}
+      actions={
+        <>
+          <button className="hh-btn hh-btn-danger" onClick={onDelete}>Delete</button>
+          <span style={{ flex: 1 }} />
+          <button className="hh-btn" onClick={onClose}>Close</button>
+          <button className="hh-btn hh-btn-primary" onClick={saveText}>Save changes</button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {/* Status pills */}
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {DELEGATION_STATUS_ORDER.map((s) => (
+            <button
+              key={s}
+              className={`hh-btn hh-btn-sm ${s === d.status ? 'hh-btn-primary' : ''}`}
+              onClick={() => onStatus(s)}
+            >
+              {DELEGATION_STATUS_LABEL[s]}
+            </button>
+          ))}
+        </div>
+
+        <input className="hh-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
+        <textarea className="hh-input" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description / context" style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label style={lbl}>Assignee
+            <AssigneePicker value={d.assignee} onChange={(email, name) => onSetAssignee(email, name)} style={{ width: 'auto' }} />
+          </label>
+          <label style={lbl}>Priority
+            <select className="hh-select" style={{ width: 'auto' }} value={d.priority} onChange={(e) => onPatch({ priority: e.target.value as DelegationPriority })}>
+              {DELEGATION_PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+          <label style={lbl}>Due
+            <input type="date" className="hh-input" style={{ width: 'auto' }} value={d.dueDate?.slice(0, 10) ?? ''} onChange={(e) => onPatch({ dueDate: e.target.value || undefined })} />
+          </label>
+          <label style={lbl}>Check-in
+            <input type="date" className="hh-input" style={{ width: 'auto' }} value={d.checkInDate?.slice(0, 10) ?? ''} onChange={(e) => onPatch({ checkInDate: e.target.value || undefined })} />
+          </label>
+        </div>
+
+        <input className="hh-input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="Tags, comma-separated" />
+
+        {/* Optional link to a Tech Debt item */}
+        <label style={lbl}>Linked Tech Debt
+          <select
+            className="hh-select"
+            style={{ width: 'auto', flex: 1 }}
+            value={d.link?.type === 'techdebt' ? d.link.id : ''}
+            onChange={(e) => {
+              const id = e.target.value
+              const opt = techDebtOptions.find((o) => o.id === id)
+              onSetLink(opt ? { type: 'techdebt', id: opt.id, title: opt.title, route: 'myqueue' } : undefined)
+            }}
+          >
+            <option value="">— none —</option>
+            {d.link && d.link.type !== 'techdebt' && <option value={d.link.id}>{d.link.title}</option>}
+            {techDebtOptions.map((o) => <option key={o.id} value={o.id}>{o.title}</option>)}
+          </select>
+        </label>
+
+        {d.status === 'done' && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <textarea className="hh-input" rows={2} value={outcome} onChange={(e) => setOutcome(e.target.value)} placeholder="Outcome (what was delivered)" style={{ flex: '1 1 260px', resize: 'vertical', fontFamily: 'inherit' }} />
+            <button className="hh-btn hh-btn-success" onClick={() => onLogWin(outcome.trim())}>🏆 Log as a Win</button>
+          </div>
+        )}
+
+        {/* Update thread */}
+        <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 8 }}>Updates</div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+            <input className="hh-input" placeholder="Log a progress note…" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && note.trim()) { onAddUpdate(note.trim()); setNote('') } }} />
+            <button className="hh-btn hh-btn-sm" onClick={() => { if (note.trim()) { onAddUpdate(note.trim()); setNote('') } }}>Add</button>
+          </div>
+          {d.updates.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>No updates yet.</div>
+          ) : (
+            d.updates.map((u) => (
+              <div key={u.id} style={{ fontSize: 13, marginBottom: 8, paddingLeft: 8, borderLeft: '2px solid var(--hh-border)' }}>
+                <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{first(u.byName || u.by)} · {fmtDateTime(u.at)}{u.statusAt ? ` · ${DELEGATION_STATUS_LABEL[u.statusAt]}` : ''}</div>
+                <div>{u.content}</div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </Modal>
+  )
+}

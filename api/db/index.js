@@ -802,9 +802,10 @@ async function handleTechDebtNotify(context, req) {
     const assignerName = String(b.assignerName || '').slice(0, 120);
     const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
     const isTask = !!taskTitle;
-    const title = `📌 You’ve been assigned a ${isTask ? 'task' : 'tech-debt item'}`;
-    const lead = `${assignerName || 'Someone'} assigned you ${isTask ? `the task “${taskTitle}”` : `the tech-debt item “${itemTitle}”`} in FeatherEdge.`;
-    const lines = [isTask ? `Item: ${itemTitle}` : null, 'Open the Work Queue → Tech Debt tab to pick it up.'].filter(Boolean);
+    const kind = String(b.itemKind || 'tech-debt item').slice(0, 40);
+    const title = `📌 You’ve been assigned a ${isTask ? 'task' : kind}`;
+    const lead = `${assignerName || 'Someone'} assigned you ${isTask ? `the task “${taskTitle}”` : `the ${kind} “${itemTitle}”`} in FeatherEdge.`;
+    const lines = [isTask ? `Item: ${itemTitle}` : null, 'Open it in the Work Queue to pick it up.'].filter(Boolean);
     const out = { to };
     if (process.env.REVIEW_DIGEST_FROM) {
       try { out.email = await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, 'myqueue'), [to]); }

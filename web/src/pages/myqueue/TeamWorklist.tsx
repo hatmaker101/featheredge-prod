@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
 import Modal from '../../components/ui/Modal'
 import AiChat from '../../components/ui/AiChat'
+import AssigneePicker from '../../components/ui/AssigneePicker'
 import { genId } from '../../lib/util'
 import { downloadCsv, csvDate } from '../../lib/csv'
 import { aiEstimate, aiPriority, aiProgress, aiSubtasks, aiSubtaskHours } from '../../lib/ai'
 import { recordTechDebtContribution } from '../../lib/bragfile'
-import { listOrgPeople, notifyAssignment, notifyTechDebtCompleted } from '../../lib/org'
+import { notifyAssignment, notifyTechDebtCompleted } from '../../lib/org'
 import {
   computePercentComplete,
   deleteTechDebtItem,
@@ -75,33 +76,6 @@ const PRIORITY_BADGE: Record<TechDebtPriority, string> = {
   Low: 'hh-badge-neutral',
 }
 const fmtDay = (iso?: string) => (iso ? new Date(iso).toLocaleDateString() : '')
-
-/** Assignable people, cached for the session (Security-group-scoped org map). */
-function useOrgPeople() {
-  return useQuery({ queryKey: ['org-people'], queryFn: listOrgPeople, staleTime: 5 * 60 * 1000 })
-}
-
-/** Assignee <select> backed by the org people list. Value/onChange are email. */
-function AssigneePicker({ value, onChange, style }: { value?: string; onChange: (email: string, name: string) => void; style?: React.CSSProperties }) {
-  const { data: people = [] } = useOrgPeople()
-  // Keep a currently-set assignee visible even if they're not in the list.
-  const known = value && people.some((p) => p.email === value)
-  return (
-    <select
-      className="hh-select"
-      style={style}
-      value={value ?? ''}
-      onChange={(e) => {
-        const email = e.target.value
-        onChange(email, people.find((p) => p.email === email)?.name ?? email)
-      }}
-    >
-      <option value="">Unassigned</option>
-      {value && !known && <option value={value}>{value}</option>}
-      {people.map((p) => <option key={p.email} value={p.email}>{p.name}</option>)}
-    </select>
-  )
-}
 
 /** Derive a subtasked item's status + % from its subtasks. No-op for itemless. */
 function applySubtaskStatus(it: TechDebtItem) {

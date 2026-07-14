@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import TeamWorklist from './TeamWorklist'
+import Delegations from './Delegations'
 import BragFile from '../bragfile/BragFile'
 import { useQueryClient } from '@tanstack/react-query'
 import { recordsKey, useSaveBlob } from '../../lib/hooks'
@@ -87,7 +88,7 @@ export default function WorkQueue() {
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'queue' | 'worklist' | 'brag'>('queue')
+  const [tab, setTab] = useState<'queue' | 'worklist' | 'delegations' | 'brag'>('queue')
   const [scope, setScope] = useState<Scope>('smart')
   const [productFilter, setProductFilter] = useState('')
   const [slaFilter, setSlaFilter] = useState('')
@@ -125,10 +126,13 @@ export default function WorkQueue() {
   const tabBar = (
     <div style={{ display: 'inline-flex', gap: 3, padding: 3, background: 'var(--surface-3)', borderRadius: 8, marginBottom: 16 }}>
       <button className={`hh-btn hh-btn-sm ${tab === 'queue' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('queue')}>
-        🗂️ Triage Queue
+        🗂️ Triage
       </button>
       <button className={`hh-btn hh-btn-sm ${tab === 'worklist' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('worklist')}>
         🧰 Tech Debt
+      </button>
+      <button className={`hh-btn hh-btn-sm ${tab === 'delegations' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('delegations')}>
+        📋 Delegations
       </button>
       <button className={`hh-btn hh-btn-sm ${tab === 'brag' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('brag')}>
         🏆 Brag
@@ -146,13 +150,21 @@ export default function WorkQueue() {
     </div>
   )
 
-  // Team worklist + Brag tabs render regardless of the cross-product blobs' load state.
+  // Team worklist + Delegations + Brag tabs render regardless of the cross-product blobs' load state.
   if (tab === 'worklist')
     return (
       <>
         {titleBlock}
         {tabBar}
         <TeamWorklist />
+      </>
+    )
+  if (tab === 'delegations')
+    return (
+      <>
+        {titleBlock}
+        {tabBar}
+        <Delegations />
       </>
     )
   if (tab === 'brag')
