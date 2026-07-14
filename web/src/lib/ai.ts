@@ -67,6 +67,16 @@ export interface SubtaskSuggestion {
   hours?: number
 }
 
+/** Suggest a risk-based priority for a debt item. */
+export function aiPriority(ctx: {
+  title: string
+  description?: string
+  summary?: string
+  areas?: string[]
+}): Promise<{ priority: string; rationale: string }> {
+  return aiJson('techdebt-priority', ctx)
+}
+
 /** Break a debt item into concrete, effort-weighted subtasks (tagged by domain). */
 export async function aiSubtasks(ctx: {
   title: string

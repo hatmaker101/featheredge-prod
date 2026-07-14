@@ -19,3 +19,26 @@ export interface ManagerSyncResult {
 export async function syncManagerHierarchy(): Promise<ManagerSyncResult> {
   return callAction<ManagerSyncResult>('graph-manager-sync')
 }
+
+/** One assignable person (from the org-hierarchy names map, Security-scoped). */
+export interface OrgPerson {
+  email: string
+  name: string
+}
+
+/** List assignable people for assignee pickers. Read-only directory data. */
+export async function listOrgPeople(): Promise<OrgPerson[]> {
+  const r = await callAction<{ people?: OrgPerson[] }>('org-people')
+  return r.people ?? []
+}
+
+/** Notify an assignee (email + Teams) that a tech-debt item/task is theirs.
+ *  Best-effort — callers should not let a failure block the assignment save. */
+export async function notifyAssignment(input: {
+  to: string
+  itemTitle: string
+  taskTitle?: string
+  assignerName?: string
+}): Promise<void> {
+  await callAction('techdebt-notify', { body: input })
+}

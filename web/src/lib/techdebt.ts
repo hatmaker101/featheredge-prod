@@ -19,6 +19,14 @@ export const HISTORY_WINDOW_MS = 2 * 365 * 24 * 60 * 60 * 1000
 
 export type TechDebtStatus = 'Open' | 'In Progress' | 'Done'
 
+export type TechDebtPriority = 'Critical' | 'High' | 'Medium' | 'Low'
+export const PRIORITIES: TechDebtPriority[] = ['Critical', 'High', 'Medium', 'Low']
+/** Sort rank (lower = more urgent), for ordering the Debt list. */
+export const priorityRank: Record<TechDebtPriority, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 }
+/** True when an open item's due date is in the past. */
+export const isOverdue = (it: TechDebtItem): boolean =>
+  !!it.dueDate && it.status !== 'Done' && new Date(it.dueDate).getTime() < Date.now()
+
 export interface Note {
   id: string
   at: string
@@ -56,8 +64,9 @@ export interface SubTask {
   title: string
   area?: SubTaskArea
   hours?: number
-  /** Optional pre-assigned owner (free-text name/email). */
+  /** Optional pre-assigned owner (email, from the org picker). */
   assignee?: string
+  assigneeName?: string
   /** Who has actively picked up this subtask (cleared on complete/release). */
   claimedBy?: string
   claimedByName?: string
@@ -87,6 +96,12 @@ export interface TechDebtItem {
   estimateLow?: number
   estimateHigh?: number
   estimateRationale?: string
+  priority: TechDebtPriority
+  priorityRationale?: string
+  dueDate?: string
+  /** Item-level owner (email) — who should do it. Distinct from claimedBy. */
+  assignee?: string
+  assigneeName?: string
   status: TechDebtStatus
   claimedBy?: string
   claimedByName?: string
@@ -126,6 +141,11 @@ export function normalizeItem(raw: LegacyItem): TechDebtItem {
     estimateLow: raw.estimateLow,
     estimateHigh: raw.estimateHigh,
     estimateRationale: raw.estimateRationale,
+    priority: (raw.priority && PRIORITIES.includes(raw.priority) ? raw.priority : 'Medium') as TechDebtPriority,
+    priorityRationale: raw.priorityRationale,
+    dueDate: raw.dueDate,
+    assignee: raw.assignee,
+    assigneeName: raw.assigneeName,
     status,
     claimedBy: raw.claimedBy,
     claimedByName: raw.claimedByName,

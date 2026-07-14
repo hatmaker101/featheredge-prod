@@ -1,27 +1,32 @@
 import { useMemo, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
 import Modal from '../../components/ui/Modal'
 import AiChat from '../../components/ui/AiChat'
 import { genId } from '../../lib/util'
 import { downloadCsv, csvDate } from '../../lib/csv'
-import { aiEstimate, aiProgress, aiSubtasks, aiSubtaskHours } from '../../lib/ai'
+import { aiEstimate, aiPriority, aiProgress, aiSubtasks, aiSubtaskHours } from '../../lib/ai'
 import { recordTechDebtContribution } from '../../lib/bragfile'
+import { listOrgPeople, notifyAssignment } from '../../lib/org'
 import {
   computePercentComplete,
   deleteTechDebtItem,
+  isOverdue,
+  priorityRank,
   saveTechDebtItem,
   subtaskEffortTotal,
   subtaskHoursTotal,
   subtaskWeight,
   useTechDebt,
   HISTORY_WINDOW_MS,
+  PRIORITIES,
   SUBTASK_AREAS,
   type HistoryEvent,
   type SubTask,
   type SubTaskArea,
   type TechDebtItem,
+  type TechDebtPriority,
   type WorkSession,
 } from '../../lib/techdebt'
 
@@ -55,6 +60,41 @@ const AREA_BADGE: Record<SubTaskArea, string> = {
 }
 const subDone = (it: TechDebtItem) => (it.subtasks ?? []).filter((s) => s.done).length
 
+const PRIORITY_BADGE: Record<TechDebtPriority, string> = {
+  Critical: 'hh-badge-danger',
+  High: 'hh-badge-warning',
+  Medium: 'hh-badge-info',
+  Low: 'hh-badge-neutral',
+}
+const fmtDay = (iso?: string) => (iso ? new Date(iso).toLocaleDateString() : '')
+
+/** Assignable people, cached for the session (Security-group-scoped org map). */
+function useOrgPeople() {
+  return useQuery({ queryKey: ['org-people'], queryFn: listOrgPeople, staleTime: 5 * 60 * 1000 })
+}
+
+/** Assignee <select> backed by the org people list. Value/onChange are email. */
+function AssigneePicker({ value, onChange, style }: { value?: string; onChange: (email: string, name: string) => void; style?: React.CSSProperties }) {
+  const { data: people = [] } = useOrgPeople()
+  // Keep a currently-set assignee visible even if they're not in the list.
+  const known = value && people.some((p) => p.email === value)
+  return (
+    <select
+      className="hh-select"
+      style={style}
+      value={value ?? ''}
+      onChange={(e) => {
+        const email = e.target.value
+        onChange(email, people.find((p) => p.email === email)?.name ?? email)
+      }}
+    >
+      <option value="">Unassigned</option>
+      {value && !known && <option value={value}>{value}</option>}
+      {people.map((p) => <option key={p.email} value={p.email}>{p.name}</option>)}
+    </select>
+  )
+}
+
 /** Derive a subtasked item's status + % from its subtasks. No-op for itemless. */
 function applySubtaskStatus(it: TechDebtItem) {
   const subs = it.subtasks ?? []
@@ -82,6 +122,8 @@ export default function TeamWorklist() {
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const me = user?.email ?? 'local-user'
+  // Assignee emails come from the org picker (lowercased); compare case-insensitively.
+  const meLower = me.toLowerCase()
   const myName = user?.name ?? me
 
   const [search, setSearch] = useState('')
@@ -254,7 +296,7 @@ export default function TeamWorklist() {
     setWorking(null)
   }
 
-  const create = async (fields: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; subtasks?: SubTask[] }) => {
+  const create = async (fields: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; priority: TechDebtPriority; priorityRationale?: string; dueDate?: string; assignee?: string; assigneeName?: string; subtasks?: SubTask[] }) => {
     const subtasks = fields.subtasks ?? []
     // With subtasks, the item estimate IS the sum of their real hours (a more
     // defensible number than estimating the whole blob at once). Only counts
@@ -269,6 +311,11 @@ export default function TeamWorklist() {
       estimateLow: subTotal ?? fields.estLow,
       estimateHigh: subTotal ?? fields.estHigh,
       estimateRationale: subtasks.length ? 'Sum of subtask estimates' : fields.estRationale,
+      priority: fields.priority,
+      priorityRationale: fields.priorityRationale,
+      dueDate: fields.dueDate,
+      assignee: fields.assignee,
+      assigneeName: fields.assigneeName,
       status: 'Open',
       percentComplete: 0,
       subtasks,
@@ -285,30 +332,64 @@ export default function TeamWorklist() {
       await saveTechDebtItem(qc, item)
       setAdding(false)
       toast('Added to Tech Debt')
+      // Notify anyone assigned at creation (item owner + per-task assignees).
+      if (item.assignee && item.assignee.toLowerCase() !== meLower) notify(item.assignee, item.title)
+      for (const s of subtasks) if (s.assignee && s.assignee.toLowerCase() !== meLower) notify(s.assignee, item.title, s.title)
     } catch {
       toast('Save failed (temporary) — try again')
+    }
+  }
+
+  // Best-effort assignment notification (Teams + email to the assignee).
+  const notify = (to?: string, itemTitle?: string, taskTitle?: string) => {
+    if (!to) return
+    notifyAssignment({ to, itemTitle: itemTitle ?? '', taskTitle, assignerName: myName }).catch(() => {})
+  }
+
+  const setItemAssignee = async (id: string, email: string, name: string) => {
+    const ok = await mutate(id, (it) => { it.assignee = email || undefined; it.assigneeName = email ? name : undefined })
+    if (ok && email && email.toLowerCase() !== meLower) notify(email, items.find((x) => x.id === id)?.title)
+  }
+  const setItemPriority = (id: string, priority: TechDebtPriority) => mutate(id, (it) => { it.priority = priority })
+  const setItemDue = (id: string, dueDate: string) => mutate(id, (it) => { it.dueDate = dueDate || undefined })
+  const setSubAssignee = async (id: string, subId: string, email: string, name: string) => {
+    const ok = await mutate(id, (it) => {
+      const st = it.subtasks.find((s) => s.id === subId)
+      if (st) { st.assignee = email || undefined; st.assigneeName = email ? name : undefined }
+    })
+    if (ok && email && email.toLowerCase() !== meLower) {
+      const it = items.find((x) => x.id === id)
+      notify(email, it?.title, it?.subtasks.find((s) => s.id === subId)?.title)
     }
   }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return items.filter((it) => {
-      if (mineOnly && it.claimedBy !== me && it.createdBy !== me && !(it.subtasks ?? []).some((s) => s.claimedBy === me || s.assignee === me)) return false
+      if (mineOnly && it.claimedBy !== me && it.createdBy !== me && it.assignee?.toLowerCase() !== meLower && !(it.subtasks ?? []).some((s) => s.claimedBy === me || s.assignee?.toLowerCase() === meLower)) return false
       if (!q) return true
       return it.title.toLowerCase().includes(q) || (it.description ?? '').toLowerCase().includes(q) || (it.summary ?? '').toLowerCase().includes(q)
     })
   }, [items, search, mineOnly, me])
 
-  const debt = filtered.filter((i) => i.status === 'Open')
-  const assigned = filtered.filter((i) => i.status === 'In Progress')
+  // Debt ranked by priority, then soonest due, then oldest — most urgent first.
+  const byUrgency = (a: TechDebtItem, b: TechDebtItem) =>
+    priorityRank[a.priority] - priorityRank[b.priority] ||
+    (a.dueDate ? Date.parse(a.dueDate) : Infinity) - (b.dueDate ? Date.parse(b.dueDate) : Infinity) ||
+    a.createdAt.localeCompare(b.createdAt)
+  const debt = filtered.filter((i) => i.status === 'Open').sort(byUrgency)
+  const assigned = filtered.filter((i) => i.status === 'In Progress').sort(byUrgency)
   const completed = filtered.filter((i) => i.status === 'Done')
 
   const exportCsv = () =>
     downloadCsv(
       `tech-debt-${csvDate()}.csv`,
-      ['Title', 'Status', '% complete', 'Estimate (h)', 'Subtasks', 'Claimed by', 'Sessions', 'Created by', 'Created', 'Closed'],
+      ['Title', 'Priority', 'Due', 'Owner', 'Status', '% complete', 'Estimate (h)', 'Subtasks', 'Claimed by', 'Sessions', 'Created by', 'Created', 'Closed'],
       filtered.map((i) => [
         i.title,
+        i.priority,
+        i.dueDate ? fmtDay(i.dueDate) : '',
+        i.assigneeName ?? i.assignee ?? '',
         i.status,
         i.percentComplete,
         estLabel(i),
@@ -337,9 +418,12 @@ export default function TeamWorklist() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className={`hh-badge ${PRIORITY_BADGE[it.priority]}`}>{it.priority}</span>
               <span className={`hh-badge ${STATUS_BADGE[it.status]}`}>{it.status}</span>
               <strong>{it.title}</strong>
               {estLabel(it) && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>⏱ {estLabel(it)}</span>}
+              {it.dueDate && <span style={{ fontSize: 11, fontWeight: isOverdue(it) ? 700 : 400, color: isOverdue(it) ? 'var(--hh-danger-strong)' : 'var(--hh-text-light)' }}>📅 {fmtDay(it.dueDate)}{isOverdue(it) ? ' · overdue' : ''}</span>}
+              {it.assigneeName && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>👤 {first(it.assigneeName)}</span>}
               {it.claimedByName && it.status === 'In Progress' && (
                 <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>· {mine ? 'you' : first(it.claimedByName)} working it</span>
               )}
@@ -384,6 +468,10 @@ export default function TeamWorklist() {
             onReleaseSubtask={(subId) => releaseSubtask(it.id, subId)}
             onCompleteSubtask={(subId, log) => completeSubtask(it.id, subId, log)} // returns Promise<boolean>
             onReopenSubtask={(subId) => reopenSubtask(it.id, subId)}
+            onSetItemAssignee={(email, name) => setItemAssignee(it.id, email, name)}
+            onSetItemPriority={(p) => setItemPriority(it.id, p)}
+            onSetItemDue={(d) => setItemDue(it.id, d)}
+            onSetSubAssignee={(subId, email, name) => setSubAssignee(it.id, subId, email, name)}
             onDelete={() => { if (confirm('Delete this item and its history?')) del(it.id) }}
           />
         )}
@@ -440,7 +528,7 @@ export default function TeamWorklist() {
 }
 
 /* ---------- Detail / history panel ---------- */
-function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onDelete: () => void }) {
+function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onSetItemAssignee, onSetItemPriority, onSetItemDue, onSetSubAssignee, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onSetItemAssignee: (email: string, name: string) => void; onSetItemPriority: (p: TechDebtPriority) => void; onSetItemDue: (d: string) => void; onSetSubAssignee: (subId: string, email: string, name: string) => void; onDelete: () => void }) {
   const [note, setNote] = useState('')
   const [allHistory, setAllHistory] = useState(false)
   const [completing, setCompleting] = useState<SubTask | null>(null)
@@ -449,6 +537,26 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
 
   return (
     <div style={{ marginTop: 12, borderTop: '1px solid var(--hh-border-light)', paddingTop: 12 }}>
+      {/* Item meta: priority / due / owner — editable inline */}
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+        <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+          Priority
+          <select className="hh-select" style={{ width: 'auto' }} value={item.priority} onChange={(e) => onSetItemPriority(e.target.value as TechDebtPriority)}>
+            {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </label>
+        <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+          Due
+          <input type="date" className="hh-input" style={{ width: 'auto' }} value={item.dueDate ? item.dueDate.slice(0, 10) : ''} onChange={(e) => onSetItemDue(e.target.value)} />
+        </label>
+        <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+          Owner
+          <AssigneePicker value={item.assignee} onChange={(email, name) => onSetItemAssignee(email, name)} style={{ width: 'auto' }} />
+        </label>
+      </div>
+      {item.priorityRationale && (
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Priority: {item.priorityRationale}</div>
+      )}
       {item.estimateRationale && (
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Estimate rationale: {item.estimateRationale}</div>
       )}
@@ -467,12 +575,13 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
                   <span style={{ textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-text)' }}>{s.title}</span>
                   {s.area && <span className={`hh-badge ${AREA_BADGE[s.area]}`} style={{ marginLeft: 6 }}>{s.area}</span>}
                   {s.hours != null && s.hours > 0 && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>~{s.hours}h</span>}
-                  {s.assignee && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· 👤 {s.assignee}</span>}
+                  {(s.assigneeName || s.assignee) && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· 👤 {first(s.assigneeName || s.assignee || '')}</span>}
                   {s.done
                     ? s.doneByName && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· ✓ {first(s.doneByName)}</span>
                     : s.claimedBy && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· {mineSub ? 'you' : first(s.claimedByName || s.claimedBy)} working it</span>}
                 </span>
-                <span style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                <span style={{ display: 'flex', gap: 4, flexShrink: 0, alignItems: 'center' }}>
+                  {!s.done && <AssigneePicker value={s.assignee} onChange={(email, name) => onSetSubAssignee(s.id, email, name)} style={{ maxWidth: 130, fontSize: 12 }} />}
                   {s.done ? (
                     <button className="hh-btn hh-btn-sm" onClick={() => onReopenSubtask(s.id)}>↺</button>
                   ) : s.claimedBy ? (
@@ -552,7 +661,7 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
 }
 
 /* ---------- New item modal (AI summary + subtasks + estimate) ---------- */
-function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; subtasks?: SubTask[] }) => void }) {
+function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f: { title: string; description: string; summary: string; estLow?: number; estHigh?: number; estRationale?: string; priority: TechDebtPriority; priorityRationale?: string; dueDate?: string; assignee?: string; assigneeName?: string; subtasks?: SubTask[] }) => void }) {
   const toast = useToast()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -563,6 +672,25 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
   const [subtasks, setSubtasks] = useState<SubTask[]>([])
   const [subBusy, setSubBusy] = useState(false)
   const [hoursBusy, setHoursBusy] = useState(false)
+  const [priority, setPriority] = useState<TechDebtPriority>('Medium')
+  const [prioRationale, setPrioRationale] = useState<string | undefined>()
+  const [prioBusy, setPrioBusy] = useState(false)
+  const [dueDate, setDueDate] = useState('')
+  const [assignee, setAssignee] = useState('')
+  const [assigneeName, setAssigneeName] = useState('')
+
+  const suggestPriority = async () => {
+    if (!title.trim()) { toast('Add a title first'); return }
+    setPrioBusy(true)
+    try {
+      const r = await aiPriority({ title: title.trim(), description, summary, areas: [...new Set(subtasks.map((s) => s.area).filter(Boolean) as string[])] })
+      if (PRIORITIES.includes(r.priority as TechDebtPriority)) { setPriority(r.priority as TechDebtPriority); setPrioRationale(r.rationale) }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Priority suggestion failed')
+    } finally {
+      setPrioBusy(false)
+    }
+  }
 
   const estimate = async () => {
     if (!title.trim()) { toast('Add a title first'); return }
@@ -631,7 +759,7 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
           <button
             className="hh-btn hh-btn-primary"
             disabled={!title.trim()}
-            onClick={() => onCreate({ title: title.trim(), description: description.trim(), summary: summary.trim(), estLow: est?.low, estHigh: est?.high, estRationale: est?.rationale, subtasks: cleanSubs })}
+            onClick={() => onCreate({ title: title.trim(), description: description.trim(), summary: summary.trim(), estLow: est?.low, estHigh: est?.high, estRationale: est?.rationale, priority, priorityRationale: prioRationale, dueDate: dueDate || undefined, assignee: assignee || undefined, assigneeName: assignee ? assigneeName : undefined, subtasks: cleanSubs })}
           >
             Add
           </button>
@@ -661,6 +789,26 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
           )}
         </div>
 
+        {/* Priority / due / owner */}
+        <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            Priority
+            <select className="hh-select" style={{ width: 'auto' }} value={priority} onChange={(e) => { setPriority(e.target.value as TechDebtPriority); setPrioRationale(undefined) }}>
+              {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+          <button className="hh-btn hh-btn-sm" onClick={suggestPriority} disabled={prioBusy}>{prioBusy ? '⏳' : '🤖 Suggest'}</button>
+          <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            Due
+            <input type="date" className="hh-input" style={{ width: 'auto' }} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+          </label>
+          <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            Owner
+            <AssigneePicker value={assignee} onChange={(email, name) => { setAssignee(email); setAssigneeName(name) }} style={{ width: 'auto' }} />
+          </label>
+        </div>
+        {prioRationale && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>🤖 Priority: {prioRationale}</div>}
+
         {/* Subtasks — break the item into concrete, effort-weighted deliverables */}
         <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
@@ -683,7 +831,7 @@ function NewItemModal({ onClose, onCreate }: { onClose: () => void; onCreate: (f
                   {SUBTASK_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
                 </select>
                 <input className="hh-input" style={{ width: 64 }} type="number" min={0} step={0.5} placeholder="h" value={s.hours ?? ''} onChange={(e) => patchSub(s.id, { hours: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0) })} />
-                <input className="hh-input" style={{ flex: '1 1 120px', minWidth: 100 }} placeholder="Assignee (optional)" value={s.assignee ?? ''} onChange={(e) => patchSub(s.id, { assignee: e.target.value || undefined })} />
+                <AssigneePicker value={s.assignee} onChange={(email, name) => patchSub(s.id, { assignee: email || undefined, assigneeName: email ? name : undefined })} style={{ flex: '1 1 120px', minWidth: 100 }} />
                 <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => removeSub(s.id)}>✕</button>
               </div>
             ))

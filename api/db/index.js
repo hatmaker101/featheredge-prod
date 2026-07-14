@@ -759,6 +759,69 @@ async function handleManagerSync(context) {
   }
 }
 
+// People list for assignee pickers — derived from the (Security-group-scoped)
+// org-hierarchy names map. Read-only directory data; any SSO user may list it.
+async function handleOrgPeople(context) {
+  try {
+    const { container: c, error } = getContainers();
+    if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+    const doc = await loadStore(c, 'org-hierarchy');
+    const names = (doc && doc.names) || {};
+    const people = Object.entries(names)
+      .map(([email, name]) => ({ email, name: name || email }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ people, syncedAt: (doc && doc.syncedAt) || null }),
+    };
+  } catch (e) {
+    context.log.error('org-people failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+// Notify a user they've been assigned a tech-debt item or task. Emails the
+// assignee directly (+ posts to the Teams channel if configured). Best-effort:
+// a failed channel never blocks the assignment save on the client.
+async function handleTechDebtNotify(context, req) {
+  try {
+    const b = req.body || {};
+    const to = String(b.to || '').trim().toLowerCase();
+    if (!to || !/^[^@\s]+@[^@\s]+$/.test(to)) { context.res = { status: 400, body: JSON.stringify({ error: 'valid assignee email required' }) }; return; }
+    // Only notify people who are in the org directory (same source as the
+    // picker) — prevents using the org mailbox to relay mail to arbitrary addresses.
+    const { container: nc, error: nErr } = getContainers();
+    if (nErr) { context.res = { status: 500, body: JSON.stringify({ error: nErr }) }; return; }
+    const orgDoc = await loadStore(nc, 'org-hierarchy');
+    if (!orgDoc || !orgDoc.names || !Object.prototype.hasOwnProperty.call(orgDoc.names, to)) {
+      context.res = { status: 403, body: JSON.stringify({ error: 'recipient not in org directory' }) }; return;
+    }
+    const itemTitle = String(b.itemTitle || '').slice(0, 200);
+    const taskTitle = String(b.taskTitle || '').slice(0, 200);
+    const assignerName = String(b.assignerName || '').slice(0, 120);
+    const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+    const isTask = !!taskTitle;
+    const title = `📌 You’ve been assigned a ${isTask ? 'task' : 'tech-debt item'}`;
+    const lead = `${assignerName || 'Someone'} assigned you ${isTask ? `the task “${taskTitle}”` : `the tech-debt item “${itemTitle}”`} in FeatherEdge.`;
+    const lines = [isTask ? `Item: ${itemTitle}` : null, 'Open the Work Queue → Tech Debt tab to pick it up.'].filter(Boolean);
+    const out = { to };
+    if (process.env.REVIEW_DIGEST_FROM) {
+      try { out.email = await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, 'myqueue'), [to]); }
+      catch (e) { out.emailError = e.message; }
+    }
+    if (process.env.TEAMS_WORKFLOW_URL) {
+      try { out.teams = await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, [`Assignee: ${to}`, ...lines], baseUrl, 'myqueue')); }
+      catch (e) { out.teamsError = e.message; }
+    }
+    if (!process.env.REVIEW_DIGEST_FROM && !process.env.TEAMS_WORKFLOW_URL) out.warning = 'No channel configured';
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: true, ...out }) };
+  } catch (e) {
+    context.log.error('techdebt-notify failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* ============================================================
    PURVIEW INFORMATION PROTECTION — published sensitivity labels.
    App-only via InformationProtectionPolicy.Read.All on the beta
@@ -3535,6 +3598,13 @@ Summary: ${j(ctx.summary)}`;
 Title: ${j(ctx.title)}
 Description: ${j(ctx.description)}
 Summary: ${j(ctx.summary)}`;
+    case 'techdebt-priority':
+      return `You are a security engineering lead triaging a technical-debt work item for a healthcare company. Based on the item below, assign a priority reflecting security/operational RISK and urgency — weigh exposure, blast radius, and how overdue the fix is. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"priority":"<Critical|High|Medium|Low>","rationale":"<one sentence>"}.
+
+Title: ${j(ctx.title)}
+Description: ${j(ctx.description)}
+Summary: ${j(ctx.summary)}
+Subtask areas touched: ${j(ctx.areas)}`;
     case 'techdebt-subtask-hours':
       return `You are an engineering lead estimating effort for the subtasks of a technical-debt work item. Using the item context and the list of subtask titles below, estimate hands-on hours for EACH subtask (whole or half numbers) reflecting its real difficulty — building something from scratch should score much higher than a small change to something that already exists. Respond with ONLY a JSON object — no prose, no markdown fences — in exactly this shape: {"hours":[{"title":"<verbatim subtask title>","hours":<number>}]}. Include every subtask exactly once, echoing its title verbatim.
 
@@ -4183,9 +4253,11 @@ async function postTeams(url, payload) {
   if (res.status < 200 || res.status >= 300) throw new Error(`Teams webhook ${res.status}: ${(res.body || '').slice(0, 200)}`);
   return { sent: true };
 }
-async function graphSendMail(subject, html) {
+async function graphSendMail(subject, html, toOverride) {
   const from = process.env.REVIEW_DIGEST_FROM;
-  const to = (process.env.REVIEW_DIGEST_TO || '').split(/[;,]/).map(s => s.trim()).filter(Boolean);
+  const to = (Array.isArray(toOverride) && toOverride.length)
+    ? toOverride.map(s => String(s).trim()).filter(Boolean)
+    : (process.env.REVIEW_DIGEST_TO || '').split(/[;,]/).map(s => s.trim()).filter(Boolean);
   if (!from || !to.length) return { skipped: 'REVIEW_DIGEST_FROM/TO not set' };
   const token = await getGraphToken();
   const message = {
@@ -5595,6 +5667,15 @@ module.exports = async function (context, req) {
       }
       if (action === 'graph-manager-sync') {
         await handleManagerSync(context);
+        return;
+      }
+      if (action === 'org-people') {
+        await handleOrgPeople(context);
+        return;
+      }
+      if (action === 'techdebt-notify') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'techdebt-notify requires POST' } }; return; }
+        await handleTechDebtNotify(context, req);
         return;
       }
       if (action === 'brag-get') {
