@@ -2603,20 +2603,33 @@ const PRIVILEGED_ROLE_IDS = new Set([
 async function fetchDirectoryRoles() {
   const token = await getGraphToken();
   const errors = [];
-  const exp = '$expand=principal,roleDefinition';
+  // roleManagement/directory/roleAssignments rejects expanding more than one
+  // navigation property per query ("Only one property can be expanded in a
+  // single query") even though the schedule-instance endpoints allow it.
+  // Expand only `principal` everywhere and resolve role names from a
+  // one-time roleDefinitions fetch instead of $expand=roleDefinition.
+  const exp = '$expand=principal';
   // NOTE: assignmentType exists on roleAssignmentScheduleInstance but NOT on
   // roleEligibilityScheduleInstance — selecting it on eligibility 400s the call.
   // Graph silently drops $expand'd nav properties when $select is used
-  // without also naming them there — principal/roleDefinition must be in
-  // $select too, or every instance comes back with principal/roleDefinition
-  // undefined (no error, just empty — this is what was breaking group-held
-  // role detection).
-  const selAssign = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime,principal,roleDefinition';
-  const selElig = '$select=id,principalId,roleDefinitionId,memberType,startDateTime,endDateTime,principal,roleDefinition';
+  // without also naming them there — principal must be in $select too, or
+  // every instance comes back with principal undefined (no error, just
+  // empty — this is what was breaking group-held role detection).
+  const selAssign = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime,principal';
+  const selElig = '$select=id,principalId,roleDefinitionId,memberType,startDateTime,endDateTime,principal';
 
   async function listInstances(label, url) {
     try { return await graphGetAllPages(token, url); }
     catch (e) { errors.push({ role: label, error: e.message }); return null; }
+  }
+
+  const roleDefsById = new Map();
+  try {
+    const defs = await graphGetAllPages(token,
+      'https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions?$select=id,displayName,description,isPrivileged,templateId');
+    for (const d of defs) roleDefsById.set(d.id, d);
+  } catch (e) {
+    errors.push({ role: 'role definitions', error: e.message });
   }
 
   // Active assignments — the classic roleAssignments endpoint is the COMPLETE
@@ -2625,7 +2638,7 @@ async function fetchDirectoryRoles() {
   // a permanently-assigned Global Administrator), so classic is the source of
   // truth; schedule instances only enrich the Permanent vs Activated label.
   const classic = await listInstances('active assignments',
-    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId,directoryScopeId,principal,roleDefinition&' + exp) || [];
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId,directoryScopeId,principal&' + exp) || [];
   const sched = await listInstances('active schedule instances',
     'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + selAssign + '&' + exp) || [];
   const schedType = new Map();
@@ -2675,8 +2688,8 @@ async function fetchDirectoryRoles() {
     return roleMap.get(defId);
   }
   async function ingest(inst, eligibleFlag) {
-    const def = inst.roleDefinition || {};
-    const defId = inst.roleDefinitionId || def.id;
+    const defId = inst.roleDefinitionId;
+    const def = (defId && roleDefsById.get(defId)) || {};
     if (!defId) return;
     const role = ensureRole(defId, def);
     const p = inst.principal || {};
