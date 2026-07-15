@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
+import { Plus, Upload, Download, Sparkles, Wrench } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import AiChat, { type ChatTurn } from '../../components/ui/AiChat'
 import AiImportModal from '../../components/ui/AiImportModal'
@@ -11,6 +12,7 @@ import {
   addManualAccomplishment,
   getBrag,
   listVisibleBrag,
+  periodOf,
   removeAccomplishment,
   type Accomplishment,
   type BragDoc,
@@ -25,7 +27,6 @@ import { syncManagerHierarchy } from '../../lib/org'
  * server-side: only you, your manager, and your manager's manager can read it.
  */
 
-const SOURCE_BADGE: Record<string, string> = { manual: 'hh-badge-info', techdebt: 'hh-badge-neutral' }
 const fmt = (iso?: string) => (iso ? new Date(iso).toLocaleDateString() : '')
 
 export default function BragFile({ embedded = false }: { embedded?: boolean } = {}) {
@@ -194,13 +195,44 @@ function MyFile({
     )
   }
 
+  const curPeriod = periodOf(new Date().toISOString())
+  const nThisPeriod = accs.filter((a) => a.period === curPeriod).length
+  const nMeasurable = accs.filter((a) => (a.measurables ?? []).length > 0).length
+  const nTechDebt = accs.filter((a) => a.source === 'techdebt').length
+  const stat = (n: number, label: string, color: string) => (
+    <div style={{ textAlign: 'center' }}>
+      <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 30, fontWeight: 700, color }}>{n}</div>
+      <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{label}</div>
+    </div>
+  )
+  const divider = <span style={{ width: 1, alignSelf: 'stretch', background: 'var(--hh-border-blue)' }} />
+  const iconBtn: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 6 }
+
   return (
     <div>
+      {/* Review-readiness banner (own file) */}
+      {editable && (
+        <div style={{ display: 'flex', gap: 22, alignItems: 'center', flexWrap: 'wrap', background: 'linear-gradient(120deg, var(--hh-violet-50), var(--hh-frost-50))', border: '1px solid var(--hh-border-blue)', borderRadius: 14, padding: '18px 22px', marginBottom: 16 }}>
+          {stat(nThisPeriod, 'this period', 'var(--hh-violet-ink)')}
+          {divider}
+          {stat(nMeasurable, 'with measurables', 'var(--hh-frost-ink)')}
+          {divider}
+          {stat(nTechDebt, 'from Tech Debt', 'var(--hh-mint-ink)')}
+          <span style={{ flex: 1, minWidth: 12 }} />
+          <div>
+            <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 15, fontWeight: 700, color: 'var(--hh-dark)' }}>Ready for your review?</div>
+            <button className="hh-btn" style={{ ...iconBtn, marginTop: 8, background: 'var(--hh-violet)', color: '#fff', border: 'none', boxShadow: '0 3px 12px rgba(95,96,171,.3)' }} onClick={onReview} disabled={accs.length === 0}>
+              <Sparkles size={14} strokeWidth={1.5} /> Prep for review
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Action bar */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
-        {editable && <button className="hh-btn hh-btn-primary" onClick={onAdd}>+ Add accomplishment</button>}
-        {editable && <button className="hh-btn" onClick={onImport}>⬆ Import</button>}
-        {editable && <button className="hh-btn" onClick={onReview} disabled={accs.length === 0}>🤖 Prep for review</button>}
-        <button className="hh-btn" onClick={exportCsv} disabled={accs.length === 0}>Export CSV</button>
+        {editable && <button className="hh-btn hh-btn-primary" style={iconBtn} onClick={onAdd}><Plus size={14} strokeWidth={1.5} /> Add accomplishment</button>}
+        {editable && <button className="hh-btn" style={iconBtn} onClick={onImport}><Upload size={14} strokeWidth={1.5} /> Import</button>}
+        <button className="hh-btn" style={iconBtn} onClick={exportCsv} disabled={accs.length === 0}><Download size={14} strokeWidth={1.5} /> Export CSV</button>
         {readOnly && <span className="hh-badge hh-badge-info">Read-only</span>}
         <span style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{accs.length} accomplishment{accs.length === 1 ? '' : 's'}</span>
       </div>
@@ -211,24 +243,30 @@ function MyFile({
         groups.map(([period, list]) => (
           <div key={period} style={{ marginBottom: 18 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 700, color: 'var(--hh-dark)' }}>{period}</span>
+              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 13, fontWeight: 700, color: 'var(--hh-dark)' }}>{period}</span>
               <span className="hh-badge hh-badge-neutral">{list.length}</span>
               <span style={{ flex: 1, height: 1, background: 'var(--hh-border)' }} />
             </div>
             {list.map((a) => (
-              <div key={a.id} className="hh-card" style={{ marginBottom: 10 }}>
+              <div key={a.id} className="hh-card" style={{ marginBottom: 10, padding: '17px 20px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong>{a.title}</strong>
-                      <span className={`hh-badge ${SOURCE_BADGE[a.source]}`}>{a.source === 'techdebt' ? 'Tech Debt' : 'Manual'}</span>
+                      <strong style={{ fontSize: 14.5, color: 'var(--hh-dark)' }}>{a.title}</strong>
+                      {a.source === 'techdebt'
+                        ? <span className="hh-badge hh-badge-neutral" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Wrench size={11} strokeWidth={1.5} /> Tech Debt</span>
+                        : <span className="hh-badge hh-badge-info">Manual</span>}
                       {a.percentContributed != null && <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{a.percentContributed}% contributed</span>}
                     </div>
-                    <div style={{ fontSize: 13, marginTop: 4 }}>{a.polished}</div>
+                    <div style={{ fontSize: 13, lineHeight: 1.55, marginTop: 5, color: 'var(--hh-text)' }}>{a.polished}</div>
                     {(a.measurables ?? []).length > 0 && (
-                      <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginTop: 4 }}>📊 {(a.measurables ?? []).join(' · ')}</div>
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 8 }}>
+                        {(a.measurables ?? []).map((m, i) => (
+                          <span key={i} className="hh-badge" style={{ background: 'var(--hh-mint-100)', color: 'var(--hh-mint-ink)', fontSize: 11, fontWeight: 600 }}>{m}</span>
+                        ))}
+                      </div>
                     )}
-                    <div style={{ fontSize: 11, color: 'var(--hh-text-light)', marginTop: 4 }}>{fmt(a.at)}</div>
+                    <div style={{ fontSize: 11, color: 'var(--hh-mid)', marginTop: 8 }}>{fmt(a.at)}</div>
                   </div>
                   {editable && doc && onDelete && (
                     <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={() => onDelete(a.id)}>Remove</button>
