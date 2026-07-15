@@ -323,30 +323,22 @@ function normalizePrincipal(p) {
   };
 }
 
-// Tenant-wide Active (classic roleAssignments) + Eligible
-// (roleEligibilityScheduleInstances) directory role instances, expanded with
-// principal + roleDefinition. Fetched unfiltered — same proven pattern as
-// fetchDirectoryRoles() below — then filtered client-side to Group
-// principals per group. Avoids relying on per-group $filter=principalId
-// support (unverified on these endpoints) and avoids N Graph calls for N
-// groups; this is the same data a group's Overview → Manage → "Assigned
-// roles" blade (Active + Eligible tabs) shows for that group.
-async function fetchGroupRoleAssignmentsByGroup(token) {
-  const exp = '$expand=principal,roleDefinition';
-  const [active, eligible] = await Promise.all([
-    graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?' + exp),
-    graphGetAllPages(token, 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?' + exp),
-  ]);
+// Reuses fetchDirectoryRoles() (declared further below) — the exact same
+// fetch that already powers the Directory Roles page and is proven to
+// correctly surface Group principals for both Active and Eligible role
+// assignments — instead of re-implementing the roleManagement Graph
+// queries here (an earlier attempt at that silently came back empty).
+async function fetchGroupRoleAssignmentsByGroup() {
+  const { roles, errors } = await fetchDirectoryRoles();
   const byGroup = new Map();
-  const add = (p, rd, suffix) => {
-    if (!p || !((p['@odata.type'] || '').toLowerCase().includes('group')) || !rd || !rd.displayName) return;
-    if (!byGroup.has(p.id)) byGroup.set(p.id, new Set());
-    const set = byGroup.get(p.id);
-    if (!suffix || !set.has(rd.displayName)) set.add(rd.displayName + (suffix || ''));
-  };
-  for (const a of active) add(a.principal, a.roleDefinition, '');
-  for (const e of eligible) add(e.principal, e.roleDefinition, ' (Eligible)');
-  return byGroup;
+  for (const role of roles) {
+    for (const m of (role.members || [])) {
+      if (m.type !== 'Group' || !m.id) continue;
+      if (!byGroup.has(m.id)) byGroup.set(m.id, new Set());
+      byGroup.get(m.id).add(m.assignmentType === 'Eligible' ? `${role.roleName} (Eligible)` : role.roleName);
+    }
+  }
+  return { byGroup, errors };
 }
 
 async function fetchGraphGroups() {
@@ -379,11 +371,11 @@ async function fetchGraphGroups() {
     membersLoaded: false
   }));
 
-  // Role assignments — one bulk tenant-wide fetch, filtered client-side
-  // per group (see fetchGroupRoleAssignmentsByGroup above).
+  // Role assignments (see fetchGroupRoleAssignmentsByGroup above).
   try {
-    const roleMap = await fetchGroupRoleAssignmentsByGroup(token);
-    for (const g of groups) g.roleAssignments = [...(roleMap.get(g.groupId) || [])];
+    const { byGroup, errors: roleErrors } = await fetchGroupRoleAssignmentsByGroup();
+    for (const g of groups) g.roleAssignments = [...(byGroup.get(g.groupId) || [])];
+    for (const re of (roleErrors || [])) errors.push({ field: 'roleAssignments', error: re.error || JSON.stringify(re) });
   } catch (e) {
     errors.push({ field: 'roleAssignments', error: e.message });
   }
@@ -4672,7 +4664,7 @@ async function autoSyncGroups(store, now, container) {
 
   store.syncHistory.push({ id: now + '-grp', runAt: now, triggeredBy: 'cron', total: incoming.length, added, updated, errors: fetchErrors.length, deferred: incomplete || undefined });
   await recordDriftServer(container, 'Identity', 'Group', diffServer(prevSnap, incoming, g => g.groupId, g => g.displayName || g.groupId));
-  return { total: incoming.length, added, updated };
+  return { total: incoming.length, added, updated, errors: fetchErrors.length, errorDetail: fetchErrors.slice(0, 5) };
 }
 
 async function autoSyncArmRoles(store, now, container) {

@@ -38,7 +38,11 @@ export default function IdentityGroups() {
     q.toast('Syncing groups from Microsoft Graph…')
     try {
       const p = await q.runAutoSync('groups')
-      q.toast(`Sync complete: ${p.total} groups (${p.added} new). Open a group to load its members.`)
+      const errCount = Number(p.errors || 0)
+      q.toast(
+        `Sync complete: ${p.total} groups (${p.added} new).` +
+          (errCount > 0 ? ` ⚠ ${errCount} field error(s) during sync — some role/app/member data may be incomplete.` : ' Open a group to load its members.'),
+      )
     } catch (e) {
       q.toast('Graph sync failed — ' + (e as Error).message)
     } finally {
