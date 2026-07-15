@@ -12,7 +12,18 @@ export const queryClient = new QueryClient({
     queries: {
       staleTime: 30_000,
       gcTime: 5 * 60_000,
-      refetchOnWindowFocus: false,
+      // Auto-refresh so open sessions pick up others' changes / new sync data
+      // without a manual reload:
+      //  · on focus  — refetch stale queries when the tab regains focus (cheap,
+      //                gated by staleTime so it never spams).
+      //  · on reconnect — refetch after the network comes back.
+      //  · every 60s — background poll, but only while the tab is VISIBLE
+      //                (refetchIntervalInBackground:false) so a hidden tab
+      //                doesn't keep hitting the Azure Functions backend.
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+      refetchInterval: 60_000,
+      refetchIntervalInBackground: false,
       retry: (failureCount, error) => error instanceof ApiError && failureCount < 3,
       retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 8000),
     },
