@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { callAction } from '../../lib/api'
 import { genId } from '../../lib/util'
@@ -30,6 +30,16 @@ export default function IdentityGroupDetail() {
   const { groupId = '' } = useParams()
   const [loading, setLoading] = useState(false)
   const [ticketing, setTicketing] = useState(false)
+
+  // Land at the top of the detail page rather than wherever the list page's
+  // scroll happened to be — the browser no longer does this automatically
+  // (scroll restoration is manual app-wide so the groups list can restore
+  // its own position on "Back to groups").
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    const scroller = document.querySelector<HTMLElement>('.hh-sidebar-content')
+    if (scroller) scroller.scrollTop = 0
+  }, [groupId])
 
   const gate = LoadGate()
   if (gate) return gate
