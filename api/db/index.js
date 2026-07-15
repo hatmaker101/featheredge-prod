@@ -323,6 +323,23 @@ function normalizePrincipal(p) {
   };
 }
 
+// Mirrors a group's "Assigned roles" blade in the Entra portal — Active
+// assignments (classic roleAssignments; permanent + PIM-activated) plus
+// Eligible assignments (roleEligibilityScheduleInstances) — i.e. Entra ID
+// directory roles held BY this group itself (role-assignable groups),
+// not the roles its members hold individually.
+async function fetchGroupRoleAssignments(token, groupId) {
+  const filter = encodeURIComponent(`principalId eq '${groupId}'`);
+  const [active, eligible] = await Promise.all([
+    graphGetAllPages(token, `https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$filter=${filter}&$expand=roleDefinition`),
+    graphGetAllPages(token, `https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?$filter=${filter}&$expand=roleDefinition`),
+  ]);
+  const names = new Set();
+  for (const a of active) { const n = a.roleDefinition && a.roleDefinition.displayName; if (n) names.add(n); }
+  for (const e of eligible) { const n = e.roleDefinition && e.roleDefinition.displayName; if (n && !names.has(n)) names.add(n + ' (Eligible)'); }
+  return [...names];
+}
+
 async function fetchGraphGroups() {
   const token = await getGraphToken();
 
@@ -354,22 +371,19 @@ async function fetchGraphGroups() {
   }));
 
   // Role/app assignments — mirrors what the Entra portal shows under a
-  // group's Overview → Manage → "Roles and administrators" / "Applications".
-  // One lightweight call per group for each; batched (not on-demand like
-  // members/owners) because the list columns need this for every group up
-  // front. Batch size keeps it inside the sync window for typical tenant sizes.
+  // group's Overview → Manage → "Assigned roles" (Active + Eligible tabs)
+  // and "Applications". One lightweight call per group for each; batched
+  // (not on-demand like members/owners) because the list columns need this
+  // for every group up front. Batch size keeps it inside the sync window
+  // for typical tenant sizes.
   const assignBatchSize = 10;
   for (let i = 0; i < groups.length; i += assignBatchSize) {
     const batch = groups.slice(i, i + assignBatchSize);
     await Promise.all(batch.map(async (g) => {
       try {
-        const raw = await graphGetAllPages(token,
-          `https://graph.microsoft.com/v1.0/groups/${encodeURIComponent(g.groupId)}/memberOf?$select=id,displayName`);
-        g.roleAssignments = [...new Set(
-          raw.filter(r => (r['@odata.type'] || '').toLowerCase().includes('directoryrole')).map(r => r.displayName).filter(Boolean)
-        )];
+        g.roleAssignments = await fetchGroupRoleAssignments(token, g.groupId);
       } catch (e) {
-        errors.push({ field: 'roleAssignments (memberOf)', groupId: g.groupId, error: e.message });
+        errors.push({ field: 'roleAssignments', groupId: g.groupId, error: e.message });
       }
       try {
         const raw = await graphGetAllPages(token,
