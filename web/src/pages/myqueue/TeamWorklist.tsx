@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus, CheckCircle2, Circle, Wrench, Sparkles, Trophy, Calendar, ChevronRight, ChevronDown } from 'lucide-react'
+import { Plus, CheckCircle2, Circle, Wrench, Sparkles, Trophy, Calendar, ChevronRight, ChevronDown, MessageSquare } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
@@ -25,6 +25,7 @@ import {
   PRIORITIES,
   SUBTASK_AREAS,
   type HistoryEvent,
+  type Note,
   type SubTask,
   type SubTaskArea,
   type TechDebtItem,
@@ -233,6 +234,14 @@ export default function TeamWorklist() {
     mutate(id, (it) => {
       it.notes.push({ id: genId(), at: now(), by: me, byName: myName, text })
       hist(it, 'note')
+    })
+
+  const addSubtaskNote = (id: string, subId: string, text: string) =>
+    mutate(id, (it) => {
+      const st = it.subtasks.find((s) => s.id === subId)
+      if (!st) return
+      ;(st.notes ??= []).push({ id: genId(), at: now(), by: me, byName: myName, text })
+      hist(it, 'note', `on task “${st.title}”`)
     })
 
   const del = (id: string) => deleteTechDebtItem(qc, id).catch(() => toast('Delete failed — try again'))
@@ -491,6 +500,7 @@ export default function TeamWorklist() {
             item={it}
             me={me}
             onAddNote={(t) => addNote(it.id, t)}
+            onAddSubtaskNote={(subId, t) => addSubtaskNote(it.id, subId, t)}
             onClaimSubtask={(subId) => claimSubtask(it.id, subId)}
             onReleaseSubtask={(subId) => releaseSubtask(it.id, subId)}
             onCompleteSubtask={(subId, log) => completeSubtask(it.id, subId, log)} // returns Promise<boolean>
@@ -580,7 +590,7 @@ export default function TeamWorklist() {
 }
 
 /* ---------- Detail / history panel ---------- */
-function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onSetItemAssignee, onSetItemPriority, onSetItemDue, onSetSubAssignee, onAddSubtasks, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onSetItemAssignee: (email: string, name: string) => void; onSetItemPriority: (p: TechDebtPriority) => void; onSetItemDue: (d: string) => void; onSetSubAssignee: (subId: string, email: string, name: string) => void; onAddSubtasks: (subs: SubTask[]) => Promise<boolean>; onDelete: () => void }) {
+function DetailPanel({ item, me, onAddNote, onAddSubtaskNote, onClaimSubtask, onReleaseSubtask, onCompleteSubtask, onReopenSubtask, onSetItemAssignee, onSetItemPriority, onSetItemDue, onSetSubAssignee, onAddSubtasks, onDelete }: { item: TechDebtItem; me: string; onAddNote: (t: string) => void; onAddSubtaskNote: (subId: string, t: string) => void; onClaimSubtask: (subId: string) => void; onReleaseSubtask: (subId: string) => void; onCompleteSubtask: (subId: string, workLog: string) => Promise<boolean>; onReopenSubtask: (subId: string) => void; onSetItemAssignee: (email: string, name: string) => void; onSetItemPriority: (p: TechDebtPriority) => void; onSetItemDue: (d: string) => void; onSetSubAssignee: (subId: string, email: string, name: string) => void; onAddSubtasks: (subs: SubTask[]) => Promise<boolean>; onDelete: () => void }) {
   const [note, setNote] = useState('')
   const [allHistory, setAllHistory] = useState(false)
   const [completing, setCompleting] = useState<SubTask | null>(null)
@@ -633,7 +643,8 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
             const Icon = s.done ? CheckCircle2 : s.claimedBy ? Wrench : Circle
             const iconColor = s.done ? 'var(--hh-mint)' : s.claimedBy ? 'var(--hh-frost)' : 'var(--hh-border)'
             return (
-              <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 6, background: 'var(--surface)', border: `1px solid ${s.claimedBy && !s.done ? 'var(--hh-frost-200)' : 'var(--hh-border-light)'}`, borderRadius: 9, padding: '8px 12px' }}>
+              <div key={s.id} style={{ marginBottom: 6, background: 'var(--surface)', border: `1px solid ${s.claimedBy && !s.done ? 'var(--hh-frost-200)' : 'var(--hh-border-light)'}`, borderRadius: 9, padding: '8px 12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
                 <Icon size={15} strokeWidth={1.5} style={{ color: iconColor, flexShrink: 0 }} />
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <span style={{ textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-text)' }}>{s.title}</span>
@@ -659,6 +670,8 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
                     <button className="hh-btn hh-btn-sm hh-btn-primary" onClick={() => onClaimSubtask(s.id)}>Claim</button>
                   )}
                 </span>
+                </div>
+                <SubtaskNotes notes={s.notes ?? []} onAdd={(t) => onAddSubtaskNote(s.id, t)} />
               </div>
             )
           })}
@@ -726,6 +739,37 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
           onClose={() => setCompleting(null)}
           onComplete={(log) => onCompleteSubtask(completing.id, log)}
         />
+      )}
+    </div>
+  )
+}
+
+/* ---------- Per-subtask notes (threaded, collapsible under each task) ---------- */
+function SubtaskNotes({ notes, onAdd }: { notes: Note[]; onAdd: (text: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const submit = () => { const t = draft.trim(); if (t) { onAdd(t); setDraft('') } }
+  return (
+    <div style={{ marginTop: 6, paddingLeft: 23 }}>
+      <button
+        onClick={() => setOpen((o) => !o)}
+        style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, fontSize: 11, color: 'var(--hh-text-light)', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+      >
+        <MessageSquare size={11} strokeWidth={1.5} /> {notes.length ? `${notes.length} note${notes.length === 1 ? '' : 's'}` : 'Add note'} {open ? '▾' : '▸'}
+      </button>
+      {open && (
+        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {notes.map((n) => (
+            <div key={n.id} style={{ fontSize: 12 }}>
+              <span style={{ color: 'var(--hh-text-light)', fontSize: 10.5 }}>{first(n.byName || n.by)} · {fmt(n.at)}</span>
+              <div>{n.text}</div>
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input className="hh-input" style={{ fontSize: 12 }} placeholder="Add a note to this task…" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit() }} />
+            <button className="hh-btn hh-btn-sm" onClick={submit}>Add</button>
+          </div>
+        </div>
       )}
     </div>
   )

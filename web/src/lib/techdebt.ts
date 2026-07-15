@@ -73,6 +73,8 @@ export interface SubTask {
   claimedAt?: string
   /** Work log captured when the subtask was completed. */
   workLog?: string
+  /** Free-form notes threaded on this individual subtask (see item-level notes). */
+  notes?: Note[]
   done: boolean
   doneBy?: string
   doneByName?: string
