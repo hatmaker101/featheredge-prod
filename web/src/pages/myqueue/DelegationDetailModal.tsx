@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link2, Trophy } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import AssigneePicker from '../../components/ui/AssigneePicker'
 import {
@@ -8,6 +9,9 @@ import {
 
 const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '')
 const first = (name?: string) => (name || '').split(/\s+/)[0]
+const STATUS_ACCENT: Record<DelegationStatus, string> = {
+  assigned: 'var(--hh-frost)', in_progress: 'var(--hh-amber)', blocked: 'var(--hh-danger)', waiting_on_me: 'var(--hh-violet)', done: 'var(--hh-mint)',
+}
 
 export default function DelegationDetailModal({
   d, techDebtOptions, onPatch, onStatus, onSetAssignee, onSetLink, onAddUpdate, onLogWin, onDelete, onClose,
@@ -53,17 +57,25 @@ export default function DelegationDetailModal({
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {/* Status pills */}
+        {/* Status pills — active one filled with its status accent */}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {DELEGATION_STATUS_ORDER.map((s) => (
-            <button
-              key={s}
-              className={`hh-btn hh-btn-sm ${s === d.status ? 'hh-btn-primary' : ''}`}
-              onClick={() => onStatus(s)}
-            >
-              {DELEGATION_STATUS_LABEL[s]}
-            </button>
-          ))}
+          {DELEGATION_STATUS_ORDER.map((s) => {
+            const on = s === d.status
+            return (
+              <button
+                key={s}
+                onClick={() => onStatus(s)}
+                style={{
+                  fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 600, padding: '6px 12px', borderRadius: 8, cursor: 'pointer', transition: 'var(--hh-transition)',
+                  border: on ? 'none' : '1px solid var(--hh-border)',
+                  background: on ? STATUS_ACCENT[s] : 'var(--surface)',
+                  color: on ? '#fff' : 'var(--hh-text-light)',
+                }}
+              >
+                {DELEGATION_STATUS_LABEL[s]}
+              </button>
+            )
+          })}
         </div>
 
         <input className="hh-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" />
@@ -89,7 +101,7 @@ export default function DelegationDetailModal({
         <input className="hh-input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="Tags, comma-separated" />
 
         {/* Optional link to a Tech Debt item */}
-        <label style={lbl}>Linked Tech Debt
+        <label style={lbl}><Link2 size={13} strokeWidth={1.5} /> Linked Tech Debt
           <select
             className="hh-select"
             style={{ width: 'auto', flex: 1 }}
@@ -107,9 +119,10 @@ export default function DelegationDetailModal({
         </label>
 
         {d.status === 'done' && (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <textarea className="hh-input" rows={2} value={outcome} onChange={(e) => setOutcome(e.target.value)} placeholder="Outcome (what was delivered)" style={{ flex: '1 1 260px', resize: 'vertical', fontFamily: 'inherit' }} />
-            <button className="hh-btn hh-btn-success" onClick={() => onLogWin(outcome.trim())}>🏆 Log as a Win</button>
+          <div style={{ background: 'var(--hh-mint-50)', border: '1px solid rgba(67,184,115,.25)', borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mint-ink)' }}>Outcome</div>
+            <textarea className="hh-input" rows={2} value={outcome} onChange={(e) => setOutcome(e.target.value)} placeholder="What was delivered" style={{ resize: 'vertical', fontFamily: 'inherit' }} />
+            <button className="hh-btn" style={{ alignSelf: 'flex-start', background: 'var(--hh-mint)', color: '#fff', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => onLogWin(outcome.trim())}><Trophy size={14} strokeWidth={1.5} /> Log as a Win</button>
           </div>
         )}
 

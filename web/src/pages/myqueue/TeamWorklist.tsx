@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus } from 'lucide-react'
+import { Plus, CheckCircle2, Circle, Wrench, Sparkles, Trophy, Calendar } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
@@ -62,6 +62,10 @@ const AREA_BADGE: Record<SubTaskArea, string> = {
 }
 const subDone = (it: TechDebtItem) => (it.subtasks ?? []).filter((s) => s.done).length
 const quarterOf = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-Q${Math.floor(d.getMonth() / 3) + 1}` }
+const HISTORY_DOT: Record<string, string> = {
+  created: 'var(--hh-mid)', estimated: 'var(--hh-violet)', claimed: 'var(--hh-frost)',
+  completed: 'var(--hh-mint)', reopened: 'var(--hh-amber)', returned: 'var(--hh-coral)', note: 'var(--hh-mid)',
+}
 /** Remaining estimated hours for an item (mid-estimate × unfinished fraction). */
 const hoursLeft = (it: TechDebtItem): number => {
   if (it.status === 'Done' || it.estimateLow == null || it.estimateHigh == null) return 0
@@ -579,48 +583,53 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
   const cutoff = Date.now() - HISTORY_WINDOW_MS
   const events = [...item.history].sort((a, b) => b.at.localeCompare(a.at)).filter((e) => allHistory || new Date(e.at).getTime() >= cutoff)
 
+  const pill: React.CSSProperties = { background: 'var(--surface)', border: '1px solid var(--hh-border)', borderRadius: 8, padding: '6px 11px', display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--hh-text-light)' }
+  const sectionLabel: React.CSSProperties = { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }
+  const aiLine: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--hh-text-light)' }
+
   return (
-    <div style={{ marginTop: 12, borderTop: '1px solid var(--hh-border-light)', paddingTop: 12 }}>
-      {/* Item meta: priority / due / owner — editable inline */}
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
-        <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
-          Priority
+    <div style={{ marginTop: 12, background: 'var(--hh-frost-50)', border: '1px solid var(--hh-border-blue)', borderRadius: 12, padding: '16px 20px' }}>
+      {/* Editable meta bar */}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+        <label style={pill}>Priority
           <select className="hh-select" style={{ width: 'auto' }} value={item.priority} onChange={(e) => onSetItemPriority(e.target.value as TechDebtPriority)}>
             {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
         </label>
-        <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
-          Due
+        <label style={pill}><Calendar size={13} strokeWidth={1.5} /> Due
           <input type="date" className="hh-input" style={{ width: 'auto' }} value={item.dueDate ? item.dueDate.slice(0, 10) : ''} onChange={(e) => onSetItemDue(e.target.value)} />
         </label>
-        <label style={{ fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }}>
-          Owner
+        <label style={pill}>Owner
           <AssigneePicker value={item.assignee} onChange={(email, name) => onSetItemAssignee(email, name)} style={{ width: 'auto' }} />
         </label>
+        <span style={{ flex: 1 }} />
+        <span style={{ fontSize: 11, color: 'var(--hh-mid)' }}>added by {first(item.createdByName)} · {fmt(item.createdAt)}</span>
       </div>
-      {item.priorityRationale && (
-        <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Priority: {item.priorityRationale}</div>
-      )}
-      {item.estimateRationale && (
-        <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 8 }}>🤖 Estimate rationale: {item.estimateRationale}</div>
+      {(item.priorityRationale || item.estimateRationale) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 12 }}>
+          {item.priorityRationale && <div style={aiLine}><Sparkles size={12} strokeWidth={1.5} style={{ color: 'var(--hh-violet)' }} /> Priority: {item.priorityRationale}</div>}
+          {item.estimateRationale && <div style={aiLine}><Sparkles size={12} strokeWidth={1.5} style={{ color: 'var(--hh-violet)' }} /> Estimate: {item.estimateRationale}</div>}
+        </div>
       )}
 
-      <div style={{ marginBottom: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-          <span style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>
-            {item.subtasks.length > 0 ? `Tasks — ${subDone(item)}/${item.subtasks.length} · ${item.percentComplete}% (effort-weighted)` : 'Tasks'}
-          </span>
-          <span style={{ flex: 1 }} />
-          <button className="hh-btn hh-btn-sm" onClick={() => setAddingTasks(true)}>+ Add task{item.subtasks.length === 0 ? 's' : ''}</button>
-        </div>
-        {item.subtasks.length === 0 && (
-          <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 6 }}>No tasks — this whole item is the unit of work. Add tasks to split it into effort-weighted pieces people can claim individually.</div>
-        )}
-        {item.subtasks.map((s) => {
+      <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: 24 }}>
+        {/* LEFT — tasks, sessions, notes */}
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <span style={sectionLabel}>{item.subtasks.length > 0 ? `Tasks — ${subDone(item)}/${item.subtasks.length} · ${item.percentComplete}% effort-weighted` : 'Tasks'}</span>
+            <span style={{ flex: 1 }} />
+            <button className="hh-btn hh-btn-sm" onClick={() => setAddingTasks(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><Plus size={13} strokeWidth={1.5} /> Add task{item.subtasks.length === 0 ? 's' : ''}</button>
+          </div>
+          {item.subtasks.length === 0 && (
+            <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 6 }}>No tasks — this whole item is the unit of work. Add tasks to split it into effort-weighted pieces people can claim individually.</div>
+          )}
+          {item.subtasks.map((s) => {
             const mineSub = s.claimedBy === me
+            const Icon = s.done ? CheckCircle2 : s.claimedBy ? Wrench : Circle
+            const iconColor = s.done ? 'var(--hh-mint)' : s.claimedBy ? 'var(--hh-frost)' : 'var(--hh-border)'
             return (
-              <div key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 13, marginBottom: 6 }}>
-                <span style={{ marginTop: 1 }}>{s.done ? '✅' : s.claimedBy ? '🔧' : '⬜'}</span>
+              <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 6, background: 'var(--surface)', border: `1px solid ${s.claimedBy && !s.done ? 'var(--hh-frost-200)' : 'var(--hh-border-light)'}`, borderRadius: 9, padding: '8px 12px' }}>
+                <Icon size={15} strokeWidth={1.5} style={{ color: iconColor, flexShrink: 0 }} />
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <span style={{ textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-text)' }}>{s.title}</span>
                   {s.area && <span className={`hh-badge ${AREA_BADGE[s.area]}`} style={{ marginLeft: 6 }}>{s.area}</span>}
@@ -628,7 +637,7 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
                   {(s.assigneeName || s.assignee) && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· 👤 {first(s.assigneeName || s.assignee || '')}</span>}
                   {s.done
                     ? s.doneByName && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· ✓ {first(s.doneByName)}</span>
-                    : s.claimedBy && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· {mineSub ? 'you' : first(s.claimedByName || s.claimedBy)} working it</span>}
+                    : s.claimedBy && <span style={{ fontSize: 11, color: 'var(--hh-text-light)', marginLeft: 6 }}>· {mineSub ? 'you working it' : `${first(s.claimedByName || s.claimedBy)} working it`}</span>}
                 </span>
                 <span style={{ display: 'flex', gap: 4, flexShrink: 0, alignItems: 'center' }}>
                   {!s.done && <AssigneePicker value={s.assignee} onChange={(email, name) => onSetSubAssignee(s.id, email, name)} style={{ maxWidth: 130, fontSize: 12 }} />}
@@ -648,6 +657,59 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
               </div>
             )
           })}
+
+          {item.sessions.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ ...sectionLabel, marginBottom: 6 }}>Work sessions</div>
+              {item.sessions.map((s) => (
+                <div key={s.id} style={{ fontSize: 13, marginBottom: 6, paddingLeft: 10, borderLeft: `2px solid ${s.outcome === 'in-progress' ? 'var(--hh-frost)' : 'var(--hh-border)'}` }}>
+                  <div style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>
+                    {first(s.byName || s.by)} · {fmt(s.claimedAt)}{s.releasedAt ? ` → ${fmt(s.releasedAt)}` : ' · in progress'} · {s.outcome} · {Math.round(s.percentOfEstimate)}% of estimate
+                  </div>
+                  {s.workLog && <div>{s.workLog}</div>}
+                  {s.aiRationale && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>🤖 {s.aiRationale}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div style={{ marginTop: 14 }}>
+            <div style={{ ...sectionLabel, marginBottom: 6 }}>Notes</div>
+            {item.notes.map((n) => (
+              <div key={n.id} style={{ fontSize: 13, marginBottom: 6 }}>
+                <span style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>{first(n.byName || n.by)} · {fmt(n.at)}</span>
+                <div>{n.text}</div>
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+              <input className="hh-input" placeholder="Add a note…" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && note.trim()) { onAddNote(note.trim()); setNote('') } }} />
+              <button className="hh-btn hh-btn-sm" onClick={() => { if (note.trim()) { onAddNote(note.trim()); setNote('') } }}>Add note</button>
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT — Brag callout + history timeline + delete */}
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', gap: 8, background: 'var(--hh-mint-50)', borderLeft: '4px solid var(--hh-mint)', borderRadius: 8, padding: '10px 12px', fontSize: 12, color: 'var(--hh-mint-ink)', marginBottom: 14 }}>
+            <Trophy size={15} strokeWidth={1.5} style={{ flexShrink: 0 }} /> Completing your claimed task logs to your Brag File, weighted by effort finished.
+          </div>
+          <div style={{ ...sectionLabel, marginBottom: 8 }}>History{!allHistory ? ' · last 2 years' : ''}</div>
+          <div style={{ borderLeft: '1px solid var(--hh-border)', paddingLeft: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {events.map((e) => (
+              <div key={e.id} style={{ position: 'relative', fontSize: 12, color: 'var(--hh-text-light)' }}>
+                <span style={{ position: 'absolute', left: -17, top: 4, width: 8, height: 8, borderRadius: 999, background: HISTORY_DOT[e.kind] ?? 'var(--hh-mid)' }} />
+                <span style={{ color: 'var(--hh-text)' }}>{first(e.byName || e.by)}</span> {e.kind}{e.detail ? ` · ${e.detail}` : ''}
+                <div style={{ fontSize: 11, color: 'var(--hh-mid)' }}>{fmt(e.at)}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+            {item.history.some((e) => new Date(e.at).getTime() < cutoff) ? (
+              <button className="hh-btn hh-btn-sm" onClick={() => setAllHistory((v) => !v)}>{allHistory ? 'Show recent only' : 'Show full history'}</button>
+            ) : <span />}
+            <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={onDelete}>Delete</button>
+          </div>
+        </div>
       </div>
 
       {addingTasks && (
@@ -660,54 +722,6 @@ function DetailPanel({ item, me, onAddNote, onClaimSubtask, onReleaseSubtask, on
           onComplete={(log) => onCompleteSubtask(completing.id, log)}
         />
       )}
-
-      {item.sessions.length > 0 && (
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>Work sessions</div>
-          {item.sessions.map((s) => (
-            <div key={s.id} style={{ fontSize: 13, marginBottom: 6, paddingLeft: 8, borderLeft: '2px solid var(--hh-border)' }}>
-              <div style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>
-                {first(s.byName || s.by)} · {fmt(s.claimedAt)}{s.releasedAt ? ` → ${fmt(s.releasedAt)}` : ' · in progress'} · {s.outcome} · {Math.round(s.percentOfEstimate)}% of estimate
-              </div>
-              {s.workLog && <div>{s.workLog}</div>}
-              {s.aiRationale && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>🤖 {s.aiRationale}</div>}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {item.notes.length > 0 && (
-        <div style={{ marginBottom: 10 }}>
-          {item.notes.map((n) => (
-            <div key={n.id} style={{ fontSize: 13, marginBottom: 6 }}>
-              <span style={{ color: 'var(--hh-text-light)', fontSize: 11 }}>{first(n.byName || n.by)} · {fmt(n.at)}</span>
-              <div>{n.text}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-        <input className="hh-input" placeholder="Add a note…" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && note.trim()) { onAddNote(note.trim()); setNote('') } }} />
-        <button className="hh-btn hh-btn-sm" onClick={() => { if (note.trim()) { onAddNote(note.trim()); setNote('') } }}>Add note</button>
-      </div>
-
-      <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>
-        History{!allHistory ? ' (last 2 years)' : ''}
-      </div>
-      {events.map((e) => (
-        <div key={e.id} style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 3 }}>
-          {fmt(e.at)} · {first(e.byName || e.by)} · {e.kind}{e.detail ? ` · ${e.detail}` : ''}
-        </div>
-      ))}
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}>
-        {item.history.some((e) => new Date(e.at).getTime() < cutoff) ? (
-          <button className="hh-btn hh-btn-sm" onClick={() => setAllHistory((v) => !v)}>{allHistory ? 'Show recent only' : 'Show full history'}</button>
-        ) : <span />}
-        {/* Dev: unconditional delete so any test item can be cleaned up
-            (was gated to creator + not-In-Progress). Re-gate before GA. */}
-        <button className="hh-btn hh-btn-sm hh-btn-danger" onClick={onDelete}>Delete</button>
-      </div>
     </div>
   )
 }

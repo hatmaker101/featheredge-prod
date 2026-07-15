@@ -383,8 +383,8 @@ function AddModal({ me, myName, onClose, onSaved }: { me: string; myName: string
             height={240}
           />
           <div style={{ marginTop: 8 }}>
-            <button className="hh-btn hh-btn-primary" onClick={generate} disabled={generating || !hasChat}>
-              {generating ? '⏳ Generating…' : '✨ Generate title & statement from chat'}
+            <button className="hh-btn hh-btn-primary" onClick={generate} disabled={generating || !hasChat} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={14} strokeWidth={1.5} /> {generating ? 'Generating…' : 'Generate title & statement from chat'}
             </button>
           </div>
         </div>
