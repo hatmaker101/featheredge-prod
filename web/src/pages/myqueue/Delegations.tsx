@@ -236,7 +236,7 @@ export default function Delegations() {
       {isPending ? (
         <div className="hh-state"><div className="hh-spinner" /><span>Loading Magpie…</span></div>
       ) : items.length === 0 ? (
-        <div className="hh-card"><div className="hh-state"><img src="/assets/magpie-logo.png" alt="" width={150} style={{ height: 'auto', marginBottom: 12, background: '#fff', borderRadius: 16, padding: 10, border: '1px solid var(--hh-border)' }} /><p>Nothing in Magpie yet. Delegate something above.</p></div></div>
+        <div className="hh-card"><div className="hh-state"><img src="/assets/magpie-logo.png" alt="" width={160} style={{ height: 'auto', marginBottom: 10 }} /><p>Nothing in Magpie yet. Delegate something above.</p></div></div>
       ) : view === 'board' ? (
         <KanbanBoard
           columns={columns}

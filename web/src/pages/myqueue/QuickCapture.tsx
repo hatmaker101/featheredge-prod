@@ -43,8 +43,19 @@ export default function QuickCapture() {
   const dictate = useDictation((phrase) => setText((t) => (t.trim() ? t.trimEnd() + ' ' : '') + phrase))
 
   useEffect(() => {
-    document.title = '🐦 Magpie — Quick Capture'
+    document.title = 'Magpie — Quick Capture'
+    // Swap this window's favicon to the magpie logo (the pop-out is its own
+    // document, so it starts with the app's default icon until we override it).
+    const link = (document.querySelector("link[rel~='icon']") as HTMLLinkElement | null)
+      ?? document.head.appendChild(Object.assign(document.createElement('link'), { rel: 'icon' }))
+    const prevHref = link.getAttribute('href')
+    const prevType = link.getAttribute('type')
+    link.type = 'image/png'
+    link.href = '/assets/magpie-logo.png'
     taRef.current?.focus()
+    return () => { // restore if this component unmounts within a shared document
+      if (prevHref) { link.href = prevHref; prevType ? (link.type = prevType) : link.removeAttribute('type') }
+    }
   }, [])
 
   const logRecent = (titles: string[]) => setRecent((r) => [...titles, ...r].slice(0, 15))
@@ -107,7 +118,7 @@ export default function QuickCapture() {
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--surface-2, var(--surface))', padding: 16, gap: 12, boxSizing: 'border-box' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <img src="/assets/magpie-logo.png" alt="Magpie" width={40} height={40} style={{ flex: '0 0 auto', objectFit: 'contain', background: '#fff', borderRadius: 10, padding: 4, border: '1px solid var(--hh-border)' }} />
+        <img src="/assets/magpie-logo.png" alt="Magpie" width={48} style={{ flex: '0 0 auto', height: 'auto', objectFit: 'contain' }} />
         <div>
           <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 16, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.1 }}>Quick Capture</div>
           <div style={{ fontSize: 11, color: 'var(--hh-mid)' }}>Jot delegations — they land in Magpie</div>
