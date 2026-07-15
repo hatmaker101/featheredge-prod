@@ -1,4 +1,4 @@
-import { lazy } from 'react'
+import { lazy, Suspense } from 'react'
 import { createHashRouter, Navigate, useParams } from 'react-router-dom'
 import AppShell from './AppShell'
 import Placeholder from '../pages/Placeholder'
@@ -35,6 +35,7 @@ const DlpIndex = lz(DR, 'DlpIndex')
 const DlpPage = lz(DR, 'DlpPage')
 const BoardUpdate = lazy(() => import('../pages/board/BoardUpdate'))
 const AdminPanel = lazy(() => import('../pages/admin/AdminPanel'))
+const QuickCapture = lazy(() => import('../pages/myqueue/QuickCapture'))
 
 /**
  * Routing. HashRouter (`#/product/page`) preserves the legacy `#product/subpage`
@@ -88,6 +89,12 @@ export function normalizeLegacyHash() {
 normalizeLegacyHash()
 
 export const router = createHashRouter([
+  // Shell-less route for the detached Magpie quick-capture window (window.open).
+  // Static segment outranks `:product`, so it never resolves as a product page.
+  {
+    path: 'quick-magpie',
+    element: <Suspense fallback={<div className="hh-state"><div className="hh-spinner" /></div>}><QuickCapture /></Suspense>,
+  },
   {
     element: <AppShell />,
     children: [

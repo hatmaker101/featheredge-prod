@@ -1,0 +1,151 @@
+import { useEffect, useRef, useState } from 'react'
+import { Send, Sparkles, Loader2 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useCurrentUser } from '../../lib/auth'
+import { useOrgPeople } from '../../components/ui/AssigneePicker'
+import { aiDelegationImport } from '../../lib/ai'
+import {
+  saveDelegation, newDelegation, delegationFromImportRow, notifyDelegationsChanged, type Delegation,
+} from '../../lib/delegations'
+
+/**
+ * Detached "quick capture" window for Magpie (opened via window.open from the
+ * Delegations tab). A remote entry point the user can float on a second monitor
+ * and jot delegations into all day. Writes straight to the shared delegation
+ * store — same-origin, so auth cookies + the AI endpoint carry over.
+ *
+ *  · Send now  — each non-empty line becomes one card, verbatim (no AI wait).
+ *  · Send all  — Claude parses the whole note into structured cards
+ *                (assignee / due / priority), matched against the directory.
+ *
+ * Captured items land unassigned-or-as-parsed in the "Assigned" lane; the user
+ * triages them on the board. No assignment emails fire from here (matches the
+ * bulk-import convention) — assigning on the board is what notifies. After a
+ * save it pings notifyDelegationsChanged() so a board open in another window
+ * refetches (each window has its own query cache).
+ */
+export default function QuickCapture() {
+  const qc = useQueryClient()
+  const { data: user, isPending: userPending } = useCurrentUser()
+  const { data: people = [] } = useOrgPeople()
+  const me = user?.email ?? 'local-user'
+  const myName = user?.name ?? me
+
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState<false | 'now' | 'ai'>(false)
+  const [msg, setMsg] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
+  const [recent, setRecent] = useState<string[]>([])
+  const taRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    document.title = '🐦 Magpie — Quick Capture'
+    taRef.current?.focus()
+  }, [])
+
+  const logRecent = (titles: string[]) => setRecent((r) => [...titles, ...r].slice(0, 15))
+
+  // Save a batch sequentially, tracking how many committed. Returns the count
+  // saved and the titles NOT saved, so the caller can avoid re-creating the
+  // committed ones on retry (partial-failure safety).
+  const saveBatch = async (cards: Delegation[]): Promise<{ saved: number; unsaved: string[] }> => {
+    for (let i = 0; i < cards.length; i++) {
+      try { await saveDelegation(qc, cards[i]) }
+      catch { return { saved: i, unsaved: cards.slice(i).map((c) => c.title) } }
+    }
+    return { saved: cards.length, unsaved: [] }
+  }
+
+  // Send now — split on newlines, one verbatim card per line.
+  const sendNow = async () => {
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+    if (!lines.length || busy || userPending) return
+    setBusy('now'); setMsg(null)
+    try {
+      const cards = lines.map((title, i) => newDelegation(me, myName, { title, sortOrder: Date.now() + i }))
+      const { saved, unsaved } = await saveBatch(cards)
+      if (saved) { logRecent(lines.slice(0, saved)); notifyDelegationsChanged() }
+      setText(unsaved.join('\n')) // keep only what didn't save → retry won't duplicate
+      setMsg(unsaved.length
+        ? { tone: 'warn', text: `Added ${saved} — ${unsaved.length} didn’t save, left in the box to retry` }
+        : { tone: 'ok', text: `Added ${saved} to Magpie` })
+      taRef.current?.focus()
+    } finally { setBusy(false) }
+  }
+
+  // Send all — Claude structures the whole note, then we save the cards.
+  const sendAll = async () => {
+    const t = text.trim()
+    if (!t || busy || userPending) return
+    setBusy('ai'); setMsg(null)
+    let rows
+    try { rows = await aiDelegationImport(t) }
+    catch { setMsg({ tone: 'warn', text: 'Couldn’t parse — try again or use “Send now”' }); setBusy(false); return }
+    if (!rows.length) { setMsg({ tone: 'warn', text: 'Claude found no items — try “Send now”' }); setBusy(false); return }
+    try {
+      const cards = rows.map((r, i) => delegationFromImportRow(r, people, me, myName, Date.now() + i))
+      const { saved, unsaved } = await saveBatch(cards)
+      if (saved) { logRecent(cards.slice(0, saved).map((c) => c.title)); notifyDelegationsChanged() }
+      setText(unsaved.join('\n')) // titles of unsaved rows kept for a manual retry
+      setMsg(unsaved.length
+        ? { tone: 'warn', text: `Claude added ${saved} — ${unsaved.length} didn’t save, titles left in the box` }
+        : { tone: 'ok', text: `Claude added ${saved} to Magpie` })
+      taRef.current?.focus()
+    } finally { setBusy(false) }
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); if (e.shiftKey) sendAll(); else sendNow() }
+  }
+
+  const disabled = !!busy || userPending || !text.trim()
+
+  return (
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--surface-2, var(--surface))', padding: 16, gap: 12, boxSizing: 'border-box' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ fontSize: 22 }}>🐦</span>
+        <div>
+          <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 16, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.1 }}>Quick Capture</div>
+          <div style={{ fontSize: 11, color: 'var(--hh-mid)' }}>Jot delegations — they land in Magpie</div>
+        </div>
+      </div>
+
+      <textarea
+        ref={taRef}
+        className="hh-input"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={'One per line, or a long note.\n\ne.g.\nRotate the vendor API keys\nAsk Priya to document the on-call runbook by Friday (high)\nHave Sam tune the SIEM alerts, check in next week'}
+        style={{ flex: 1, minHeight: 180, resize: 'none', fontFamily: 'var(--hh-font-body)', fontSize: 13, lineHeight: 1.5 }}
+      />
+
+      {msg && (
+        <div style={{ fontSize: 12, fontWeight: 600, color: msg.tone === 'ok' ? 'var(--hh-mint-ink, #276749)' : 'var(--hh-amber, #b45309)' }}>{msg.text}</div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="hh-btn hh-btn-primary" style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }} onClick={sendNow} disabled={disabled}>
+          {busy === 'now' ? <Loader2 size={14} style={{ animation: 'hh-spin 0.8s linear infinite' }} /> : <Send size={14} strokeWidth={1.75} />} Send now
+        </button>
+        <button className="hh-btn" style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }} onClick={sendAll} disabled={disabled} title="Claude splits the note into structured items">
+          {busy === 'ai' ? <Loader2 size={14} style={{ animation: 'hh-spin 0.8s linear infinite' }} /> : <Sparkles size={14} strokeWidth={1.75} />} Send all (AI)
+        </button>
+      </div>
+      <div style={{ fontSize: 10.5, color: 'var(--hh-mid)', textAlign: 'center' }}>⌘/Ctrl+Enter to send · ⇧ for AI</div>
+
+      {recent.length > 0 && (
+        <div style={{ borderTop: '1px solid var(--hh-border)', paddingTop: 10 }}>
+          <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 6 }}>Added this session</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 140, overflowY: 'auto' }}>
+            {recent.map((title, i) => (
+              <div key={i} style={{ fontSize: 12, color: 'var(--hh-text, var(--hh-dark))', display: 'flex', gap: 6, alignItems: 'baseline' }}>
+                <span style={{ color: 'var(--hh-mint, #38a169)' }}>✓</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

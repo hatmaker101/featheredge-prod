@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Upload } from 'lucide-react'
+import { Upload, ExternalLink } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
@@ -15,8 +15,8 @@ import { addManualAccomplishment } from '../../lib/bragfile'
 import { aiDelegationImport, type DelegationImportItem } from '../../lib/ai'
 import { useTechDebt } from '../../lib/techdebt'
 import {
-  applyStatusChange, deleteDelegation, delegationByUrgency, delegationOverdue, needsFollowUp,
-  normalizeDelegationPriority, orderBetween, parseLocalDate, resolveAssignee, saveDelegation,
+  applyStatusChange, deleteDelegation, delegationByUrgency, delegationFromImportRow, delegationOverdue,
+  needsFollowUp, newDelegation, normalizeDelegationPriority, orderBetween, parseLocalDate, resolveAssignee, saveDelegation,
   useDelegations, useMagpieConfig,
   DELEGATION_PRIORITIES, DELEGATION_STATUS_LABEL, DELEGATION_STATUS_ORDER,
   type Delegation, type DelegationLink, type DelegationStatus, type MagpieConfig,
@@ -82,6 +82,15 @@ export default function Delegations() {
     return true
   }), [items, mineFilter, fAssignee, fPriority, fTag, search, meLower])
 
+  // Open the detached quick-capture window (same-origin → shares auth + AI endpoint).
+  // Re-clicking focuses the existing window rather than spawning duplicates.
+  const popOut = () => {
+    const url = window.location.href.split('#')[0] + '#/quick-magpie'
+    const w = window.open(url, 'magpie-quick-capture', 'width=380,height=580,menubar=no,toolbar=no,location=no,status=no')
+    if (w) w.focus()
+    else toast('Pop-out blocked — allow pop-ups for this site to use quick capture')
+  }
+
   const notify = (email?: string, title?: string) => {
     if (email && email.toLowerCase() !== meLower) notifyAssignment({ to: email, itemTitle: title ?? '', assignerName: myName, itemKind: 'delegation' }).catch(() => {})
   }
@@ -100,14 +109,11 @@ export default function Delegations() {
   const create = async () => {
     const title = qaTitle.trim()
     if (!title) { toast('Add a title'); return }
-    const d: Delegation = {
-      id: genId(), title,
+    const d = newDelegation(me, myName, {
+      title,
       assignee: qaAssignee || undefined, assigneeName: qaAssignee ? qaAssigneeName : undefined,
-      status: 'assigned', priority: 'medium',
       dueDate: qaDue || undefined,
-      tags: [], sortOrder: Date.now(), stageSince: now(),
-      updates: [], createdBy: me, createdByName: myName, createdAt: now(), updatedAt: now(),
-    }
+    })
     try {
       await saveDelegation(qc, d)
       setQaTitle(''); setQaAssignee(''); setQaAssigneeName(''); setQaDue('')
@@ -133,12 +139,7 @@ export default function Delegations() {
   const addInColumn = async (status: DelegationStatus, title: string) => {
     const t = title.trim()
     if (!t) return
-    const d: Delegation = {
-      id: genId(), title: t, status, priority: 'medium', tags: [],
-      sortOrder: Date.now(), stageSince: now(),
-      updates: [], createdBy: me, createdByName: myName, createdAt: now(), updatedAt: now(),
-    }
-    await saveDelegation(qc, d)
+    await saveDelegation(qc, newDelegation(me, myName, { title: t, status }))
   }
 
   const patch = (id: string, p: Partial<Delegation>) => mutate(id, (d) => Object.assign(d, p))
@@ -172,16 +173,7 @@ export default function Delegations() {
   const importDelegations = async (rows: DelegationImportItem[]): Promise<number> => {
     let n = 0
     for (const r of rows) {
-      const who = resolveAssignee(r.assignee, people)
-      const d: Delegation = {
-        id: genId(), title: r.title, description: r.description || '',
-        assignee: who.email, assigneeName: who.email ? who.name : undefined,
-        status: 'assigned', priority: normalizeDelegationPriority(r.priority),
-        dueDate: r.dueDate || undefined, checkInDate: r.checkInDate || undefined,
-        tags: r.tags ?? [], sortOrder: Date.now() + n, stageSince: now(),
-        updates: [], createdBy: me, createdByName: myName, createdAt: now(), updatedAt: now(),
-      }
-      await saveDelegation(qc, d)
+      await saveDelegation(qc, delegationFromImportRow(r, people, me, myName, Date.now() + n))
       n++
     }
     return n
@@ -208,6 +200,7 @@ export default function Delegations() {
         <input type="date" className="hh-input" style={{ width: 'auto' }} value={qaDue} onChange={(e) => setQaDue(e.target.value)} />
         <button className="hh-btn hh-btn-primary" onClick={create} disabled={!qaTitle.trim()}>Delegate</button>
         <button className="hh-btn" onClick={() => setImporting(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Upload size={14} strokeWidth={1.5} /> Import</button>
+        <button className="hh-btn" onClick={popOut} title="Pop out a floating quick-capture window you can leave open anywhere" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><ExternalLink size={14} strokeWidth={1.5} /> Pop out</button>
       </div>
 
       {/* View switcher + filters */}

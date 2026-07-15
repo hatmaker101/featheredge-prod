@@ -6,7 +6,8 @@
  * on the doc (like tech-debt notes/history). Ported from Command Center's
  * Delegations feature — see docs/DELEGATION_HANDOFF.md.
  */
-import { type QueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { deleteRecord, upsertRecord } from './api'
 import { recordsKey, useBlob, useRecords, useSaveBlob } from './hooks'
 import { genId } from './util'
@@ -101,9 +102,59 @@ export function normalizeDelegation(raw: LegacyDelegation): Delegation {
 }
 
 export function useDelegations(): { items: Delegation[]; isPending: boolean; isError: boolean } {
+  const qc = useQueryClient()
   const recs = useRecords<DelegationDoc>(DELEGATION_TYPE)
+  // Refresh when another window (e.g. the detached quick-capture pop-out) writes
+  // a delegation — each browser window has its own query cache, so a cross-window
+  // save is otherwise invisible here until a full reload.
+  useEffect(() => onDelegationsChanged(() => qc.invalidateQueries({ queryKey: recordsKey(DELEGATION_TYPE) })), [qc])
   const items = (recs.data ?? []).map((d) => normalizeDelegation(d.item))
   return { items, isPending: recs.isPending, isError: recs.isError }
+}
+
+// ---- Factories (single source of truth for a new card's default shape) ----
+
+/** A new delegation with sane defaults; `partial` overrides any field. Used by
+ *  every create path (board quick-add, inline column add, imports, quick-capture)
+ *  so a new required field is only added in one place. */
+export function newDelegation(me: string, myName: string, partial: Partial<Delegation> & { title: string }): Delegation {
+  const t = new Date().toISOString()
+  return {
+    id: genId(), status: 'assigned', priority: 'medium', tags: [],
+    sortOrder: Date.now(), stageSince: t, updates: [],
+    createdBy: me, createdByName: myName, createdAt: t, updatedAt: t,
+    ...partial,
+  }
+}
+
+/** Map one AI/CSV import row → a Delegation, resolving the assignee against the
+ *  directory. Structural `row` type so this stays free of an ai.ts import. */
+export function delegationFromImportRow(
+  row: { title: string; assignee?: string; priority?: string; dueDate?: string; checkInDate?: string; description?: string; tags?: string[] },
+  people: { email: string; name: string }[], me: string, myName: string, sortOrder: number,
+): Delegation {
+  const who = resolveAssignee(row.assignee, people)
+  return newDelegation(me, myName, {
+    title: row.title, description: row.description || '',
+    assignee: who.email, assigneeName: who.email ? who.name : undefined,
+    priority: normalizeDelegationPriority(row.priority),
+    dueDate: row.dueDate || undefined, checkInDate: row.checkInDate || undefined,
+    tags: row.tags ?? [], sortOrder,
+  })
+}
+
+// ---- Cross-window change bus (BroadcastChannel) ----
+// Lets a write in one window nudge boards open in other windows to refetch.
+const MAGPIE_CHANNEL = 'magpie-delegations'
+export function notifyDelegationsChanged(): void {
+  try { const ch = new BroadcastChannel(MAGPIE_CHANNEL); ch.postMessage('changed'); ch.close() } catch { /* unsupported → no-op */ }
+}
+export function onDelegationsChanged(cb: () => void): () => void {
+  try {
+    const ch = new BroadcastChannel(MAGPIE_CHANNEL)
+    ch.onmessage = () => cb()
+    return () => ch.close()
+  } catch { return () => {} }
 }
 
 /** Persist one delegation, patching the records cache optimistically first
