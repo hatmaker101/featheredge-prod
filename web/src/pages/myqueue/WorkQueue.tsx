@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Inbox, Wrench, Feather, Trophy, type LucideIcon } from 'lucide-react'
 import TeamWorklist from './TeamWorklist'
 import Delegations from './Delegations'
 import BragFile from '../bragfile/BragFile'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { recordsKey, useSaveBlob } from '../../lib/hooks'
 import { upsertRecord } from '../../lib/api'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
+import { useTechDebt } from '../../lib/techdebt'
+import { useDelegations, delegationOverdue } from '../../lib/delegations'
+import { getBrag, periodOf } from '../../lib/bragfile'
 import {
   buildMyQueue,
   mqKey,
@@ -108,6 +112,17 @@ export default function WorkQueue() {
   const me = (user?.email || '').toLowerCase()
   const items = useMemo(() => buildMyQueue(world), [world])
 
+  // Tab-bar count pills (cached hooks; shared with the tab views).
+  const { items: tdItems } = useTechDebt()
+  const { items: delItems } = useDelegations()
+  const bragQ = useQuery({ queryKey: ['brag', me], queryFn: () => getBrag(), enabled: !!user })
+  const tabBreaching = useMemo(() => items.filter((i) => i.slaState === 'breach' || i.slaState === 'overdue').length, [items])
+  const tdOpen = tdItems.filter((i) => i.status !== 'Done').length
+  const delOverdue = delItems.filter(delegationOverdue).length
+  const delOpen = delItems.filter((d) => d.status !== 'done').length
+  const curPeriod = periodOf(new Date().toISOString())
+  const bragNew = (bragQ.data?.doc?.accomplishments ?? []).filter((a) => a.period === curPeriod).length
+
   const inScope = (i: QueueItem) => {
     const mine = (i.assigned || '').toLowerCase() === me
     if (scope === 'mine') return mine
@@ -123,20 +138,32 @@ export default function WorkQueue() {
     return true
   })
 
+  const tabPill = (n: number, label: string, bg: string, fg: string) => (
+    <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: bg, color: fg }}>{n} {label}</span>
+  )
+  const wqTab = (id: typeof tab, Icon: LucideIcon, label: string, pill: React.ReactNode) => {
+    const on = tab === id
+    return (
+      <button
+        onClick={() => setTab(id)}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 9, padding: '9px 15px', borderRadius: 9, border: 'none', cursor: 'pointer',
+          fontFamily: 'var(--hh-font-heading)', fontSize: 14, fontWeight: 600, transition: 'var(--hh-transition)',
+          background: on ? 'var(--hh-frost-50)' : 'transparent',
+          color: on ? 'var(--hh-frost-ink)' : 'var(--hh-text-light)',
+          boxShadow: on ? 'inset 0 -2px 0 var(--hh-frost)' : 'none',
+        }}
+      >
+        <Icon size={16} strokeWidth={1.5} /> {label} {pill}
+      </button>
+    )
+  }
   const tabBar = (
-    <div style={{ display: 'inline-flex', gap: 3, padding: 3, background: 'var(--surface-3)', borderRadius: 8, marginBottom: 16 }}>
-      <button className={`hh-btn hh-btn-sm ${tab === 'queue' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('queue')}>
-        🗂️ Triage
-      </button>
-      <button className={`hh-btn hh-btn-sm ${tab === 'worklist' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('worklist')}>
-        🧰 Tech Debt
-      </button>
-      <button className={`hh-btn hh-btn-sm ${tab === 'delegations' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('delegations')}>
-        🐦 Magpie
-      </button>
-      <button className={`hh-btn hh-btn-sm ${tab === 'brag' ? 'hh-btn-primary' : ''}`} onClick={() => setTab('brag')}>
-        🏆 Brag
-      </button>
+    <div style={{ display: 'inline-flex', gap: 6, padding: 6, background: 'var(--surface)', border: '1px solid var(--hh-border)', borderRadius: 14, boxShadow: 'var(--hh-shadow-sm)', marginBottom: 16, flexWrap: 'wrap' }}>
+      {wqTab('queue', Inbox, 'Triage', tabBreaching > 0 ? tabPill(tabBreaching, 'breaching', 'var(--hh-danger-bg)', 'var(--hh-danger-ink)') : items.length > 0 ? tabPill(items.length, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
+      {wqTab('worklist', Wrench, 'Tech Debt', tdOpen > 0 ? tabPill(tdOpen, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
+      {wqTab('delegations', Feather, 'Magpie', delOverdue > 0 ? tabPill(delOverdue, 'overdue', 'var(--hh-coral-100)', 'var(--hh-coral-ink)') : delOpen > 0 ? tabPill(delOpen, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
+      {wqTab('brag', Trophy, 'Brag File', bragNew > 0 ? tabPill(bragNew, 'new', 'var(--hh-mint-100)', 'var(--hh-mint-ink)') : null)}
     </div>
   )
   const titleBlock = (
