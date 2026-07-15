@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Send, Sparkles, Loader2 } from 'lucide-react'
+import { Send, Sparkles, Loader2, Mic } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useOrgPeople } from '../../components/ui/AssigneePicker'
 import { aiDelegationImport } from '../../lib/ai'
+import { useDictation } from '../../lib/useDictation'
 import {
   saveDelegation, newDelegation, delegationFromImportRow, notifyDelegationsChanged, type Delegation,
 } from '../../lib/delegations'
@@ -36,6 +37,10 @@ export default function QuickCapture() {
   const [msg, setMsg] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const [recent, setRecent] = useState<string[]>([])
   const taRef = useRef<HTMLTextAreaElement>(null)
+
+  // Speech-to-text: each finalized phrase is appended to the note (spoken
+  // dictation has no line breaks, so it pairs naturally with "Send all (AI)").
+  const dictate = useDictation((phrase) => setText((t) => (t.trim() ? t.trimEnd() + ' ' : '') + phrase))
 
   useEffect(() => {
     document.title = '🐦 Magpie — Quick Capture'
@@ -109,15 +114,42 @@ export default function QuickCapture() {
         </div>
       </div>
 
-      <textarea
-        ref={taRef}
-        className="hh-input"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder={'One per line, or a long note.\n\ne.g.\nRotate the vendor API keys\nAsk Priya to document the on-call runbook by Friday (high)\nHave Sam tune the SIEM alerts, check in next week'}
-        style={{ flex: 1, minHeight: 180, resize: 'none', fontFamily: 'var(--hh-font-body)', fontSize: 13, lineHeight: 1.5 }}
-      />
+      <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', minHeight: 180 }}>
+        <textarea
+          ref={taRef}
+          className="hh-input"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={'One per line, or a long note — or tap the mic and talk.\n\ne.g.\nRotate the vendor API keys\nAsk Priya to document the on-call runbook by Friday (high)\nHave Sam tune the SIEM alerts, check in next week'}
+          style={{ flex: 1, minHeight: 0, resize: 'none', fontFamily: 'var(--hh-font-body)', fontSize: 13, lineHeight: 1.5, paddingRight: dictate.supported ? 44 : undefined }}
+        />
+        {dictate.supported && (
+          <button
+            type="button"
+            onClick={dictate.toggle}
+            aria-pressed={dictate.listening}
+            title={dictate.listening ? 'Stop dictation' : 'Dictate — talk to text'}
+            style={{
+              position: 'absolute', top: 8, right: 8, width: 32, height: 32, padding: 0,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 999, cursor: 'pointer',
+              border: `1px solid ${dictate.listening ? 'var(--hh-danger-strong, #dc2626)' : 'var(--hh-border)'}`,
+              background: dictate.listening ? 'var(--hh-danger-bg, #fee2e2)' : 'var(--surface)',
+              color: dictate.listening ? 'var(--hh-danger-strong, #dc2626)' : 'var(--hh-mid)',
+            }}
+          >
+            <Mic size={16} strokeWidth={1.75} />
+          </button>
+        )}
+      </div>
+
+      {dictate.listening && (
+        <div style={{ fontSize: 11, color: 'var(--hh-mid)', display: 'flex', alignItems: 'baseline', gap: 6 }}>
+          <span style={{ flex: '0 0 auto', width: 8, height: 8, borderRadius: 999, background: 'var(--hh-danger-strong, #dc2626)', alignSelf: 'center' }} />
+          <span style={{ flex: '0 0 auto' }}>Listening…</span>
+          {dictate.interim && <em style={{ opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dictate.interim}</em>}
+        </div>
+      )}
 
       {msg && (
         <div style={{ fontSize: 12, fontWeight: 600, color: msg.tone === 'ok' ? 'var(--hh-mint-ink, #276749)' : 'var(--hh-amber, #b45309)' }}>{msg.text}</div>
