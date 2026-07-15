@@ -1,3 +1,6 @@
 
 # Root build output (SWA builds from web/dist, not here)
 /dist/
+
+# Local debugging screenshots/evidence — may contain sensitive tenant data
+/evidence/
