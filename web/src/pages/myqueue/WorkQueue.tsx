@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Inbox, Wrench, Feather, Trophy, type LucideIcon } from 'lucide-react'
+import { Inbox, Wrench, Feather, Trophy, AlertTriangle, X, type LucideIcon } from 'lucide-react'
 import TeamWorklist from './TeamWorklist'
 import Delegations from './Delegations'
 import BragFile from '../bragfile/BragFile'
+import Avatar from '../../components/ui/Avatar'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { recordsKey, useSaveBlob } from '../../lib/hooks'
 import { upsertRecord } from '../../lib/api'
@@ -17,7 +18,6 @@ import {
   mqKey,
   mqWhy,
   fmtDate,
-  vulnSevMeta,
   MQ_PRODUCT_TINT,
   useWorld,
   type QueueItem,
@@ -85,6 +85,27 @@ const BLOB_BY_PRODUCT: Record<string, string> = {
   Identity: 'identity-data.json',
   DLP: 'dlp-data.json',
   Vulnerabilities: 'vulnerability-data.json',
+}
+
+// Triage lanes — urgency first, each item in exactly one lane.
+const LANES = [
+  { key: 'Breaching', color: 'var(--hh-danger)', ink: 'var(--hh-danger-ink)' },
+  { key: 'Due soon', color: 'var(--hh-coral)', ink: 'var(--hh-coral-ink)' },
+  { key: 'On track', color: 'var(--hh-mint)', ink: 'var(--hh-mint-ink)' },
+  { key: 'Unassigned', color: 'var(--hh-mid)', ink: 'var(--hh-mid)' },
+] as const
+const laneOf = (it: QueueItem): string => {
+  if (it.slaState === 'breach' || it.slaState === 'overdue') return 'Breaching'
+  if (it.slaState === 'warning' || it.slaState === 'due-soon') return 'Due soon'
+  if (!it.assigned) return 'Unassigned'
+  return 'On track'
+}
+const slaDelta = (it: QueueItem): string => {
+  const d = it.slaDays
+  if (it.slaState === 'breach' || it.slaState === 'overdue') return d != null ? `${d}d over` : 'Breach'
+  if (it.slaState === 'warning' || it.slaState === 'due-soon') return d != null ? `Due ${d}d` : 'Due soon'
+  if (it.slaState === 'ok') return d != null ? `${d}d left` : 'OK'
+  return ''
 }
 
 export default function WorkQueue() {
@@ -215,44 +236,28 @@ export default function WorkQueue() {
       </>
     )
 
-  const breaching = shown.filter((i) => i.slaState === 'breach' || i.slaState === 'overdue').length
-  const mineCount = shown.filter((i) => (i.assigned || '').toLowerCase() === me).length
-  const selected = shown.find((i) => mqKey(i) === sel) || shown[0] || null
-  const selKey = selected ? mqKey(selected) : null
+  const selected = sel ? shown.find((i) => mqKey(i) === sel) ?? null : null
+  // Plain computation (NOT a hook) — this runs after conditional early returns.
+  const laneItems: Record<string, QueueItem[]> = { Breaching: [], 'Due soon': [], 'On track': [], Unassigned: [] }
+  for (const it of shown) laneItems[laneOf(it)].push(it)
 
-  // Locate + mutate a queue item's underlying record inside its blob, then save.
-  const mutateSelected = async (mutate: (rec: Record<string, unknown>) => void, okMsg: string) => {
-    if (!selected) return
-    const blob = BLOB_BY_PRODUCT[selected.product]
-    const src =
-      selected.product === 'Firewall'
-        ? world.firewall
-        : selected.product === 'Identity'
-          ? world.identity
-          : selected.product === 'DLP'
-            ? world.dlp
-            : world.vuln
-    if (!src || !blob) {
-      toast('Data not loaded — try again')
-      return
-    }
+  // Locate + mutate ONE queue item's underlying record inside its blob, then save.
+  const mutateItem = async (it: QueueItem, mutate: (rec: Record<string, unknown>) => void, okMsg: string) => {
+    const blob = BLOB_BY_PRODUCT[it.product]
+    const src = it.product === 'Firewall' ? world.firewall : it.product === 'Identity' ? world.identity : it.product === 'DLP' ? world.dlp : world.vuln
+    if (!src || !blob) { toast('Data not loaded — try again'); return }
     const draft = structuredClone(src) as Record<string, Array<Record<string, unknown>>>
     let rec: Record<string, unknown> | undefined
-    if (selected.kind === 'Vulnerability') rec = (draft.vulns || []).find((v) => v.cveId === selected.id)
-    else rec = (draft.findings || []).find((f) => (f.findingId || f.id) === selected.id)
-    if (!rec) {
-      toast('Item not found — refresh')
-      return
-    }
+    if (it.kind === 'Vulnerability') rec = (draft.vulns || []).find((v) => v.cveId === it.id)
+    else rec = (draft.findings || []).find((f) => (f.findingId || f.id) === it.id)
+    if (!rec) { toast('Item not found — refresh'); return }
     mutate(rec)
     try {
-      if (selected.kind === 'Vulnerability') {
-        // Authoritative store is per-CVE records, NOT the legacy blob — upsert
-        // the single doc and refresh so the Vuln product sees the change.
+      if (it.kind === 'Vulnerability') {
         await upsertRecord({ id: `vuln:${rec.cveId as string}`, type: 'vuln', v: rec })
         await qc.invalidateQueries({ queryKey: recordsKey('vuln') })
       } else {
-        await saverFor(selected.product).mutateAsync(draft as never)
+        await saverFor(it.product).mutateAsync(draft as never)
       }
       toast(okMsg)
     } catch {
@@ -260,31 +265,41 @@ export default function WorkQueue() {
     }
   }
 
-  const assignToMe = () => {
-    if (!me) {
-      toast('No signed-in user')
-      return
-    }
-    void mutateSelected((rec) => {
-      rec.assigned = me
-      rec.updatedAt = new Date().toISOString()
-      if (selected?.kind === 'Vulnerability') rec.assignedName = user?.name || me
-    }, 'Assigned to you')
+  const assignItem = (it: QueueItem) => {
+    if (!me) { toast('No signed-in user'); return }
+    void mutateItem(it, (rec) => { rec.assigned = me; rec.updatedAt = new Date().toISOString(); if (it.kind === 'Vulnerability') rec.assignedName = user?.name || me }, 'Assigned to you')
   }
-  const markResolved = () => {
+  const resolveItem = (it: QueueItem) => {
     const now = new Date().toISOString()
-    void mutateSelected((rec) => {
-      if (selected?.kind === 'Vulnerability') {
-        rec.status = 'Remediated'
-        rec.manualStatus = true
-        rec.remediatedAt = now
-      } else {
-        rec.status = 'Resolved'
-        rec.resolvedAt = now
-      }
+    void mutateItem(it, (rec) => {
+      if (it.kind === 'Vulnerability') { rec.status = 'Remediated'; rec.manualStatus = true; rec.remediatedAt = now }
+      else { rec.status = 'Resolved'; rec.resolvedAt = now }
       rec.updatedAt = now
     }, 'Marked resolved')
     setSel(null)
+  }
+  // Assign every breaching item to me. Batch per blob-product so concurrent
+  // saves to the same blob don't clobber each other; vulns are independent upserts.
+  const assignAllBreaching = async () => {
+    if (!me) { toast('No signed-in user'); return }
+    const targets = shown.filter((i) => (i.slaState === 'breach' || i.slaState === 'overdue') && (i.assigned || '').toLowerCase() !== me)
+    if (!targets.length) return
+    const now = new Date().toISOString()
+    for (const it of targets.filter((t) => t.kind === 'Vulnerability')) assignItem(it)
+    for (const product of ['Firewall', 'Identity', 'DLP'] as const) {
+      const its = targets.filter((t) => t.product === product)
+      if (!its.length) continue
+      const src = product === 'Firewall' ? world.firewall : product === 'Identity' ? world.identity : world.dlp
+      if (!src) continue
+      const draft = structuredClone(src) as Record<string, Array<Record<string, unknown>>>
+      let changed = 0
+      for (const it of its) {
+        const rec = (draft.findings || []).find((f) => (f.findingId || f.id) === it.id)
+        if (rec) { rec.assigned = me; rec.updatedAt = now; changed++ }
+      }
+      if (changed) { try { await saverFor(product).mutateAsync(draft as never) } catch { toast('Save failed (temporary) — try again') } }
+    }
+    toast('Assigned breaching items to you')
   }
 
   const seg = (val: Scope, label: string) => {
@@ -366,96 +381,95 @@ export default function WorkQueue() {
       {shown.length === 0 ? (
         <div className="hh-card">Nothing matches — {items.length ? 'adjust the filters' : 'the queue is clear 🎉'}.</div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: '440px 1fr', gap: 18, alignItems: 'start' }}>
-          <div style={{ background: 'var(--surface)', border: '1px solid var(--hh-border)', borderRadius: 16, boxShadow: 'var(--hh-panel)', maxHeight: 'calc(100vh - 210px)', overflowY: 'auto' }}>
-            <div style={{ position: 'sticky', top: 0, zIndex: 1, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '14px 16px', background: 'var(--surface)', borderBottom: '1px solid var(--hh-border)' }}>
-              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 600, color: 'var(--hh-dark)' }}>
-                {shown.length} open item{shown.length === 1 ? '' : 's'}
-              </span>
-              <span className={`hh-badge ${breaching ? 'hh-badge-danger' : 'hh-badge-neutral'}`}>{breaching} breaching</span>
-              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 600, padding: '2px 9px', borderRadius: 999, background: 'var(--hh-violet-100)', color: 'var(--hh-violet-ink)' }}>
-                {mineCount} mine
-              </span>
+        <>
+          {laneItems.Breaching.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, background: 'var(--hh-gradient)', borderRadius: 14, padding: '15px 20px', color: '#fff', boxShadow: '0 4px 16px rgba(102,199,241,.28)', marginBottom: 16 }}>
+              <AlertTriangle size={22} strokeWidth={1.5} style={{ flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 17, fontWeight: 700 }}>{laneItems.Breaching.length} item{laneItems.Breaching.length === 1 ? '' : 's'} breaching SLA</div>
+                <div style={{ fontSize: 13, opacity: 0.92 }}>Past due across your products — assign and act now.</div>
+              </div>
+              <button className="hh-btn" style={{ background: '#fff', color: 'var(--hh-frost-ink)', border: 'none', flexShrink: 0 }} onClick={assignAllBreaching}>Assign all to me</button>
             </div>
-            {shown.map((it) => {
-              const key = mqKey(it)
-              const isSel = key === selKey
-              const spine = vulnSevMeta(it.sev).fill
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14, alignItems: 'start' }}>
+            {LANES.map((lane) => {
+              const list = laneItems[lane.key]
               return (
-                <div
-                  key={key}
-                  onClick={() => setSel(key)}
-                  style={{
-                    position: 'relative',
-                    padding: '12px 14px 12px 17px',
-                    borderBottom: '1px solid var(--hh-border-light)',
-                    cursor: 'pointer',
-                    background: isSel ? 'var(--hh-frost-50)' : 'transparent',
-                    boxShadow: isSel ? 'inset 3px 0 0 var(--hh-frost)' : undefined,
-                  }}
-                >
-                  <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, background: spine }} />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 5 }}>
-                    <ProductChip p={it.product} />
-                    <SlaBadge it={it} />
-                    {(it.assigned || '').toLowerCase() === me && (
-                      <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, color: 'var(--hh-violet-ink)' }}>● mine</span>
-                    )}
+                <div key={lane.key}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '0 2px 8px' }}>
+                    <span style={{ width: 9, height: 9, borderRadius: 999, background: lane.color }} />
+                    <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 700, color: 'var(--hh-dark)' }}>{lane.key}</span>
+                    <span style={{ flex: 1 }} />
+                    <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: lane.color, color: '#fff' }}>{list.length}</span>
                   </div>
-                  <div style={{ fontFamily: 'var(--hh-font-body)', fontSize: 13, color: 'var(--hh-text)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                    {it.label}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {list.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--hh-text-light)', textAlign: 'center', padding: '12px 0' }}>—</div>
+                    ) : list.map((it) => (
+                      <div
+                        key={mqKey(it)}
+                        onClick={() => setSel(mqKey(it))}
+                        style={{ background: 'var(--surface)', border: '1px solid var(--hh-border)', borderTop: `3px solid ${lane.color}`, borderRadius: 10, padding: 12, boxShadow: 'var(--hh-shadow-sm)', cursor: 'pointer', transition: 'var(--hh-transition)' }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6 }}>
+                          <ProductChip p={it.product} />
+                          <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 700, color: lane.ink }}>{slaDelta(it)}</span>
+                        </div>
+                        <div style={{ fontFamily: 'var(--hh-font-body)', fontSize: 12.5, color: 'var(--hh-dark)', lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{it.label}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+                          {it.assigned ? (
+                            <>
+                              <Avatar name={it.assigned} size={16} />
+                              <span style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{it.assigned.split('@')[0]}</span>
+                            </>
+                          ) : (
+                            <button
+                              onClick={(e) => { e.stopPropagation(); assignItem(it) }}
+                              style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 600, color: 'var(--hh-frost-ink)', background: 'transparent', border: '1px dashed var(--hh-border)', borderRadius: 6, padding: '3px 8px', cursor: 'pointer' }}
+                            >+ Assign to me</button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )
             })}
           </div>
+        </>
+      )}
 
-          {selected && (
-            <div style={{ background: 'var(--surface)', border: '1px solid var(--hh-border)', borderRadius: 16, boxShadow: 'var(--hh-panel)', padding: '26px 28px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-                <ProductChip p={selected.product} />
-                <SevBadge sev={selected.sev} />
-                <SlaBadge it={selected} />
-                <StatusChip s={selected.status} />
-              </div>
-              <h2 style={{ margin: '0 0 4px', fontFamily: 'var(--hh-font-accent)', fontSize: 21, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.25, overflowWrap: 'anywhere' }}>
-                {selected.label}
-              </h2>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, margin: '16px 0' }}>
-                {fact('Assignee', selected.assigned || <span style={{ color: 'var(--hh-mid)', fontStyle: 'italic' }}>— Unassigned —</span>)}
-                {fact('SLA due', selected.due ? fmtDate(selected.due) : <span style={{ color: 'var(--hh-mid)' }}>—</span>)}
-                {fact(
-                  'Ticket',
-                  selected.ticketId ? (
-                    <a href={selected.ticketUrl || '#'} target="_blank" rel="noreferrer" style={{ color: 'var(--hh-frost-ink)' }}>
-                      🎫 #{String(selected.ticketId)}
-                      {selected.ticketStatus ? ' · ' + selected.ticketStatus : ''}
-                    </a>
-                  ) : (
-                    <span style={{ color: 'var(--hh-mid)' }}>—</span>
-                  ),
-                )}
-                {fact('Type', selected.kind)}
-              </div>
-              <div style={{ background: 'var(--hh-frost-50)', border: '1px solid var(--hh-border-blue)', borderRadius: 10, padding: '11px 13px', fontFamily: 'var(--hh-font-body)', fontSize: 13, color: 'var(--hh-frost-ink)', marginBottom: 18 }}>
-                {mqWhy(selected, me)}
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button className="hh-btn hh-btn-primary" onClick={() => navigate('/' + selected.route)}>
-                  Open in {selected.product} →
-                </button>
-                {(selected.assigned || '').toLowerCase() !== me && (
-                  <button className="hh-btn" onClick={assignToMe}>
-                    Assign to me
-                  </button>
-                )}
-                <button className="hh-btn" style={{ color: 'var(--hh-mint-ink)' }} onClick={markResolved}>
-                  Mark resolved
-                </button>
-              </div>
+      {selected && (
+        <>
+          <div onClick={() => setSel(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(30,40,55,.42)', backdropFilter: 'blur(1.5px)', zIndex: 60 }} />
+          <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 340, maxWidth: '92vw', background: 'var(--surface)', borderLeft: '1px solid var(--hh-border)', boxShadow: '-16px 0 40px rgba(30,40,55,.28)', padding: '24px 22px', zIndex: 61, overflowY: 'auto' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--hh-coral)' }}>Detail</span>
+              <button onClick={() => setSel(null)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--hh-mid)', display: 'flex' }}><X size={18} strokeWidth={1.5} /></button>
             </div>
-          )}
-        </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+              <ProductChip p={selected.product} />
+              <SevBadge sev={selected.sev} />
+              <SlaBadge it={selected} />
+              <StatusChip s={selected.status} />
+            </div>
+            <h2 style={{ margin: '0 0 16px', fontFamily: 'var(--hh-font-accent)', fontSize: 18, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{selected.label}</h2>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+              {fact('Assignee', selected.assigned || <span style={{ color: 'var(--hh-mid)', fontStyle: 'italic' }}>— Unassigned —</span>)}
+              {fact('SLA due', selected.due ? fmtDate(selected.due) : <span style={{ color: 'var(--hh-mid)' }}>—</span>)}
+              {fact('Ticket', selected.ticketId ? (
+                <a href={selected.ticketUrl || '#'} target="_blank" rel="noreferrer" style={{ color: 'var(--hh-frost-ink)' }}>🎫 #{String(selected.ticketId)}{selected.ticketStatus ? ' · ' + selected.ticketStatus : ''}</a>
+              ) : <span style={{ color: 'var(--hh-mid)' }}>—</span>)}
+              {fact('Type', selected.kind)}
+            </div>
+            <div style={{ background: 'var(--hh-frost-50)', borderLeft: '4px solid var(--hh-frost)', borderRadius: 8, padding: '11px 13px', fontFamily: 'var(--hh-font-body)', fontSize: 13, color: 'var(--hh-frost-ink)', marginBottom: 18 }}>{mqWhy(selected, me)}</div>
+            <button className="hh-btn hh-btn-primary" style={{ width: '100%', marginBottom: 8 }} onClick={() => navigate('/' + selected.route)}>Open in {selected.product} →</button>
+            {(selected.assigned || '').toLowerCase() !== me && <button className="hh-btn" style={{ width: '100%', marginBottom: 8 }} onClick={() => assignItem(selected)}>Assign to me</button>}
+            <button className="hh-btn" style={{ width: '100%', color: 'var(--hh-mint-ink)' }} onClick={() => resolveItem(selected)}>Mark resolved</button>
+          </div>
+        </>
       )}
     </>
   )
