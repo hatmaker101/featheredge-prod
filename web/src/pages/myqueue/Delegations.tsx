@@ -270,7 +270,7 @@ export default function Delegations() {
       {importing && (
         <AiImportModal<DelegationImportItem>
           title="Import delegations"
-          help="Paste a list, an email, or meeting notes — Claude will turn it into delegations. Assignees are matched to your directory by name or email."
+          help="Paste a list / email / notes for Claude to structure, or upload a CSV/XLSX and Claude maps the columns. Assignees are matched to your directory by name or email."
           placeholder={'e.g.\n- Ask Priya to rotate the vendor API keys by Friday (high)\n- Have Sam document the on-call runbook, check in next week\n- Delegate the SIEM alert tuning to jordan@…'}
           extract={aiDelegationImport}
           previewRow={(r) => {
@@ -285,6 +285,29 @@ export default function Delegations() {
             )
           }}
           onImport={importDelegations}
+          csvFields={[
+            { key: 'title', label: 'Title', description: 'Short delegation title' },
+            { key: 'assignee', label: 'Assignee', description: 'Name or email of the person' },
+            { key: 'priority', label: 'Priority', description: 'urgent / high / medium / low / none' },
+            { key: 'dueDate', label: 'Due date', description: 'Hard deadline' },
+            { key: 'checkInDate', label: 'Check-in date', description: 'Next follow-up date' },
+            { key: 'description', label: 'Description', description: 'Extra context' },
+            { key: 'tags', label: 'Tags', description: 'Comma/semicolon-separated tags' },
+          ]}
+          fromCsvRow={(get) => {
+            const title = get('title')
+            if (!title) return null
+            const toISO = (v: string) => { if (!v) return undefined; const d = new Date(v); return isNaN(+d) ? undefined : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+            return {
+              title,
+              assignee: get('assignee') || undefined,
+              priority: get('priority') || undefined,
+              dueDate: toISO(get('dueDate')),
+              checkInDate: toISO(get('checkInDate')),
+              description: get('description') || undefined,
+              tags: get('tags').split(/[;,]/).map((t) => t.trim()).filter(Boolean),
+            }
+          }}
           onClose={() => setImporting(false)}
         />
       )}

@@ -108,7 +108,7 @@ export default function BragFile({ embedded = false }: { embedded?: boolean } = 
       {importing && (
         <AiImportModal<BragImportItem>
           title="Import accomplishments"
-          help="Paste a list, an old review doc, or notes — Claude will turn each into a polished accomplishment. They're added to your Brag File; edit any afterward."
+          help="Paste a list / old review doc / notes for Claude to polish into accomplishments, or upload a CSV/XLSX and Claude maps the columns. Added to your Brag File; edit any afterward."
           placeholder={'e.g.\n- Led the identity access review, cleaned up ~40 stale guest accounts\n- Cut the nightly sync from 2h to 20m\n- Ran the Q3 phishing simulation and the follow-up training'}
           extract={aiBragImport}
           previewRow={(it) => (
@@ -126,6 +126,16 @@ export default function BragFile({ embedded = false }: { embedded?: boolean } = 
             }
             refreshMine()
             return n
+          }}
+          csvFields={[
+            { key: 'title', label: 'Title', description: 'Short accomplishment title' },
+            { key: 'statement', label: 'Statement', description: 'The accomplishment text / description' },
+            { key: 'measurables', label: 'Measurables', description: 'Metrics, comma/semicolon-separated' },
+          ]}
+          fromCsvRow={(get) => {
+            const title = get('title')
+            if (!title) return null
+            return { title, statement: get('statement') || title, measurables: get('measurables').split(/[;,]/).map((s) => s.trim()).filter(Boolean) }
           }}
           onClose={() => setImporting(false)}
         />

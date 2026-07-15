@@ -73,6 +73,26 @@ export async function aiBragGenerate(conversation: string): Promise<{ title: str
   return { title: r.title ?? '', statement: r.statement ?? '', measurables: Array.isArray(r.measurables) ? r.measurables : [] }
 }
 
+/** One target field for a CSV import mapping. */
+export interface ImportField { key: string; label: string; description: string }
+
+/** Ask Claude to map spreadsheet columns → target fields. Returns { fieldKey: columnName },
+ *  filtered to real columns. */
+export async function aiMapColumns(ctx: {
+  columns: string[]
+  samples: Record<string, unknown>[]
+  fields: ImportField[]
+}): Promise<Record<string, string>> {
+  const r = await aiJson<{ mapping?: Record<string, string> }>('import-map', ctx)
+  const m = r.mapping ?? {}
+  const out: Record<string, string> = {}
+  for (const f of ctx.fields) {
+    const col = m[f.key]
+    if (col && ctx.columns.includes(col)) out[f.key] = col
+  }
+  return out
+}
+
 /** Extract brag-file accomplishments from pasted free text. */
 export interface BragImportItem { title: string; statement: string; measurables: string[] }
 export async function aiBragImport(text: string): Promise<BragImportItem[]> {

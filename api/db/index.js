@@ -3599,6 +3599,12 @@ Summary: ${j(ctx.summary)}`;
 Title: ${j(ctx.title)}
 Description: ${j(ctx.description)}
 Summary: ${j(ctx.summary)}`;
+    case 'import-map':
+      return `You are mapping spreadsheet columns to a target schema for a data import. Using the column names and the sample rows, pick which column best fills each target field. Respond with ONLY a JSON object — no prose, no markdown fences — {"mapping":{"<fieldKey>":"<exact column name from the list, or empty string if none fits>"}}. Use only column names from the provided list; leave a field empty when nothing matches. Never invent columns.
+
+Target fields: ${j(ctx.fields)}
+Columns: ${j(ctx.columns)}
+Sample rows: ${j(ctx.samples)}`;
     case 'brag-import':
       return `Extract every distinct accomplishment from the text below into brag-file entries (the text may be a list, an email, notes, or a review doc). Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<= 8 words","statement":"<1-3 sentence first-person, past-tense, results-oriented>","measurables":["<short metric>"]}]}. One entry per distinct accomplishment. Where a number is implied but not stated, use a bracketed placeholder like "[N]% faster" rather than inventing one. Ground everything ONLY in the text.
 
