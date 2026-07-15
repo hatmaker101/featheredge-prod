@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import PageHeader from '../../components/PageHeader'
 import SearchBox from '../../components/ui/SearchBox'
@@ -23,6 +23,20 @@ export default function IdentityGroups() {
   const [filter, setFilter] = useState<GroupsFilter>(DEFAULT_GROUPS_FILTER)
   const [syncing, setSyncing] = useState(false)
   const [busyId, setBusyId] = useState('')
+
+  // Restore scroll position when returning from a group's detail page (e.g.
+  // via "Back to groups"), instead of landing back at the top of the list.
+  useEffect(() => {
+    const key = 'fe-identity-groups-scrollY'
+    const saved = sessionStorage.getItem(key)
+    if (saved != null) {
+      sessionStorage.removeItem(key)
+      requestAnimationFrame(() => window.scrollTo(0, Number(saved)))
+    }
+    return () => {
+      sessionStorage.setItem(key, String(window.scrollY))
+    }
+  }, [])
 
   const gate = LoadGate()
   if (gate) return gate
