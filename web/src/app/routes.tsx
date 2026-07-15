@@ -88,6 +88,14 @@ export function normalizeLegacyHash() {
 // deep links (`#firewall/rules`) resolve on first load.
 normalizeLegacyHash()
 
+// Take scroll restoration away from the browser entirely. With HashRouter,
+// clicking a Link back to an already-visited hash pushes a *new* history
+// entry — the browser has no memory of a prior scroll position for it and
+// defaults to the top, which fights any page-level restore (e.g. Security
+// Groups "Back to groups") happening in the same tick. Pages that need
+// scroll restoration handle it themselves via sessionStorage.
+if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual'
+
 export const router = createHashRouter([
   // Shell-less route for the detached Magpie quick-capture window (window.open).
   // Static segment outranks `:product`, so it never resolves as a product page.
