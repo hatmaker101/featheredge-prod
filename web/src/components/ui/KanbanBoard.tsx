@@ -12,7 +12,13 @@ import { CSS } from '@dnd-kit/utilities'
  * consolidation seam). On drop it reports the target column AND that column's full
  * new ordered id list, so the caller can persist both status and order.
  */
-export interface KanbanColumn<C extends string> { id: C; label: string; accent?: string }
+export interface KanbanColumn<C extends string> {
+  id: C
+  label: string
+  accent?: string
+  /** Special-case column styling (e.g. Magpie's "Waiting on Me" lane). */
+  tint?: { bg?: string; border?: string; ink?: string; caption?: string }
+}
 
 export default function KanbanBoard<T extends { id: string }, C extends string>({
   columns, items, columnOf, orderOf, onMove, renderCard, columnMeta, renderColumnFooter,
@@ -98,18 +104,26 @@ export default function KanbanBoard<T extends { id: string }, C extends string>(
 
 function Column<T extends { id: string }, C extends string>({ col, items, renderCard, meta, footer }: { col: KanbanColumn<C>; items: T[]; renderCard: (i: T) => ReactNode; meta?: ReactNode; footer?: ReactNode }) {
   const { setNodeRef, isOver } = useDroppable({ id: col.id })
+  const tint = col.tint
   return (
     <div style={{ flex: '0 0 262px', minWidth: 262, display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px 8px' }}>
         {col.accent && <span style={{ width: 8, height: 8, borderRadius: 999, background: col.accent }} />}
-        <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 700, color: 'var(--hh-dark)' }}>{col.label}</span>
+        <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 700, color: tint?.ink ?? 'var(--hh-dark)' }}>{col.label}</span>
         <span style={{ flex: 1 }} />
         {meta ?? <span className="hh-badge hh-badge-neutral">{items.length}</span>}
       </div>
       <div
         ref={setNodeRef}
-        style={{ background: isOver ? 'var(--hh-frost-50)' : 'var(--surface-2)', border: '1px solid var(--hh-border-light)', borderRadius: 12, padding: 8, minHeight: 120, display: 'flex', flexDirection: 'column', gap: 8 }}
+        style={{
+          background: isOver ? 'var(--hh-frost-50)' : (tint?.bg ?? 'var(--surface-2)'),
+          border: `1px solid ${tint?.border ?? 'var(--hh-border-light)'}`,
+          borderTop: `3px solid ${col.accent ?? tint?.border ?? 'var(--hh-border)'}`,
+          borderRadius: 12, padding: 8, minHeight: 120, display: 'flex', flexDirection: 'column', gap: 8,
+          boxShadow: tint ? '0 4px 16px rgba(95,96,171,.14)' : undefined,
+        }}
       >
+        {tint?.caption && <div style={{ fontSize: 11, color: tint.ink ?? 'var(--hh-violet-ink)', lineHeight: 1.35, padding: '0 2px 2px' }}>{tint.caption}</div>}
         <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
           {items.map((i) => <SortableCard key={i.id} id={i.id}>{renderCard(i)}</SortableCard>)}
         </SortableContext>

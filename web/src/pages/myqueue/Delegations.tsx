@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Upload } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
@@ -188,8 +189,11 @@ export default function Delegations() {
 
   if (isError) return <div className="hh-state"><p>Couldn’t load delegations (temporary). Refresh to retry.</p></div>
 
-  const columns: KanbanColumn<DelegationStatus>[] = DELEGATION_STATUS_ORDER.map((s) => ({ id: s, label: DELEGATION_STATUS_LABEL[s], accent: STATUS_ACCENT[s] }))
-  const card = (d: Delegation, showStatus?: boolean) => <DelegationCard d={d} showStatus={showStatus} cfg={cfg} onOpen={() => setViewing(d.id)} />
+  const columns: KanbanColumn<DelegationStatus>[] = DELEGATION_STATUS_ORDER.map((s) => ({
+    id: s, label: DELEGATION_STATUS_LABEL[s], accent: STATUS_ACCENT[s],
+    ...(s === 'waiting_on_me' ? { tint: { bg: 'var(--hh-violet-50)', border: 'var(--hh-violet)', ink: 'var(--hh-violet-ink)', caption: "The ball's back in your court — decide, review, or unblock." } } : {}),
+  }))
+  const card = (d: Delegation, showStatus?: boolean) => <DelegationCard d={d} showStatus={showStatus} cfg={cfg} onOpen={() => setViewing(d.id)} onLogWin={() => logWin(d)} />
 
   const viewBtn = (v: View, label: string) => (
     <button className={`hh-btn hh-btn-sm ${view === v ? 'hh-btn-primary' : ''}`} onClick={() => setView(v)}>{label}</button>
@@ -203,7 +207,7 @@ export default function Delegations() {
         <AssigneePicker value={qaAssignee} onChange={(email, name) => { setQaAssignee(email); setQaAssigneeName(name) }} style={{ width: 'auto' }} />
         <input type="date" className="hh-input" style={{ width: 'auto' }} value={qaDue} onChange={(e) => setQaDue(e.target.value)} />
         <button className="hh-btn hh-btn-primary" onClick={create} disabled={!qaTitle.trim()}>Delegate</button>
-        <button className="hh-btn" onClick={() => setImporting(true)}>⬆ Import</button>
+        <button className="hh-btn" onClick={() => setImporting(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Upload size={14} strokeWidth={1.5} /> Import</button>
       </div>
 
       {/* View switcher + filters */}
