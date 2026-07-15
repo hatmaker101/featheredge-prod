@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { Inbox, Wrench, Feather, Trophy, AlertTriangle, X, type LucideIcon } from 'lucide-react'
 import TeamWorklist from './TeamWorklist'
@@ -441,10 +442,10 @@ export default function WorkQueue() {
         </>
       )}
 
-      {selected && (
+      {selected && createPortal(
         <>
-          <div onClick={() => setSel(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(30,40,55,.42)', backdropFilter: 'blur(1.5px)', zIndex: 60 }} />
-          <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 340, maxWidth: '92vw', background: 'var(--surface)', borderLeft: '1px solid var(--hh-border)', boxShadow: '-16px 0 40px rgba(30,40,55,.28)', padding: '24px 22px', zIndex: 61, overflowY: 'auto' }}>
+          <div onClick={() => setSel(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(30,40,55,.42)', backdropFilter: 'blur(1.5px)', zIndex: 210 }} />
+          <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 360, maxWidth: '92vw', background: 'var(--surface)', borderLeft: '1px solid var(--hh-border)', boxShadow: '-16px 0 40px rgba(30,40,55,.28)', padding: '24px 22px', zIndex: 211, overflowY: 'auto' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
               <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--hh-coral)' }}>Detail</span>
               <button onClick={() => setSel(null)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--hh-mid)', display: 'flex' }}><X size={18} strokeWidth={1.5} /></button>
@@ -469,7 +470,8 @@ export default function WorkQueue() {
             {(selected.assigned || '').toLowerCase() !== me && <button className="hh-btn" style={{ width: '100%', marginBottom: 8 }} onClick={() => assignItem(selected)}>Assign to me</button>}
             <button className="hh-btn" style={{ width: '100%', color: 'var(--hh-mint-ink)' }} onClick={() => resolveItem(selected)}>Mark resolved</button>
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </>
   )
