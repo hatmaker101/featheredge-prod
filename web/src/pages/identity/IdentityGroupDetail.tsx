@@ -326,6 +326,32 @@ export default function IdentityGroupDetail() {
               {g.isDynamic && g.membershipRule && (
                 <tr><td style={{ color: 'var(--hh-text-light)' }}>Rule</td><td className="mono" style={{ fontSize: 11 }}>{g.membershipRule.slice(0, 120)}</td></tr>
               )}
+              <tr>
+                <td style={{ color: 'var(--hh-text-light)' }}>Role Assigned</td>
+                <td>
+                  {g.roleAssignments && g.roleAssignments.length > 0 ? (
+                    <>
+                      <span className="hh-badge hh-badge-warning" style={{ fontSize: 10 }}>Yes</span>{' '}
+                      <span style={{ fontSize: 12 }}>{g.roleAssignments.join(', ')}</span>
+                    </>
+                  ) : (
+                    <span className="hh-badge hh-badge-neutral" style={{ fontSize: 10 }}>No</span>
+                  )}
+                </td>
+              </tr>
+              <tr>
+                <td style={{ color: 'var(--hh-text-light)' }}>Apps Assigned</td>
+                <td>
+                  {g.appAssignments && g.appAssignments.length > 0 ? (
+                    <>
+                      <span className="hh-badge hh-badge-warning" style={{ fontSize: 10 }}>Yes</span>{' '}
+                      <span style={{ fontSize: 12 }}>{g.appAssignments.join(', ')}</span>
+                    </>
+                  ) : (
+                    <span className="hh-badge hh-badge-neutral" style={{ fontSize: 10 }}>No</span>
+                  )}
+                </td>
+              </tr>
               <tr><td style={{ color: 'var(--hh-text-light)' }}>Created</td><td>{g.createdDateTime ? fmtDate(g.createdDateTime) : '—'}</td></tr>
               <tr><td style={{ color: 'var(--hh-text-light)' }}>Last Synced</td><td>{g.lastSyncedAt ? fmtDate(g.lastSyncedAt) : '—'}</td></tr>
             </tbody>

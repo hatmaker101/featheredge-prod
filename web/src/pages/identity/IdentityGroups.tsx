@@ -126,6 +126,8 @@ export default function IdentityGroups() {
                 <th>Contains</th>
                 <SortHeader col="memberCount" label="Members" sortCol={filter.sortCol} sortDir={filter.sortDir} onSort={sort} align="right" />
                 <SortHeader col="ownerCount" label="Owners" sortCol={filter.sortCol} sortDir={filter.sortDir} onSort={sort} align="right" />
+                <th>Role Assigned</th>
+                <th>Apps Assigned</th>
                 <SortHeader col="compliance" label="Compliance" sortCol={filter.sortCol} sortDir={filter.sortDir} onSort={sort} />
                 <th>Last Reviewed</th>
                 <th>Actions</th>
@@ -185,6 +187,20 @@ export default function IdentityGroups() {
                       )}
                     </td>
                     <td style={{ textAlign: 'right' }}>{g.ownerCount ?? (g.owners || []).length}</td>
+                    <td>
+                      {g.roleAssignments && g.roleAssignments.length > 0 ? (
+                        <span className="hh-badge hh-badge-warning">Yes</span>
+                      ) : (
+                        <span className="hh-badge hh-badge-neutral">No</span>
+                      )}
+                    </td>
+                    <td>
+                      {g.appAssignments && g.appAssignments.length > 0 ? (
+                        <span className="hh-badge hh-badge-warning">Yes</span>
+                      ) : (
+                        <span className="hh-badge hh-badge-neutral">No</span>
+                      )}
+                    </td>
                     <td>
                       <span className={`hh-badge ${complianceClass(comp)}`}>{comp}</span> <OutcomeBadge outcome={outcome} />
                     </td>

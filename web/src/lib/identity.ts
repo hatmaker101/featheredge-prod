@@ -53,6 +53,8 @@ export interface Group {
   compliance?: string
   lastReviewedAt?: string
   lastReviewedBy?: string
+  roleAssignments?: string[]
+  appAssignments?: string[]
 }
 
 export interface RoleAssignment {
@@ -871,13 +873,15 @@ export function exportGroupsCsv(scope: ExportScope, all: Group[], filtered: Grou
       g.memberCount ?? (g.members || []).length,
       g.ownerCount ?? (g.owners || []).length,
       Object.keys(g.memberStates || {}).length,
+      g.roleAssignments && g.roleAssignments.length > 0 ? 'Yes' : 'No',
+      g.appAssignments && g.appAssignments.length > 0 ? 'Yes' : 'No',
       g.compliance || 'Needs Review',
       lr ? fmtDate(lr) : '',
     ]
   })
   downloadCsv(
     'security-groups-review' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
-    ['Group', 'Security', 'M365', 'Members', 'Owners', 'Members Reviewed', 'Compliance', 'Last Reviewed'],
+    ['Group', 'Security', 'M365', 'Members', 'Owners', 'Members Reviewed', 'Role Assigned', 'Apps Assigned', 'Compliance', 'Last Reviewed'],
     rows,
   )
 }

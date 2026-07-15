@@ -353,6 +353,24 @@ async function fetchGraphGroups() {
     membersLoaded: false
   }));
 
+  // Enterprise-app (app role) assignments — one lightweight call per group.
+  // Batched (not per-group on-demand like members/owners) because the "Apps
+  // Assigned" column needs this for every group up front; batch size keeps
+  // it inside the sync window for typical tenant sizes.
+  const appBatchSize = 10;
+  for (let i = 0; i < groups.length; i += appBatchSize) {
+    const batch = groups.slice(i, i + appBatchSize);
+    await Promise.all(batch.map(async (g) => {
+      try {
+        const raw = await graphGetAllPages(token,
+          `https://graph.microsoft.com/v1.0/groups/${encodeURIComponent(g.groupId)}/appRoleAssignments?$select=resourceDisplayName&$top=999`);
+        g.appAssignments = [...new Set(raw.map(a => a.resourceDisplayName).filter(Boolean))];
+      } catch (e) {
+        errors.push({ field: 'appRoleAssignments', groupId: g.groupId, error: e.message });
+      }
+    }));
+  }
+
   return { groups, errors, syncedAt: new Date().toISOString() };
 }
 
@@ -4600,11 +4618,39 @@ async function autoSyncGroups(store, now, container) {
   let added = 0, updated = 0; const ids = new Set(incoming.map(g => g.groupId));
   for (const inc of incoming) {
     const ex = store.groups.find(g => g.groupId === inc.groupId);
-    if (ex) { Object.assign(ex, { displayName: inc.displayName, description: inc.description, mailNickname: inc.mailNickname, securityEnabled: inc.securityEnabled, isM365: inc.isM365, isDynamic: inc.isDynamic, membershipRule: inc.membershipRule, lastSyncedAt: now }); if (ex.compliance === 'Stale') ex.compliance = 'Needs Review'; updated++; }
+    if (ex) {
+      Object.assign(ex, {
+        displayName: inc.displayName, description: inc.description, mailNickname: inc.mailNickname,
+        securityEnabled: inc.securityEnabled, isM365: inc.isM365, isDynamic: inc.isDynamic,
+        membershipRule: inc.membershipRule, lastSyncedAt: now,
+        appAssignments: inc.appAssignments !== undefined ? inc.appAssignments : ex.appAssignments,
+      });
+      if (ex.compliance === 'Stale') ex.compliance = 'Needs Review';
+      updated++;
+    }
     else { store.groups.push({ ...inc, compliance: 'Needs Review', lastSyncedAt: now, createdAt: now }); added++; }
   }
   if (!incomplete) for (const g of store.groups) if (!ids.has(g.groupId) && g.compliance !== 'Stale') { g.compliance = 'Stale'; g.staleSince = now; }
   if (incomplete) await logSyncIncompleteServer(container, 'Identity', `Security groups (got ${incoming.length} of ~${prevCount})`, fetchErrors.length ? fetchErrors : [{ error: `Group count dropped ${prevCount}→${incoming.length}` }]);
+
+  // Flag groups directly assigned to an Entra ID directory role by reusing the
+  // role-membership blob the dirroles sync already populates — no extra Graph
+  // calls needed. May lag by up to a day if dirroles hasn't synced since a
+  // role/group change; acceptable for a daily compliance signal.
+  const roleMembersMap = (await loadStore(container, 'identity-roles-members')) || {};
+  const roleNameById = new Map((store.directoryRoles || []).map(r => [r.roleId, r.roleName]));
+  const roleNamesByGroup = new Map();
+  for (const [roleId, members] of Object.entries(roleMembersMap)) {
+    const roleName = roleNameById.get(roleId) || roleId;
+    for (const m of (Array.isArray(members) ? members : [])) {
+      if (m && m.type === 'Group' && m.id) {
+        if (!roleNamesByGroup.has(m.id)) roleNamesByGroup.set(m.id, new Set());
+        roleNamesByGroup.get(m.id).add(roleName);
+      }
+    }
+  }
+  for (const g of store.groups) g.roleAssignments = [...(roleNamesByGroup.get(g.groupId) || [])];
+
   store.syncHistory.push({ id: now + '-grp', runAt: now, triggeredBy: 'cron', total: incoming.length, added, updated, errors: fetchErrors.length, deferred: incomplete || undefined });
   await recordDriftServer(container, 'Identity', 'Group', diffServer(prevSnap, incoming, g => g.groupId, g => g.displayName || g.groupId));
   return { total: incoming.length, added, updated };
