@@ -26,18 +26,29 @@ export default function IdentityGroups() {
 
   // Restore scroll position when returning from a group's detail page (e.g.
   // via "Back to groups"), instead of landing back at the top of the list.
-  // The window itself never scrolls in this layout — the actual scrolling
-  // element is the <main class="hh-sidebar-content"> content area.
+  // Whether the window or the .hh-sidebar-content pane is the element that
+  // actually scrolls depends on content height, so cover both, and retry
+  // across a couple of frames in case rows aren't laid out yet on the first.
   useEffect(() => {
     const scroller = document.querySelector<HTMLElement>('.hh-sidebar-content')
     const key = 'fe-identity-groups-scrollY'
     const saved = sessionStorage.getItem(key)
     if (saved != null) {
       sessionStorage.removeItem(key)
-      if (scroller) requestAnimationFrame(() => { scroller.scrollTop = Number(saved) })
+      const y = Number(saved)
+      const restore = () => {
+        window.scrollTo(0, y)
+        if (scroller) scroller.scrollTop = y
+      }
+      restore()
+      requestAnimationFrame(() => {
+        restore()
+        requestAnimationFrame(restore)
+      })
     }
     return () => {
-      if (scroller) sessionStorage.setItem(key, String(scroller.scrollTop))
+      const elY = scroller ? scroller.scrollTop : 0
+      sessionStorage.setItem(key, String(elY > 0 ? elY : window.scrollY))
     }
   }, [])
 
