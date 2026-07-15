@@ -5,6 +5,7 @@ import { useCurrentUser } from '../../lib/auth'
 import { useOrgPeople } from '../../components/ui/AssigneePicker'
 import { aiDelegationImport } from '../../lib/ai'
 import { useDictation } from '../../lib/useDictation'
+import MagpieMark from './MagpieMark'
 import {
   saveDelegation, newDelegation, delegationFromImportRow, notifyDelegationsChanged, type Delegation,
 } from '../../lib/delegations'
@@ -118,7 +119,7 @@ export default function QuickCapture() {
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--surface-2, var(--surface))', padding: 16, gap: 12, boxSizing: 'border-box' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <img src="/assets/magpie-logo.png" alt="Magpie" width={48} style={{ flex: '0 0 auto', height: 'auto', objectFit: 'contain' }} />
+        <MagpieMark size={48} alt="Magpie" style={{ flex: '0 0 auto' }} />
         <div>
           <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 16, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.1 }}>Quick Capture</div>
           <div style={{ fontSize: 11, color: 'var(--hh-mid)' }}>Jot delegations — they land in Magpie</div>

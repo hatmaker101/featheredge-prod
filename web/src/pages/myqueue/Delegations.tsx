@@ -10,6 +10,7 @@ import AiImportModal from '../../components/ui/AiImportModal'
 import Modal from '../../components/ui/Modal'
 import DelegationCard from './DelegationCard'
 import DelegationDetailModal from './DelegationDetailModal'
+import MagpieMark from './MagpieMark'
 import { notifyAssignment } from '../../lib/org'
 import { addManualAccomplishment } from '../../lib/bragfile'
 import { aiDelegationImport, type DelegationImportItem } from '../../lib/ai'
@@ -193,6 +194,15 @@ export default function Delegations() {
 
   return (
     <div>
+      {/* Brand header */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 11, marginBottom: 14 }}>
+        <MagpieMark size={38} alt="Magpie" />
+        <div>
+          <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 19, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.05 }}>Magpie</div>
+          <div style={{ fontSize: 12, color: 'var(--hh-mid)' }}>Delegate work and follow it to done</div>
+        </div>
+      </div>
+
       {/* Quick-add */}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
         <input className="hh-input" style={{ flex: '2 1 240px', minWidth: 180 }} placeholder="Delegate something…" value={qaTitle} onChange={(e) => setQaTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') create() }} />
@@ -236,7 +246,7 @@ export default function Delegations() {
       {isPending ? (
         <div className="hh-state"><div className="hh-spinner" /><span>Loading Magpie…</span></div>
       ) : items.length === 0 ? (
-        <div className="hh-card"><div className="hh-state"><img src="/assets/magpie-logo.png" alt="" width={160} style={{ height: 'auto', marginBottom: 10 }} /><p>Nothing in Magpie yet. Delegate something above.</p></div></div>
+        <div className="hh-card"><div className="hh-state"><MagpieMark size={160} style={{ marginBottom: 10 }} /><p>Nothing in Magpie yet. Delegate something above.</p></div></div>
       ) : view === 'board' ? (
         <KanbanBoard
           columns={columns}

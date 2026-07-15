@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
-import { Inbox, Wrench, Feather, Trophy, AlertTriangle, X, type LucideIcon } from 'lucide-react'
+import { Inbox, Wrench, Trophy, AlertTriangle, X } from 'lucide-react'
+import MagpieMark from './MagpieMark'
 import TeamWorklist from './TeamWorklist'
 import Delegations from './Delegations'
 import BragFile from '../bragfile/BragFile'
@@ -163,7 +164,7 @@ export default function WorkQueue() {
   const tabPill = (n: number, label: string, bg: string, fg: string) => (
     <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999, background: bg, color: fg }}>{n} {label}</span>
   )
-  const wqTab = (id: typeof tab, Icon: LucideIcon, label: string, pill: React.ReactNode) => {
+  const wqTab = (id: typeof tab, icon: React.ReactNode, label: string, pill: React.ReactNode) => {
     const on = tab === id
     return (
       <button
@@ -176,16 +177,16 @@ export default function WorkQueue() {
           boxShadow: on ? 'inset 0 -2px 0 var(--hh-frost)' : 'none',
         }}
       >
-        <Icon size={16} strokeWidth={1.5} /> {label} {pill}
+        {icon} {label} {pill}
       </button>
     )
   }
   const tabBar = (
     <div style={{ display: 'inline-flex', gap: 6, padding: 6, background: 'var(--surface)', border: '1px solid var(--hh-border)', borderRadius: 14, boxShadow: 'var(--hh-shadow-sm)', marginBottom: 16, flexWrap: 'wrap' }}>
-      {wqTab('queue', Inbox, 'Triage', tabBreaching > 0 ? tabPill(tabBreaching, 'breaching', 'var(--hh-danger-bg)', 'var(--hh-danger-ink)') : items.length > 0 ? tabPill(items.length, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
-      {wqTab('worklist', Wrench, 'Tech Debt', tdOpen > 0 ? tabPill(tdOpen, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
-      {wqTab('delegations', Feather, 'Magpie', delOverdue > 0 ? tabPill(delOverdue, 'overdue', 'var(--hh-coral-100)', 'var(--hh-coral-ink)') : delOpen > 0 ? tabPill(delOpen, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
-      {wqTab('brag', Trophy, 'Brag File', bragNew > 0 ? tabPill(bragNew, 'new', 'var(--hh-mint-100)', 'var(--hh-mint-ink)') : null)}
+      {wqTab('queue', <Inbox size={16} strokeWidth={1.5} />, 'Triage', tabBreaching > 0 ? tabPill(tabBreaching, 'breaching', 'var(--hh-danger-bg)', 'var(--hh-danger-ink)') : items.length > 0 ? tabPill(items.length, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
+      {wqTab('worklist', <Wrench size={16} strokeWidth={1.5} />, 'Tech Debt', tdOpen > 0 ? tabPill(tdOpen, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
+      {wqTab('delegations', <MagpieMark size={22} />, 'Magpie', delOverdue > 0 ? tabPill(delOverdue, 'overdue', 'var(--hh-coral-100)', 'var(--hh-coral-ink)') : delOpen > 0 ? tabPill(delOpen, 'open', 'var(--surface-3)', 'var(--hh-mid)') : null)}
+      {wqTab('brag', <Trophy size={16} strokeWidth={1.5} />, 'Brag File', bragNew > 0 ? tabPill(bragNew, 'new', 'var(--hh-mint-100)', 'var(--hh-mint-ink)') : null)}
     </div>
   )
   const titleBlock = (

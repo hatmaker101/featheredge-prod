@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link2, Trophy } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import AssigneePicker from '../../components/ui/AssigneePicker'
+import MagpieMark from './MagpieMark'
 import {
   DELEGATION_PRIORITIES, DELEGATION_STATUS_ORDER, DELEGATION_STATUS_LABEL,
   type Delegation, type DelegationLink, type DelegationPriority, type DelegationStatus,
@@ -44,7 +45,7 @@ export default function DelegationDetailModal({
 
   return (
     <Modal
-      title="Delegation"
+      title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><MagpieMark size={22} alt="Magpie" /> Delegation</span>}
       onClose={onClose}
       maxWidth={720}
       actions={
