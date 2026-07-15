@@ -26,17 +26,20 @@ export default function IdentityGroups() {
 
   // Restore scroll position when returning from a group's detail page (e.g.
   // via "Back to groups"), instead of landing back at the top of the list.
-  // With 200+ rows, the page may not have grown to its full height within
-  // the first couple of frames — the browser clamps window.scrollTo to
-  // whatever height exists at that moment and never re-applies it once the
-  // rest of the rows finish rendering. Keep nudging until it actually lands
-  // (or give up after ~1s) instead of a fixed, frame-limited retry count.
+  // Saving on unmount was too late: by the time that cleanup ran, the
+  // browser had already clamped window.scrollY down to fit the much-shorter
+  // detail page replacing this one, so only ~240px ever got captured
+  // regardless of how far down the list we actually were. Save explicitly
+  // on click instead, before navigation starts.
+  const SCROLL_KEY = 'fe-identity-groups-scrollY'
+  const saveScrollForBack = () => {
+    sessionStorage.setItem(SCROLL_KEY, String(window.scrollY))
+  }
   useEffect(() => {
     const scroller = document.querySelector<HTMLElement>('.hh-sidebar-content')
-    const key = 'fe-identity-groups-scrollY'
-    const saved = sessionStorage.getItem(key)
+    const saved = sessionStorage.getItem(SCROLL_KEY)
     if (saved != null) {
-      sessionStorage.removeItem(key)
+      sessionStorage.removeItem(SCROLL_KEY)
       const y = Number(saved)
       let attempts = 0
       const tryRestore = () => {
@@ -46,10 +49,6 @@ export default function IdentityGroups() {
         if (attempts < 20 && Math.abs(window.scrollY - y) > 2) setTimeout(tryRestore, 50)
       }
       tryRestore()
-    }
-    return () => {
-      const elY = scroller ? scroller.scrollTop : 0
-      sessionStorage.setItem(key, String(elY > 0 ? elY : window.scrollY))
     }
   }, [])
 
@@ -186,7 +185,7 @@ export default function IdentityGroups() {
                 return (
                   <tr key={g.groupId}>
                     <td>
-                      <Link to={`/identity/group-detail/${g.groupId}`} style={{ fontWeight: 500 }}>
+                      <Link to={`/identity/group-detail/${g.groupId}`} style={{ fontWeight: 500 }} onClick={saveScrollForBack}>
                         {g.displayName}
                       </Link>
                       {g.description && <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>{g.description.slice(0, 80)}</div>}
@@ -251,7 +250,7 @@ export default function IdentityGroups() {
                       <button className="hh-btn hh-btn-sm" onClick={() => q.openReview('group', g.groupId)}>
                         Review
                       </button>{' '}
-                      <Link className="hh-btn hh-btn-sm" to={`/identity/group-detail/${g.groupId}`}>
+                      <Link className="hh-btn hh-btn-sm" to={`/identity/group-detail/${g.groupId}`} onClick={saveScrollForBack}>
                         Detail
                       </Link>
                     </td>
