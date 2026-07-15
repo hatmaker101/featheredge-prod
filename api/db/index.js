@@ -2626,7 +2626,7 @@ async function fetchDirectoryRoles() {
   const roleDefsById = new Map();
   try {
     const defs = await graphGetAllPages(token,
-      'https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions?$select=id,displayName,description,isPrivileged,templateId');
+      'https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions?$select=id,displayName,description,templateId');
     for (const d of defs) roleDefsById.set(d.id, d);
   } catch (e) {
     errors.push({ role: 'role definitions', error: e.message });
