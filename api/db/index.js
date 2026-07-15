@@ -2606,8 +2606,13 @@ async function fetchDirectoryRoles() {
   const exp = '$expand=principal,roleDefinition';
   // NOTE: assignmentType exists on roleAssignmentScheduleInstance but NOT on
   // roleEligibilityScheduleInstance — selecting it on eligibility 400s the call.
-  const selAssign = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime';
-  const selElig = '$select=id,principalId,roleDefinitionId,memberType,startDateTime,endDateTime';
+  // Graph silently drops $expand'd nav properties when $select is used
+  // without also naming them there — principal/roleDefinition must be in
+  // $select too, or every instance comes back with principal/roleDefinition
+  // undefined (no error, just empty — this is what was breaking group-held
+  // role detection).
+  const selAssign = '$select=id,principalId,roleDefinitionId,assignmentType,memberType,startDateTime,endDateTime,principal,roleDefinition';
+  const selElig = '$select=id,principalId,roleDefinitionId,memberType,startDateTime,endDateTime,principal,roleDefinition';
 
   async function listInstances(label, url) {
     try { return await graphGetAllPages(token, url); }
@@ -2620,7 +2625,7 @@ async function fetchDirectoryRoles() {
   // a permanently-assigned Global Administrator), so classic is the source of
   // truth; schedule instances only enrich the Permanent vs Activated label.
   const classic = await listInstances('active assignments',
-    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId,directoryScopeId&' + exp) || [];
+    'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?$select=id,principalId,roleDefinitionId,directoryScopeId,principal,roleDefinition&' + exp) || [];
   const sched = await listInstances('active schedule instances',
     'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?' + selAssign + '&' + exp) || [];
   const schedType = new Map();
