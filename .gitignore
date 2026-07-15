@@ -1,0 +1,3 @@
+
+# Root build output (SWA builds from web/dist, not here)
+/dist/
