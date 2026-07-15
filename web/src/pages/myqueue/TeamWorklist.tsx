@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Plus } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
@@ -60,6 +61,13 @@ const AREA_BADGE: Record<SubTaskArea, string> = {
   Other: 'hh-badge-neutral',
 }
 const subDone = (it: TechDebtItem) => (it.subtasks ?? []).filter((s) => s.done).length
+const quarterOf = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-Q${Math.floor(d.getMonth() / 3) + 1}` }
+/** Remaining estimated hours for an item (mid-estimate × unfinished fraction). */
+const hoursLeft = (it: TechDebtItem): number => {
+  if (it.status === 'Done' || it.estimateLow == null || it.estimateHigh == null) return 0
+  const mid = (it.estimateLow + it.estimateHigh) / 2
+  return mid * (1 - Math.min(100, Math.max(0, it.percentComplete)) / 100)
+}
 
 /** Distinct display names of everyone who worked an item (sessions + task completers). */
 const contributorNames = (it: TechDebtItem): string[] => {
@@ -508,7 +516,7 @@ export default function TeamWorklist() {
   return (
     <div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
-        <button className="hh-btn hh-btn-primary" onClick={() => setAdding(true)}>+ Add item</button>
+        <button className="hh-btn hh-btn-primary" onClick={() => setAdding(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Plus size={14} strokeWidth={1.5} /> New item</button>
         <input className="hh-input" style={{ flex: '1 1 220px', minWidth: 160 }} placeholder="Search tech debt…" value={search} onChange={(e) => setSearch(e.target.value)} />
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
           <input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} /> Mine only
@@ -518,6 +526,30 @@ export default function TeamWorklist() {
         </label>
         <button className="hh-btn" onClick={exportCsv} disabled={filtered.length === 0}>Export CSV</button>
       </div>
+
+      {!isPending && items.length > 0 && (() => {
+        const openN = items.filter((i) => i.status === 'Open').length
+        const inProg = items.filter((i) => i.status === 'In Progress').length
+        const critHigh = items.filter((i) => i.status !== 'Done' && (i.priority === 'Critical' || i.priority === 'High')).length
+        const hrsLeft = Math.round(items.reduce((n, i) => n + hoursLeft(i), 0))
+        const curQ = quarterOf(now())
+        const doneQ = items.filter((i) => i.status === 'Done' && i.closedAt && quarterOf(i.closedAt) === curQ).length
+        const kpi = (label: string, value: number, color: string, accent?: string) => (
+          <div className="hh-card" style={{ padding: '13px 15px', borderLeft: accent ? `3px solid ${accent}` : undefined }}>
+            <div style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10, fontWeight: 600, letterSpacing: 1, textTransform: 'uppercase', color: 'var(--hh-mid)' }}>{label}</div>
+            <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 26, fontWeight: 700, color, marginTop: 2 }}>{value}</div>
+          </div>
+        )
+        return (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, marginBottom: 16 }}>
+            {kpi('Open', openN, 'var(--hh-dark)')}
+            {kpi('Critical / high', critHigh, 'var(--hh-danger-ink)', 'var(--hh-danger)')}
+            {kpi('In progress', inProg, 'var(--hh-frost-ink)')}
+            {kpi('Est. hrs left', hrsLeft, 'var(--hh-dark)')}
+            {kpi('Done this Q', doneQ, 'var(--hh-mint-ink)')}
+          </div>
+        )
+      })()}
 
       {isPending ? (
         <div className="hh-state">
