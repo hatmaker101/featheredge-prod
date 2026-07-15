@@ -106,8 +106,8 @@ export default function QuickCapture() {
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--surface-2, var(--surface))', padding: 16, gap: 12, boxSizing: 'border-box' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ fontSize: 22 }}>🐦</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <img src="/assets/magpie-logo.png" alt="Magpie" width={40} height={40} style={{ flex: '0 0 auto', objectFit: 'contain', background: '#fff', borderRadius: 10, padding: 4, border: '1px solid var(--hh-border)' }} />
         <div>
           <div style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 16, fontWeight: 700, color: 'var(--hh-dark)', lineHeight: 1.1 }}>Quick Capture</div>
           <div style={{ fontSize: 11, color: 'var(--hh-mid)' }}>Jot delegations — they land in Magpie</div>
