@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus, CheckCircle2, Circle, Wrench, Sparkles, Trophy, Calendar } from 'lucide-react'
+import { Plus, CheckCircle2, Circle, Wrench, Sparkles, Trophy, Calendar, ChevronRight, ChevronDown } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useToast } from '../../components/ToastProvider'
@@ -437,7 +437,15 @@ export default function TeamWorklist() {
     const hasSubs = it.subtasks.length > 0
     return (
       <div key={it.id} className="hh-card" style={{ marginBottom: 10 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+          <button
+            onClick={() => setExpanded(open ? null : it.id)}
+            aria-label={open ? 'Collapse' : 'Expand'}
+            title={open ? 'Collapse' : 'Expand'}
+            style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--hh-mid)', padding: 0, marginTop: 1, display: 'flex', flexShrink: 0 }}
+          >
+            {open ? <ChevronDown size={18} strokeWidth={1.5} /> : <ChevronRight size={18} strokeWidth={1.5} />}
+          </button>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span className={`hh-badge ${PRIORITY_BADGE[it.priority]}`}>{it.priority}</span>
@@ -476,9 +484,6 @@ export default function TeamWorklist() {
             {!hasSubs && it.status === 'Done' && (
               <button className="hh-btn hh-btn-sm" onClick={() => reopen(it.id)}>↺ Reopen</button>
             )}
-            <button className="hh-btn hh-btn-sm" onClick={() => setExpanded(open ? null : it.id)}>
-              {open ? 'Hide' : hasSubs ? `Tasks (${subDone(it)}/${it.subtasks.length})` : 'Details'}
-            </button>
           </div>
         </div>
         {open && (
