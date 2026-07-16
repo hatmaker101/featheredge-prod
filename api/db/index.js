@@ -869,6 +869,45 @@ async function handleTechDebtNotify(context, req) {
   }
 }
 
+// Notify a user they were @-mentioned in a note. Emails them (+ posts to the
+// Teams channel if configured). Best-effort; only fires for org-directory
+// members (same guard as assignment — stops the org mailbox relaying to
+// arbitrary addresses).
+async function handleMentionNotify(context, req) {
+  try {
+    const b = req.body || {};
+    const to = String(b.to || '').trim().toLowerCase();
+    if (!to || !/^[^@\s]+@[^@\s]+$/.test(to)) { context.res = { status: 400, body: JSON.stringify({ error: 'valid recipient email required' }) }; return; }
+    const { container: nc, error: nErr } = getContainers();
+    if (nErr) { context.res = { status: 500, body: JSON.stringify({ error: nErr }) }; return; }
+    const orgDoc = await loadStore(nc, 'org-hierarchy');
+    if (!orgDoc || !orgDoc.names || !Object.prototype.hasOwnProperty.call(orgDoc.names, to)) {
+      context.res = { status: 403, body: JSON.stringify({ error: 'recipient not in org directory' }) }; return;
+    }
+    const itemTitle = String(b.itemTitle || '').slice(0, 200);
+    const snippet = String(b.snippet || '').slice(0, 500);
+    const byName = String(b.byName || '').slice(0, 120);
+    const baseUrl = process.env.FEATHEREDGE_BASE_URL || '';
+    const title = '💬 You were mentioned';
+    const lead = `${byName || 'Someone'} mentioned you in a note${itemTitle ? ` on “${itemTitle}”` : ''} in FeatherEdge.`;
+    const lines = [snippet ? `“${snippet}”` : null, 'Open the Work Queue to respond.'].filter(Boolean);
+    const out = { to };
+    if (process.env.REVIEW_DIGEST_FROM) {
+      try { out.email = await graphSendMail('🔔 ' + title, buildEntityAlertHtml(title, lead, lines, baseUrl, 'myqueue'), [to]); }
+      catch (e) { out.emailError = e.message; }
+    }
+    if (process.env.TEAMS_WORKFLOW_URL) {
+      try { out.teams = await postTeams(process.env.TEAMS_WORKFLOW_URL, buildEntityAlertCard(title, lead, [`Mentioned: ${to}`, ...lines], baseUrl, 'myqueue')); }
+      catch (e) { out.teamsError = e.message; }
+    }
+    if (!process.env.REVIEW_DIGEST_FROM && !process.env.TEAMS_WORKFLOW_URL) out.warning = 'No channel configured';
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sent: true, ...out }) };
+  } catch (e) {
+    context.log.error('mention-notify failed:', e.message);
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* ============================================================
    PURVIEW INFORMATION PROTECTION — published sensitivity labels.
    App-only via InformationProtectionPolicy.Read.All on the beta
@@ -5823,6 +5862,11 @@ module.exports = async function (context, req) {
       if (action === 'techdebt-notify') {
         if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'techdebt-notify requires POST' } }; return; }
         await handleTechDebtNotify(context, req);
+        return;
+      }
+      if (action === 'mention-notify') {
+        if ((req.method || 'GET').toUpperCase() !== 'POST') { context.res = { status: 405, body: { error: 'mention-notify requires POST' } }; return; }
+        await handleMentionNotify(context, req);
         return;
       }
       if (action === 'techdebt-completed') {

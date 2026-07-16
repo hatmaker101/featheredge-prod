@@ -40,6 +40,9 @@ export interface DelegationUpdate {
   byName: string
   content: string
   statusAt?: DelegationStatus
+  /** Emails of people @-mentioned in this note (resolved at write time). Drives
+   *  highlighting in the thread + the mention notification. */
+  mentions?: string[]
 }
 export interface DelegationLink { type: 'techdebt' | 'finding'; id: string; title: string; route: string }
 

@@ -1,8 +1,10 @@
-import { useState } from 'react'
-import { Link2, Trophy } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Link2, Trophy, Check } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import AssigneePicker from '../../components/ui/AssigneePicker'
+import MentionInput, { renderWithMentions } from '../../components/ui/MentionInput'
 import MagpieMark from './MagpieMark'
+import type { OrgPerson } from '../../lib/org'
 import {
   DELEGATION_PRIORITIES, DELEGATION_STATUS_ORDER, DELEGATION_STATUS_LABEL,
   type Delegation, type DelegationLink, type DelegationPriority, type DelegationStatus,
@@ -15,15 +17,16 @@ const STATUS_ACCENT: Record<DelegationStatus, string> = {
 }
 
 export default function DelegationDetailModal({
-  d, techDebtOptions, onPatch, onStatus, onSetAssignee, onSetLink, onAddUpdate, onLogWin, onDelete, onClose,
+  d, people, techDebtOptions, onPatch, onStatus, onSetAssignee, onSetLink, onAddUpdate, onLogWin, onDelete, onClose,
 }: {
   d: Delegation
+  people: OrgPerson[]
   techDebtOptions: { id: string; title: string }[]
-  onPatch: (patch: Partial<Delegation>) => void
+  onPatch: (patch: Partial<Delegation>) => void | Promise<boolean>
   onStatus: (next: DelegationStatus) => void
   onSetAssignee: (email: string, name: string) => void
   onSetLink: (link: DelegationLink | undefined) => void
-  onAddUpdate: (content: string) => void
+  onAddUpdate: (content: string, mentions: string[]) => void
   onLogWin: (outcome: string) => void
   onDelete: () => void
   onClose: () => void
@@ -32,14 +35,25 @@ export default function DelegationDetailModal({
   const [description, setDescription] = useState(d.description ?? '')
   const [outcome, setOutcome] = useState(d.outcome ?? '')
   const [tags, setTags] = useState((d.tags ?? []).join(', '))
-  const [note, setNote] = useState('')
+  // Save-button feedback: flip to a green "Saved" once the write lands.
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
 
-  const saveText = () => onPatch({
-    title: title.trim() || d.title,
-    description: description.trim(),
-    outcome: outcome.trim() || undefined,
-    tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
-  })
+  // email -> display name, for resolving stored mention emails when highlighting.
+  const nameByEmail = useMemo(() => new Map(people.map((p) => [p.email.toLowerCase(), p.name])), [people])
+
+  const saveText = async () => {
+    if (saveState === 'saving') return
+    setSaveState('saving')
+    const ok = await Promise.resolve(onPatch({
+      title: title.trim() || d.title,
+      description: description.trim(),
+      outcome: outcome.trim() || undefined,
+      tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
+    }))
+    if (ok === false) { setSaveState('idle'); return } // mutate reported failure — leave button neutral
+    setSaveState('saved')
+    setTimeout(() => setSaveState('idle'), 1800)
+  }
 
   const lbl: React.CSSProperties = { fontSize: 12, color: 'var(--hh-text-light)', display: 'flex', alignItems: 'center', gap: 5 }
 
@@ -53,7 +67,16 @@ export default function DelegationDetailModal({
           <button className="hh-btn hh-btn-danger" onClick={onDelete}>Delete</button>
           <span style={{ flex: 1 }} />
           <button className="hh-btn" onClick={onClose}>Close</button>
-          <button className="hh-btn hh-btn-primary" onClick={saveText}>Save changes</button>
+          <button
+            className={`hh-btn ${saveState === 'saved' ? '' : 'hh-btn-primary'}`}
+            onClick={saveText}
+            disabled={saveState === 'saving'}
+            style={saveState === 'saved'
+              ? { background: 'var(--hh-mint)', color: '#fff', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }
+              : { display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            {saveState === 'saved' ? <><Check size={14} strokeWidth={2.5} /> Saved</> : saveState === 'saving' ? 'Saving…' : 'Save changes'}
+          </button>
         </>
       }
     >
@@ -131,18 +154,24 @@ export default function DelegationDetailModal({
         <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>
           <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)', marginBottom: 8 }}>Updates</div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-            <input className="hh-input" placeholder="Log a progress note…" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && note.trim()) { onAddUpdate(note.trim()); setNote('') } }} />
-            <button className="hh-btn hh-btn-sm" onClick={() => { if (note.trim()) { onAddUpdate(note.trim()); setNote('') } }}>Add</button>
+            <MentionInput
+              people={people}
+              placeholder="Log a progress note… @mention to notify someone"
+              onSubmit={(content, mentions) => onAddUpdate(content, mentions)}
+            />
           </div>
           {d.updates.length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--hh-text-light)' }}>No updates yet.</div>
           ) : (
-            d.updates.map((u) => (
-              <div key={u.id} style={{ fontSize: 13, marginBottom: 8, paddingLeft: 8, borderLeft: '2px solid var(--hh-border)' }}>
-                <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{first(u.byName || u.by)} · {fmtDateTime(u.at)}{u.statusAt ? ` · ${DELEGATION_STATUS_LABEL[u.statusAt]}` : ''}</div>
-                <div>{u.content}</div>
-              </div>
-            ))
+            d.updates.map((u) => {
+              const names = (u.mentions ?? []).map((e) => nameByEmail.get(e.toLowerCase())).filter((n): n is string => !!n)
+              return (
+                <div key={u.id} style={{ fontSize: 13, marginBottom: 8, paddingLeft: 8, borderLeft: '2px solid var(--hh-border)' }}>
+                  <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{first(u.byName || u.by)} · {fmtDateTime(u.at)}{u.statusAt ? ` · ${DELEGATION_STATUS_LABEL[u.statusAt]}` : ''}</div>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{renderWithMentions(u.content, names)}</div>
+                </div>
+              )
+            })
           )}
         </div>
       </div>

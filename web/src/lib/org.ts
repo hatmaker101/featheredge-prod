@@ -45,6 +45,18 @@ export async function notifyAssignment(input: {
   await callAction('techdebt-notify', { body: input })
 }
 
+/** Notify a user they were @-mentioned in a note (email + Teams). Best-effort —
+ *  callers should not let a failure block the note save. `to` must be an org
+ *  member (server-enforced, same as assignment notifications). */
+export async function notifyMention(input: {
+  to: string
+  byName?: string
+  itemTitle: string
+  snippet: string
+}): Promise<void> {
+  await callAction('mention-notify', { body: input })
+}
+
 /** Post a congrats to the team channel when a tech-debt item is completed —
  *  names of everyone who worked on it, no percentages. Best-effort. */
 export async function notifyTechDebtCompleted(input: {

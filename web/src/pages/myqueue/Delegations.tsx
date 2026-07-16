@@ -11,7 +11,7 @@ import Modal from '../../components/ui/Modal'
 import DelegationCard from './DelegationCard'
 import DelegationDetailModal from './DelegationDetailModal'
 import MagpieMark from './MagpieMark'
-import { notifyAssignment } from '../../lib/org'
+import { notifyAssignment, notifyMention } from '../../lib/org'
 import { addManualAccomplishment } from '../../lib/bragfile'
 import { aiDelegationImport, type DelegationImportItem } from '../../lib/ai'
 import { useTechDebt } from '../../lib/techdebt'
@@ -149,8 +149,25 @@ export default function Delegations() {
     if (ok && email) notify(email, items.find((d) => d.id === id)?.title)
   }
   const setLink = (id: string, link: DelegationLink | undefined) => mutate(id, (d) => { d.link = link })
-  const addUpdate = (id: string, content: string) =>
-    mutate(id, (d) => d.updates.unshift({ id: genId(), at: now(), by: me, byName: myName, content, statusAt: d.status }))
+  const addUpdate = async (id: string, content: string, mentions: string[]) => {
+    const ok = await mutate(id, (d) => d.updates.unshift({
+      id: genId(), at: now(), by: me, byName: myName, content, statusAt: d.status,
+      mentions: mentions.length ? mentions : undefined,
+    }))
+    // Ping anyone @-mentioned (skip self) — best-effort, like assignment notifications.
+    if (ok && mentions.length) {
+      const title = items.find((d) => d.id === id)?.title ?? ''
+      for (const email of mentions) {
+        if (email.toLowerCase() !== meLower) {
+          notifyMention({ to: email, byName: myName, itemTitle: title, snippet: content }).catch(() => {})
+        }
+      }
+      // Notifications are best-effort (channel may be unconfigured) — state the
+      // fact (they were @mentioned), not a delivery guarantee.
+      const named = mentions.filter((e) => e.toLowerCase() !== meLower).length
+      if (named) toast(`Noted — @mentioned ${named} ${named === 1 ? 'person' : 'people'}`)
+    }
+  }
   const remove = (id: string) => {
     if (!confirm('Delete this delegation and its updates?')) return
     deleteDelegation(qc, id).then(() => setViewing(null)).catch(() => toast('Delete failed — try again'))
@@ -318,12 +335,13 @@ export default function Delegations() {
       {active && (
         <DelegationDetailModal
           d={active}
+          people={people}
           techDebtOptions={techDebtOptions}
           onPatch={(p) => patch(active.id, p)}
           onStatus={(s) => setStatus(active.id, s)}
           onSetAssignee={(email, name) => setAssignee(active.id, email, name)}
           onSetLink={(link) => setLink(active.id, link)}
-          onAddUpdate={(c) => addUpdate(active.id, c)}
+          onAddUpdate={(c, m) => addUpdate(active.id, c, m)}
           onLogWin={(outcomeText) => logWin(active, outcomeText)}
           onDelete={() => remove(active.id)}
           onClose={() => setViewing(null)}
