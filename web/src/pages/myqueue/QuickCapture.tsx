@@ -3,11 +3,11 @@ import { Send, Sparkles, Loader2, Mic } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
 import { useOrgPeople } from '../../components/ui/AssigneePicker'
-import { aiDelegationImport } from '../../lib/ai'
+import { aiDelegationImport, aiMagpieRefine } from '../../lib/ai'
 import { useDictation } from '../../lib/useDictation'
 import MagpieMark from './MagpieMark'
 import {
-  saveDelegation, newDelegation, delegationFromImportRow, notifyDelegationsChanged, type Delegation,
+  saveDelegation, newDelegation, delegationFromImportRow, resolveAssignee, notifyDelegationsChanged, type Delegation,
 } from '../../lib/delegations'
 
 /**
@@ -16,9 +16,13 @@ import {
  * and jot delegations into all day. Writes straight to the shared delegation
  * store — same-origin, so auth cookies + the AI endpoint carry over.
  *
- *  · Send now  — each non-empty line becomes one card, verbatim (no AI wait).
+ *  · Send now  — each non-empty line becomes one card. Claude first cleans up
+ *                each line (grammar/spelling, expands names to full directory
+ *                names) and assigns a called-out owner, but stays light: no
+ *                due/priority parsing. One line in → one card out.
  *  · Send all  — Claude parses the whole note into structured cards
- *                (assignee / due / priority), matched against the directory.
+ *                (assignee / due / priority), with the same cleanup + full-name
+ *                expansion folded in, matched against the directory.
  *
  * Captured items land unassigned-or-as-parsed in the "Assigned" lane; the user
  * triages them on the board. No assignment emails fire from here (matches the
@@ -72,15 +76,26 @@ export default function QuickCapture() {
     return { saved: cards.length, unsaved: [] }
   }
 
-  // Send now — split on newlines, one verbatim card per line.
+  // Send now — Claude cleans up each line (grammar/spelling + full names) and
+  // assigns a called-out owner, then one card per line. Light: no due/priority.
   const sendNow = async () => {
-    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
-    if (!lines.length || busy || userPending) return
+    const t = text.trim()
+    if (!t || busy || userPending) return
     setBusy('now'); setMsg(null)
+    let items
+    try { items = await aiMagpieRefine(t, people.map((p) => p.name)) }
+    catch { setMsg({ tone: 'warn', text: 'Couldn’t clean up — try again' }); setBusy(false); return }
+    if (!items.length) { setMsg({ tone: 'warn', text: 'Nothing to add — try again' }); setBusy(false); return }
     try {
-      const cards = lines.map((title, i) => newDelegation(me, myName, { title, sortOrder: Date.now() + i }))
+      const cards = items.map((it, i) => {
+        const who = resolveAssignee(it.assignee, people)
+        return newDelegation(me, myName, {
+          title: it.title, sortOrder: Date.now() + i,
+          assignee: who.email, assigneeName: who.email ? who.name : undefined,
+        })
+      })
       const { saved, unsaved } = await saveBatch(cards)
-      if (saved) { logRecent(lines.slice(0, saved)); notifyDelegationsChanged() }
+      if (saved) { logRecent(cards.slice(0, saved).map((c) => c.title)); notifyDelegationsChanged() }
       setText(unsaved.join('\n')) // keep only what didn't save → retry won't duplicate
       setMsg(unsaved.length
         ? { tone: 'warn', text: `Added ${saved} — ${unsaved.length} didn’t save, left in the box to retry` }
@@ -95,7 +110,7 @@ export default function QuickCapture() {
     if (!t || busy || userPending) return
     setBusy('ai'); setMsg(null)
     let rows
-    try { rows = await aiDelegationImport(t) }
+    try { rows = await aiDelegationImport(t, people.map((p) => p.name)) }
     catch { setMsg({ tone: 'warn', text: 'Couldn’t parse — try again or use “Send now”' }); setBusy(false); return }
     if (!rows.length) { setMsg({ tone: 'warn', text: 'Claude found no items — try “Send now”' }); setBusy(false); return }
     try {
@@ -168,7 +183,7 @@ export default function QuickCapture() {
       )}
 
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className="hh-btn hh-btn-primary" style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }} onClick={sendNow} disabled={disabled}>
+        <button className="hh-btn hh-btn-primary" style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }} onClick={sendNow} disabled={disabled} title="Claude cleans up each line (grammar, full names) and assigns a called-out owner — one card per line">
           {busy === 'now' ? <Loader2 size={14} style={{ animation: 'hh-spin 0.8s linear infinite' }} /> : <Send size={14} strokeWidth={1.75} />} Send now
         </button>
         <button className="hh-btn" style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }} onClick={sendAll} disabled={disabled} title="Claude splits the note into structured items">

@@ -3674,9 +3674,16 @@ Sample rows: ${j(ctx.samples)}`;
 
 Text:
 ${j(ctx.text)}`;
-    case 'delegation-import':
-      return `Extract every distinct delegated task from the text below (a list, an email, meeting notes, etc.). Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<short>","assignee":"<name or email exactly as written, else empty>","priority":"<urgent|high|medium|low|none>","dueDate":"<YYYY-MM-DD or empty>","checkInDate":"<YYYY-MM-DD or empty>","description":"<optional short context>","tags":["<optional>"]}]}. Default priority to "medium" when unclear. Only include a date the text actually specifies. Ground everything ONLY in the text.
+    case 'magpie-refine':
+      return `Clean up a quick-capture note for a task board. Treat EACH non-empty line of the note as exactly one task — never split a line into multiple tasks or merge lines together, and keep the same number and order of tasks as there are non-empty lines. For each line: fix grammar, spelling, and punctuation while preserving the original meaning and intent; expand any person's name to their full name from the roster when there is a clear match (e.g. "Wes" -> "Wesley Hatmaker"); and if the line explicitly calls out a person to own or do the task, set that person's full name (from the roster) as the assignee. Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<cleaned task text>","assignee":"<full name from the roster, else empty>"}]}. Ground everything ONLY in the note.
 
+Roster: ${j(ctx.people)}
+Note:
+${j(ctx.text)}`;
+    case 'delegation-import':
+      return `Extract every distinct delegated task from the text below (a list, an email, meeting notes, etc.). Fix grammar, spelling, and punctuation in each task while preserving the original meaning, and expand any person's name to their full name from the roster when there is a clear match (e.g. "Wes" -> "Wesley Hatmaker") — including in the assignee. Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<short>","assignee":"<full name from the roster (or email) exactly matching a roster entry, else empty>","priority":"<urgent|high|medium|low|none>","dueDate":"<YYYY-MM-DD or empty>","checkInDate":"<YYYY-MM-DD or empty>","description":"<optional short context>","tags":["<optional>"]}]}. Default priority to "medium" when unclear. Only include a date the text actually specifies. Ground everything ONLY in the text.
+
+Roster: ${j(ctx.people)}
 Text:
 ${j(ctx.text)}`;
     case 'brag-generate':
@@ -3711,7 +3718,7 @@ async function handleAiAssist(context, req) {
   const body = req.body || {};
   const prompt = _aiPrompt(body.task, body.context);
   if (!prompt) { context.res = { status: 400, body: JSON.stringify({ error: 'Unknown or missing task' }) }; return; }
-  const maxTokens = (body.task === 'brag-import' || body.task === 'delegation-import') ? 2000
+  const maxTokens = (body.task === 'brag-import' || body.task === 'delegation-import' || body.task === 'magpie-refine') ? 2000
     : (body.task === 'exec-summary' || body.task === 'techdebt-subtasks' || body.task === 'techdebt-subtask-hours') ? 900
     : 600;
   const r = await callClaude(prompt, maxTokens);

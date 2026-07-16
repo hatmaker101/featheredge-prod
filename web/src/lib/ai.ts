@@ -113,8 +113,8 @@ export interface DelegationImportItem {
   description?: string
   tags?: string[]
 }
-export async function aiDelegationImport(text: string): Promise<DelegationImportItem[]> {
-  const r = await aiJson<{ items?: DelegationImportItem[] }>('delegation-import', { text })
+export async function aiDelegationImport(text: string, people: string[] = []): Promise<DelegationImportItem[]> {
+  const r = await aiJson<{ items?: DelegationImportItem[] }>('delegation-import', { text, people })
   return (r.items ?? [])
     .filter((x) => x && x.title)
     .map((x) => ({
@@ -126,6 +126,18 @@ export async function aiDelegationImport(text: string): Promise<DelegationImport
       description: x.description ? String(x.description) : undefined,
       tags: Array.isArray(x.tags) ? x.tags.map(String) : undefined,
     }))
+}
+
+/** One task from the Magpie quick-capture cleanup pass: title with grammar/
+ *  spelling corrected + names expanded to full directory names, plus the
+ *  called-out owner (full name) if one was named. Caller resolves the assignee
+ *  against the org directory. Preserves one item per input line. */
+export interface MagpieRefineItem { title: string; assignee?: string }
+export async function aiMagpieRefine(text: string, people: string[]): Promise<MagpieRefineItem[]> {
+  const r = await aiJson<{ items?: { title?: string; assignee?: string }[] }>('magpie-refine', { text, people })
+  return (r.items ?? [])
+    .filter((x) => x && x.title)
+    .map((x) => ({ title: String(x.title), assignee: x.assignee ? String(x.assignee) : undefined }))
 }
 
 /** Suggest a risk-based priority for a debt item. */
