@@ -72,6 +72,18 @@ export default function Delegations() {
     return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]))
   }, [items])
   const presentTags = useMemo(() => [...new Set(items.flatMap((d) => d.tags))].sort(), [items])
+  // Resolve mention emails → display names for the card-level @-mention chip.
+  const nameByEmail = useMemo(() => new Map(people.map((p) => [p.email.toLowerCase(), p.name])), [people])
+  // Distinct people @-mentioned across a card's whole update thread (newest first).
+  const mentionedNamesFor = (d: Delegation): string[] => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const u of d.updates) for (const e of u.mentions ?? []) {
+      const key = e.toLowerCase()
+      if (!seen.has(key)) { seen.add(key); out.push(nameByEmail.get(key) ?? e) }
+    }
+    return out
+  }
 
   const filtered = useMemo(() => items.filter((d) => {
     if (mineFilter && d.assignee?.toLowerCase() !== meLower && d.createdBy.toLowerCase() !== meLower) return false
@@ -203,7 +215,7 @@ export default function Delegations() {
     id: s, label: DELEGATION_STATUS_LABEL[s], accent: STATUS_ACCENT[s],
     ...(s === 'waiting_on_me' ? { tint: { bg: 'var(--hh-violet-50)', border: 'var(--hh-violet)', ink: 'var(--hh-violet-ink)', caption: "The ball's back in your court — decide, review, or unblock." } } : {}),
   }))
-  const card = (d: Delegation, showStatus?: boolean) => <DelegationCard d={d} showStatus={showStatus} cfg={cfg} onOpen={() => setViewing(d.id)} onLogWin={() => logWin(d)} />
+  const card = (d: Delegation, showStatus?: boolean) => <DelegationCard d={d} showStatus={showStatus} cfg={cfg} mentionedNames={mentionedNamesFor(d)} onOpen={() => setViewing(d.id)} onLogWin={() => logWin(d)} />
 
   const viewBtn = (v: View, label: string) => (
     <button className={`hh-btn hh-btn-sm ${view === v ? 'hh-btn-primary' : ''}`} onClick={() => setView(v)}>{label}</button>
