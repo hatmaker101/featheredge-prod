@@ -5,6 +5,7 @@ import { useCurrentUser } from '../lib/auth'
 import { useDarkMode } from '../lib/theme'
 import FEVault from './FEVault'
 import ErrorBoundary from '../components/ErrorBoundary'
+import NotificationBell from '../components/ui/NotificationBell'
 
 /** Fallback shown while a lazily-loaded route chunk downloads. */
 function PageLoading() {
@@ -52,6 +53,7 @@ export default function AppShell() {
           <span className="hh-header-title">FeatherEdge</span>
         </div>
         <div className="hh-header-right">
+          <NotificationBell />
           <button
             className="hh-header-darktoggle"
             onClick={toggleDark}

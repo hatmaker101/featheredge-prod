@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Inbox, Wrench, Feather, Trophy, AlertTriangle, X } from 'lucide-react'
 import TeamWorklist from './TeamWorklist'
 import Delegations from './Delegations'
@@ -114,7 +114,11 @@ export default function WorkQueue() {
   const { data: user } = useCurrentUser()
   const toast = useToast()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'queue' | 'worklist' | 'delegations' | 'brag'>('queue')
+  const [searchParams] = useSearchParams()
+  const [tab, setTab] = useState<'queue' | 'worklist' | 'delegations' | 'brag'>(() => (searchParams.get('open') ? 'delegations' : 'queue'))
+  // Bell deep-link (?open=<delegationId>) lands on the Magpie tab; Delegations
+  // reads the same param to open the card.
+  useEffect(() => { if (searchParams.get('open')) setTab('delegations') }, [searchParams])
   const [scope, setScope] = useState<Scope>('smart')
   const [productFilter, setProductFilter] = useState('')
   const [slaFilter, setSlaFilter] = useState('')

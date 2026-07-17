@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Upload, ExternalLink } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCurrentUser } from '../../lib/auth'
@@ -64,6 +65,19 @@ export default function Delegations() {
 
   const techDebtOptions = useMemo(() => techDebt.map((t) => ({ id: t.id, title: t.title })), [techDebt])
   const active = viewing ? items.find((d) => d.id === viewing) ?? null : null
+
+  // Open a specific card when deep-linked from the mention bell (?open=<id>),
+  // then strip the param so it doesn't re-open after the user closes the modal.
+  // Wait for the list to load before acting; once loaded, always clear the param
+  // (even if the id is gone — e.g. the delegation was deleted) so it can't get
+  // stuck pinning the Magpie tab on every visit.
+  const [searchParams, setSearchParams] = useSearchParams()
+  useEffect(() => {
+    const openId = searchParams.get('open')
+    if (!openId || isPending) return
+    if (items.some((d) => d.id === openId)) setViewing(openId)
+    setSearchParams((p) => { p.delete('open'); return p }, { replace: true })
+  }, [searchParams, items, isPending, setSearchParams])
 
   // Distinct assignees + tags present, for the filter dropdowns.
   const presentAssignees = useMemo(() => {
