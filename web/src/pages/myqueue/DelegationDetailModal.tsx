@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react'
-import { Link2, Trophy, Check } from 'lucide-react'
+import { Link2, Trophy, Check, Sparkles, Loader2, X } from 'lucide-react'
 import Modal from '../../components/ui/Modal'
 import AssigneePicker from '../../components/ui/AssigneePicker'
 import MentionInput, { renderWithMentions } from '../../components/ui/MentionInput'
 import MagpieMark from './MagpieMark'
 import type { OrgPerson } from '../../lib/org'
+import { aiDelegationSubtasks } from '../../lib/ai'
+import { genId } from '../../lib/util'
 import {
   DELEGATION_PRIORITIES, DELEGATION_STATUS_ORDER, DELEGATION_STATUS_LABEL,
-  type Delegation, type DelegationLink, type DelegationPriority, type DelegationStatus,
+  type Delegation, type DelegationLink, type DelegationPriority, type DelegationStatus, type DelegationSubtask,
 } from '../../lib/delegations'
 
 const fmtDateTime = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '')
@@ -17,7 +19,7 @@ const STATUS_ACCENT: Record<DelegationStatus, string> = {
 }
 
 export default function DelegationDetailModal({
-  d, people, techDebtOptions, onPatch, onStatus, onSetAssignee, onSetLink, onAddUpdate, onLogWin, onDelete, onClose,
+  d, people, techDebtOptions, onPatch, onStatus, onSetAssignee, onSetLink, onSetSubtasks, onAddUpdate, onLogWin, onDelete, onClose,
 }: {
   d: Delegation
   people: OrgPerson[]
@@ -26,6 +28,7 @@ export default function DelegationDetailModal({
   onStatus: (next: DelegationStatus) => void
   onSetAssignee: (email: string, name: string) => void
   onSetLink: (link: DelegationLink | undefined) => void
+  onSetSubtasks: (update: (prev: DelegationSubtask[]) => DelegationSubtask[]) => void
   onAddUpdate: (content: string, mentions: string[]) => void
   onLogWin: (outcome: string) => void
   onDelete: () => void
@@ -37,6 +40,26 @@ export default function DelegationDetailModal({
   const [tags, setTags] = useState((d.tags ?? []).join(', '))
   // Save-button feedback: flip to a green "Saved" once the write lands.
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  // Subtask checklist (persists immediately via onSetSubtasks, like status/assignee).
+  const [newSub, setNewSub] = useState('')
+  const [subBusy, setSubBusy] = useState(false)
+  const [subErr, setSubErr] = useState(false)
+  const subDone = d.subtasks.filter((s) => s.done).length
+  // Pass updater fns so concurrent edits merge on the freshest array (see mutate).
+  const toggleSub = (id: string) => onSetSubtasks((prev) => prev.map((s) => (s.id === id ? { ...s, done: !s.done } : s)))
+  const removeSub = (id: string) => onSetSubtasks((prev) => prev.filter((s) => s.id !== id))
+  const addSub = () => { const t = newSub.trim(); if (!t) return; onSetSubtasks((prev) => [...prev, { id: genId(), title: t, done: false }]); setNewSub('') }
+  const suggestSubs = async () => {
+    setSubBusy(true); setSubErr(false)
+    try {
+      const titles = await aiDelegationSubtasks({ title: d.title, description: d.description })
+      onSetSubtasks((prev) => {
+        const have = new Set(prev.map((s) => s.title.toLowerCase()))
+        const add = titles.filter((t) => !have.has(t.toLowerCase())).map((t) => ({ id: genId(), title: t, done: false }))
+        return add.length ? [...prev, ...add] : prev
+      })
+    } catch { setSubErr(true) } finally { setSubBusy(false) }
+  }
 
   // email -> display name, for resolving stored mention emails when highlighting.
   const nameByEmail = useMemo(() => new Map(people.map((p) => [p.email.toLowerCase(), p.name])), [people])
@@ -149,6 +172,37 @@ export default function DelegationDetailModal({
             <button className="hh-btn" style={{ alignSelf: 'flex-start', background: 'var(--hh-mint)', color: '#fff', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => onLogWin(outcome.trim())}><Trophy size={14} strokeWidth={1.5} /> Log as a Win</button>
           </div>
         )}
+
+        {/* Subtasks — a simple checklist with an AI suggester */}
+        <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--hh-mid)' }}>
+              Subtasks{d.subtasks.length > 0 ? ` · ${subDone}/${d.subtasks.length}` : ''}
+            </div>
+            <span style={{ flex: 1 }} />
+            <button className="hh-btn hh-btn-sm" onClick={suggestSubs} disabled={subBusy} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} title="Let Claude suggest the steps">
+              {subBusy ? <Loader2 size={13} style={{ animation: 'hh-spin 0.8s linear infinite' }} /> : <Sparkles size={13} strokeWidth={1.75} />} AI Suggest
+            </button>
+          </div>
+          {subErr && <div style={{ fontSize: 11.5, color: 'var(--hh-amber, #b45309)', marginBottom: 6 }}>Couldn’t suggest subtasks — try again.</div>}
+          {d.subtasks.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 8 }}>
+              {d.subtasks.map((s) => (
+                <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                  <input type="checkbox" checked={s.done} onChange={() => toggleSub(s.id)} style={{ cursor: 'pointer' }} />
+                  <span style={{ flex: 1, textDecoration: s.done ? 'line-through' : 'none', color: s.done ? 'var(--hh-text-light)' : 'var(--hh-dark)' }}>{s.title}</span>
+                  <button aria-label="Delete subtask" onClick={() => removeSub(s.id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', display: 'inline-flex', color: 'var(--hh-mid)', padding: 2 }}>
+                    <X size={13} strokeWidth={2} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input className="hh-input" placeholder="Add a subtask…" value={newSub} onChange={(e) => setNewSub(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addSub() }} />
+            <button className="hh-btn hh-btn-sm" onClick={addSub} disabled={!newSub.trim()}>Add</button>
+          </div>
+        </div>
 
         {/* Update thread */}
         <div style={{ borderTop: '1px solid var(--hh-border-light)', paddingTop: 10 }}>

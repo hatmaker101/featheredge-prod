@@ -140,6 +140,13 @@ export async function aiMagpieRefine(text: string, people: string[]): Promise<Ma
     .map((x) => ({ title: String(x.title), assignee: x.assignee ? String(x.assignee) : undefined }))
 }
 
+/** Simple AI checklist for a Magpie delegation — a few concrete step titles
+ *  (no effort weighting, unlike the tech-debt subtask breakdown). */
+export async function aiDelegationSubtasks(ctx: { title: string; description?: string }): Promise<string[]> {
+  const r = await aiJson<{ subtasks?: string[] }>('delegation-subtasks', ctx)
+  return Array.isArray(r.subtasks) ? r.subtasks.map((s) => String(s)).filter(Boolean) : []
+}
+
 /** Suggest a risk-based priority for a debt item. */
 export function aiPriority(ctx: {
   title: string

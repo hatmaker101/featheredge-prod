@@ -3719,6 +3719,11 @@ ${j(ctx.text)}`;
 Roster: ${j(ctx.people)}
 Note:
 ${j(ctx.text)}`;
+    case 'delegation-subtasks':
+      return `Break the delegated task below into a short, practical checklist of the concrete steps needed to finish it. Keep it simple: 3-6 short imperative items, no numbering, no sub-steps, no preamble. Respond with ONLY a JSON object — no prose, no markdown fences — {"subtasks":["<step>", ...]}. Ground everything in the task.
+
+Title: ${j(ctx.title)}
+Description: ${j(ctx.description)}`;
     case 'delegation-import':
       return `Extract every distinct delegated task from the text below (a list, an email, meeting notes, etc.). Fix grammar, spelling, and punctuation in each task while preserving the original meaning, and expand any person's name to their full name from the roster when there is a clear match (e.g. "Wes" -> "Wesley Hatmaker") — including in the assignee. Respond with ONLY a JSON object — no prose, no markdown fences — {"items":[{"title":"<short>","assignee":"<full name from the roster (or email) exactly matching a roster entry, else empty>","priority":"<urgent|high|medium|low|none>","dueDate":"<YYYY-MM-DD or empty>","checkInDate":"<YYYY-MM-DD or empty>","description":"<optional short context>","tags":["<optional>"]}]}. Default priority to "medium" when unclear. Only include a date the text actually specifies. Ground everything ONLY in the text.
 

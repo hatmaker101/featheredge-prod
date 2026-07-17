@@ -1,4 +1,4 @@
-import { Calendar, Bell, Flame, MessageSquare, Link2, Trophy, AtSign } from 'lucide-react'
+import { Calendar, Bell, Flame, MessageSquare, Link2, Trophy, AtSign, X } from 'lucide-react'
 import Avatar, { initials } from '../../components/ui/Avatar'
 import {
   DELEGATION_PRIORITY_BADGE, DELEGATION_STATUS_BADGE, DELEGATION_STATUS_LABEL,
@@ -13,7 +13,7 @@ const first = (name?: string) => (name || '').split(/\s+/)[0]
  *  card's update thread (resolved by the parent, which holds the directory);
  *  they surface as a red "@" + initials chip so a mention is visible without
  *  opening the card. */
-export default function DelegationCard({ d, onOpen, showStatus, cfg, onLogWin, mentionedNames }: { d: Delegation; onOpen: () => void; showStatus?: boolean; cfg?: MagpieConfig; onLogWin?: () => void; mentionedNames?: string[] }) {
+export default function DelegationCard({ d, onOpen, showStatus, cfg, onLogWin, mentionedNames, onClearMentions }: { d: Delegation; onOpen: () => void; showStatus?: boolean; cfg?: MagpieConfig; onLogWin?: () => void; mentionedNames?: string[]; onClearMentions?: () => void }) {
   const overdue = delegationOverdue(d)
   const ageDays = cfg && d.status !== 'done' ? daysInStage(d) : 0
   const ageTier = cfg ? agingTier(d, cfg) : 'none'
@@ -40,6 +40,17 @@ export default function DelegationCard({ d, onOpen, showStatus, cfg, onLogWin, m
         {mentionedNames && mentionedNames.length > 0 && (
           <span style={{ ...meta, color: 'var(--hh-danger-ink)', fontWeight: 700 }} title={`Mentioned: ${mentionedNames.join(', ')}`}>
             <AtSign size={12} strokeWidth={2.25} />{mentionedNames.map((n) => initials(n)).join(' ')}
+            {onClearMentions && (
+              <span
+                role="button"
+                aria-label="Clear mention flag"
+                title="Mark mentions handled"
+                onClick={(e) => { e.stopPropagation(); onClearMentions() }}
+                style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 1, opacity: 0.7 }}
+              >
+                <X size={11} strokeWidth={2.5} />
+              </span>
+            )}
           </span>
         )}
         {d.link && <span style={meta}><Link2 size={12} strokeWidth={1.5} /> {d.link.title}</span>}

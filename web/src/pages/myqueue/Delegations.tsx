@@ -16,12 +16,14 @@ import { notifyAssignment, notifyMention } from '../../lib/org'
 import { addManualAccomplishment } from '../../lib/bragfile'
 import { aiDelegationImport, type DelegationImportItem } from '../../lib/ai'
 import { useTechDebt } from '../../lib/techdebt'
+import { useClearedCardMentions } from '../../lib/mentions'
+import { recordsKey } from '../../lib/hooks'
 import {
-  applyStatusChange, deleteDelegation, delegationByUrgency, delegationFromImportRow, delegationOverdue,
-  needsFollowUp, newDelegation, normalizeDelegationPriority, orderBetween, parseLocalDate, resolveAssignee, saveDelegation,
-  useDelegations, useMagpieConfig,
+  applyStatusChange, deleteDelegation, delegationByUrgency, delegationDocId, delegationFromImportRow, delegationOverdue,
+  needsFollowUp, newDelegation, normalizeDelegation, normalizeDelegationPriority, orderBetween, parseLocalDate, resolveAssignee, saveDelegation,
+  useDelegations, useMagpieConfig, DELEGATION_TYPE,
   DELEGATION_PRIORITIES, DELEGATION_STATUS_LABEL, DELEGATION_STATUS_ORDER,
-  type Delegation, type DelegationLink, type DelegationStatus, type MagpieConfig,
+  type Delegation, type DelegationDoc, type DelegationLink, type DelegationStatus, type DelegationSubtask, type MagpieConfig,
 } from '../../lib/delegations'
 
 type View = 'board' | 'person' | 'followups' | 'timeline'
@@ -47,6 +49,7 @@ export default function Delegations() {
   const myName = user?.name ?? me
 
   const { config: cfg, save: saveCfg } = useMagpieConfig()
+  const { clearedAt: mentionsClearedAt, clear: clearCardMentions } = useClearedCardMentions()
 
   const [view, setView] = useState<View>('board')
   const [viewing, setViewing] = useState<string | null>(null)
@@ -88,13 +91,18 @@ export default function Delegations() {
   const presentTags = useMemo(() => [...new Set(items.flatMap((d) => d.tags))].sort(), [items])
   // Resolve mention emails → display names for the card-level @-mention chip.
   const nameByEmail = useMemo(() => new Map(people.map((p) => [p.email.toLowerCase(), p.name])), [people])
-  // Distinct people @-mentioned across a card's whole update thread (newest first).
+  // Distinct people @-mentioned across a card's thread (newest first), ignoring
+  // notes older than the card's "mentions cleared" mark so a handled flag stays down.
   const mentionedNamesFor = (d: Delegation): string[] => {
+    const clr = mentionsClearedAt(d.id) // per-user dismissal (localStorage), not shared record state
     const seen = new Set<string>()
     const out: string[] = []
-    for (const u of d.updates) for (const e of u.mentions ?? []) {
-      const key = e.toLowerCase()
-      if (!seen.has(key)) { seen.add(key); out.push(nameByEmail.get(key) ?? e) }
+    for (const u of d.updates) {
+      if (clr && Date.parse(u.at) <= clr) continue
+      for (const e of u.mentions ?? []) {
+        const key = e.toLowerCase()
+        if (!seen.has(key)) { seen.add(key); out.push(nameByEmail.get(key) ?? e) }
+      }
     }
     return out
   }
@@ -124,7 +132,11 @@ export default function Delegations() {
 
   // Apply a mutator to one delegation and persist (optimistic). Returns success.
   const mutate = async (id: string, fn: (d: Delegation) => void): Promise<boolean> => {
-    const cur = items.find((d) => d.id === id)
+    // Read the freshest copy from the query cache (not the render-time `items`
+    // closure) so back-to-back edits — e.g. checking several subtasks quickly, or
+    // an AI-suggest that lands after a manual add — don't clobber each other.
+    const doc = qc.getQueryData<DelegationDoc[]>(recordsKey(DELEGATION_TYPE))?.find((x) => x.id === delegationDocId(id))
+    const cur = doc ? normalizeDelegation(doc.item) : items.find((d) => d.id === id)
     if (!cur) return false
     const next = structuredClone(cur)
     fn(next)
@@ -171,10 +183,20 @@ export default function Delegations() {
 
   const patch = (id: string, p: Partial<Delegation>) => mutate(id, (d) => Object.assign(d, p))
   const setAssignee = async (id: string, email: string, name: string) => {
-    const ok = await mutate(id, (d) => { d.assignee = email || undefined; d.assigneeName = email ? name : undefined })
+    const ok = await mutate(id, (d) => {
+      const changed = (d.assignee ?? '').toLowerCase() !== (email ?? '').toLowerCase()
+      d.assignee = email || undefined
+      d.assigneeName = email ? name : undefined
+      // Stamp assigner + time only on a real (re)assignment → drives the bell,
+      // attributed to me (the actor), and lets the bell skip a self-assignment.
+      if (email && changed) { d.assignedAt = now(); d.assignedBy = me; d.assignedByName = myName }
+      if (!email) { d.assignedAt = undefined; d.assignedBy = undefined; d.assignedByName = undefined }
+    })
     if (ok && email) notify(email, items.find((d) => d.id === id)?.title)
   }
   const setLink = (id: string, link: DelegationLink | undefined) => mutate(id, (d) => { d.link = link })
+  // Updater form so concurrent subtask edits merge on the freshest array (see mutate).
+  const setSubtasks = (id: string, update: (prev: DelegationSubtask[]) => DelegationSubtask[]) => mutate(id, (d) => { d.subtasks = update(d.subtasks) })
   const addUpdate = async (id: string, content: string, mentions: string[]) => {
     const ok = await mutate(id, (d) => d.updates.unshift({
       id: genId(), at: now(), by: me, byName: myName, content, statusAt: d.status,
@@ -229,7 +251,7 @@ export default function Delegations() {
     id: s, label: DELEGATION_STATUS_LABEL[s], accent: STATUS_ACCENT[s],
     ...(s === 'waiting_on_me' ? { tint: { bg: 'var(--hh-violet-50)', border: 'var(--hh-violet)', ink: 'var(--hh-violet-ink)', caption: "The ball's back in your court — decide, review, or unblock." } } : {}),
   }))
-  const card = (d: Delegation, showStatus?: boolean) => <DelegationCard d={d} showStatus={showStatus} cfg={cfg} mentionedNames={mentionedNamesFor(d)} onOpen={() => setViewing(d.id)} onLogWin={() => logWin(d)} />
+  const card = (d: Delegation, showStatus?: boolean) => <DelegationCard d={d} showStatus={showStatus} cfg={cfg} mentionedNames={mentionedNamesFor(d)} onClearMentions={() => clearCardMentions(d.id)} onOpen={() => setViewing(d.id)} onLogWin={() => logWin(d)} />
 
   const viewBtn = (v: View, label: string) => (
     <button className={`hh-btn hh-btn-sm ${view === v ? 'hh-btn-primary' : ''}`} onClick={() => setView(v)}>{label}</button>
@@ -367,6 +389,7 @@ export default function Delegations() {
           onStatus={(s) => setStatus(active.id, s)}
           onSetAssignee={(email, name) => setAssignee(active.id, email, name)}
           onSetLink={(link) => setLink(active.id, link)}
+          onSetSubtasks={(s) => setSubtasks(active.id, s)}
           onAddUpdate={(c, m) => addUpdate(active.id, c, m)}
           onLogWin={(outcomeText) => logWin(active, outcomeText)}
           onDelete={() => remove(active.id)}

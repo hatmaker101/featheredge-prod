@@ -46,17 +46,27 @@ export interface DelegationUpdate {
 }
 export interface DelegationLink { type: 'techdebt' | 'finding'; id: string; title: string; route: string }
 
+/** A lightweight checklist step on a delegation (simpler than tech-debt
+ *  subtasks — no effort weighting, just a title + done). */
+export interface DelegationSubtask { id: string; title: string; done: boolean }
+
 export interface Delegation {
   id: string
   title: string
   description?: string
   assignee?: string      // email (from the org picker)
   assigneeName?: string
+  /** When/by whom the current assignee was set — drives the bell's assignment
+   *  notice (and lets it skip a self-assignment + name the real assigner). */
+  assignedAt?: string
+  assignedBy?: string
+  assignedByName?: string
   status: DelegationStatus
   priority: DelegationPriority
   dueDate?: string       // YYYY-MM-DD
   checkInDate?: string   // next follow-up / nudge date
   tags: string[]
+  subtasks: DelegationSubtask[]
   outcome?: string       // filled on close
   link?: DelegationLink  // optional origin (Tech Debt item / finding)
   sortOrder: number
@@ -84,11 +94,15 @@ export function normalizeDelegation(raw: LegacyDelegation): Delegation {
     description: raw.description ?? '',
     assignee: raw.assignee,
     assigneeName: raw.assigneeName,
+    assignedAt: raw.assignedAt, // left unset for legacy records → no retroactive assignment badge
+    assignedBy: raw.assignedBy,
+    assignedByName: raw.assignedByName,
     status,
     priority: (raw.priority && DELEGATION_PRIORITIES.includes(raw.priority) ? raw.priority : 'medium') as DelegationPriority,
     dueDate: raw.dueDate,
     checkInDate: raw.checkInDate,
     tags: raw.tags ?? [],
+    subtasks: raw.subtasks ?? [],
     outcome: raw.outcome,
     link: raw.link,
     // Legacy cards get a createdAt-derived order so they're distinct (avoids
@@ -123,8 +137,12 @@ export function useDelegations(): { items: Delegation[]; isPending: boolean; isE
 export function newDelegation(me: string, myName: string, partial: Partial<Delegation> & { title: string }): Delegation {
   const t = new Date().toISOString()
   return {
-    id: genId(), status: 'assigned', priority: 'medium', tags: [],
+    id: genId(), status: 'assigned', priority: 'medium', tags: [], subtasks: [],
     sortOrder: Date.now(), stageSince: t, updates: [],
+    // Stamp assignment metadata when the card is born already assigned
+    // (delegated on creation) so it surfaces in that person's bell, attributed
+    // to the creator as the assigner.
+    ...(partial.assignee ? { assignedAt: t, assignedBy: me, assignedByName: myName } : {}),
     createdBy: me, createdByName: myName, createdAt: t, updatedAt: t,
     ...partial,
   }

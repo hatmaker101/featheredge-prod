@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { X } from 'lucide-react'
 import type { OrgPerson } from '../../lib/org'
 
 /**
@@ -73,6 +74,24 @@ export default function MentionInput({
     if (el) { el.focus(); el.setSelectionRange(caret, caret) }
   }
 
+  // Remove an inserted mention: strip its "@Name" token(s) from the text and
+  // drop it from `picked`, so the wrong person isn't kept/pinged.
+  const removeMention = (name: string) => {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const next = text.replace(new RegExp(`@${esc}(?![\\p{L}\\p{N}])\\s?`, 'giu'), '')
+    setText(next)
+    setPicked((m) => {
+      const n = { ...m }
+      for (const [email, nm] of Object.entries(n)) if (nm.toLowerCase() === name.toLowerCase()) delete n[email]
+      return n
+    })
+    ref.current?.focus()
+  }
+
+  // Mentions currently live in the draft — shown as removable chips.
+  const activePresent = mentionNames(text, Object.values(picked))
+  const activeChips = Object.entries(picked).filter(([, name]) => activePresent.has(name.toLowerCase()))
+
   const submit = () => {
     const t = text.trim()
     if (!t) return
@@ -99,7 +118,20 @@ export default function MentionInput({
   }
 
   return (
-    <div style={{ position: 'relative', flex: 1 }}>
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {activeChips.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {activeChips.map(([email, name]) => (
+            <span key={email} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, fontWeight: 600, background: 'var(--hh-violet-50, #f3f0ff)', color: 'var(--hh-violet-ink, #6d28d9)', borderRadius: 999, padding: '2px 4px 2px 8px' }}>
+              @{name}
+              <button type="button" aria-label={`Remove ${name}`} title={`Remove ${name}`} onClick={() => removeMention(name)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', color: 'inherit', padding: 0 }}>
+                <X size={11} strokeWidth={2.5} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div style={{ position: 'relative' }}>
       <textarea
         ref={ref}
         className="hh-input"
@@ -109,7 +141,7 @@ export default function MentionInput({
         onChange={onChange}
         onKeyDown={onKeyDown}
         onBlur={() => setTimeout(() => setMenu(null), 120)}
-        style={{ resize: 'vertical', fontFamily: 'inherit', minHeight: 36, paddingRight: 52 }}
+        style={{ resize: 'vertical', fontFamily: 'inherit', minHeight: 36, paddingRight: 52, width: '100%', boxSizing: 'border-box' }}
       />
       {menu && matches.length > 0 && (
         <div
@@ -148,6 +180,7 @@ export default function MentionInput({
       >
         {buttonLabel}
       </button>
+      </div>
     </div>
   )
 }

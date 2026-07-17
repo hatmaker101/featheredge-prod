@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bell, AtSign } from 'lucide-react'
+import { Bell, AtSign, UserPlus } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useMyMentions, type MentionNotice } from '../../lib/mentions'
 
@@ -90,17 +90,17 @@ export default function NotificationBell() {
           }}
         >
           <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--hh-border-light, var(--hh-border))', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <AtSign size={14} strokeWidth={2} style={{ color: 'var(--hh-danger-ink)' }} />
-            <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 13, fontWeight: 700, color: 'var(--hh-dark)' }}>Mentions</span>
+            <Bell size={14} strokeWidth={2} style={{ color: 'var(--hh-danger-ink)' }} />
+            <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 13, fontWeight: 700, color: 'var(--hh-dark)' }}>Notifications</span>
           </div>
           {mentions.length === 0 ? (
             <div style={{ padding: '18px 12px', fontSize: 12.5, color: 'var(--hh-text-light)', textAlign: 'center' }}>
-              No mentions yet. When someone @s you in a note, it shows up here.
+              Nothing yet. Mentions and tasks assigned to you show up here.
             </div>
           ) : (
             mentions.slice(0, 20).map((m) => (
               <button
-                key={m.updateId}
+                key={m.id}
                 onClick={() => go(m)}
                 style={{
                   display: 'block', width: '100%', textAlign: 'left', padding: '9px 12px', border: 'none', cursor: 'pointer',
@@ -109,10 +109,16 @@ export default function NotificationBell() {
                 onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-3, #f6f7f9)')}
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
               >
-                <div style={{ fontSize: 12.5, color: 'var(--hh-dark)' }}>
-                  <strong>{m.byName}</strong> mentioned you on <strong>{m.delegationTitle}</strong>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5, color: m.kind === 'assignment' ? 'var(--hh-frost-ink)' : 'var(--hh-danger-ink)' }}>
+                  {m.kind === 'assignment' ? <UserPlus size={11} strokeWidth={2} /> : <AtSign size={11} strokeWidth={2} />}
+                  {m.kind === 'assignment' ? 'Assigned' : 'Mention'}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--hh-text-light)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.content}</div>
+                <div style={{ fontSize: 12.5, color: 'var(--hh-dark)', marginTop: 1 }}>
+                  {m.kind === 'assignment'
+                    ? <><strong>{m.byName}</strong> assigned you <strong>{m.delegationTitle}</strong></>
+                    : <><strong>{m.byName}</strong> mentioned you on <strong>{m.delegationTitle}</strong></>}
+                </div>
+                {m.content && <div style={{ fontSize: 11.5, color: 'var(--hh-text-light)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.content}</div>}
                 <div style={{ fontSize: 10.5, color: 'var(--hh-mid)', marginTop: 2 }}>{relTime(m.at)}</div>
               </button>
             ))

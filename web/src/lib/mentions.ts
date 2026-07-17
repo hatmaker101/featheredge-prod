@@ -3,10 +3,12 @@ import { useCurrentUser } from './auth'
 import { useDelegations } from './delegations'
 
 /**
- * Per-user @-mention inbox, derived from the delegation data the app already
- * loads — a mention is any update whose `mentions` includes the current user
- * (and that they didn't author). No new server store: the mentions live on the
- * delegation docs; only the "seen" watermark is local.
+ * Per-user notification inbox for Magpie, derived from the delegation data the
+ * app already loads. Two kinds:
+ *   · mention    — an update whose `mentions` includes me (and I didn't write it)
+ *   · assignment — a delegation assigned to me that I didn't create
+ * No new server store: both live on the delegation docs; only the "seen"
+ * watermark is local.
  *
  * Read state is a per-user timestamp in localStorage, so it's shared across
  * tabs of the same browser (a `storage` event + a same-tab custom event keep
@@ -14,12 +16,13 @@ import { useDelegations } from './delegations'
  * email/Teams already cover that; the bell is an in-app convenience.
  */
 export interface MentionNotice {
-  updateId: string
+  id: string   // stable key: update id for mentions, `assign:<delId>` for assignments
+  kind: 'mention' | 'assignment'
   delegationId: string
   delegationTitle: string
   byName: string
-  at: string // ISO timestamp of the note
-  content: string
+  at: string   // ISO timestamp of the note / assignment
+  content?: string // note snippet (mentions only)
 }
 
 const seenKey = (email: string) => `fe-mentions-seen:${email.toLowerCase()}`
@@ -48,10 +51,16 @@ export function useMyMentions(): { mentions: MentionNotice[]; unread: number; ma
   const mentions: MentionNotice[] = []
   if (me) {
     for (const d of items) {
+      // Assignment: assigned to me by SOMEONE ELSE (assignedBy is the actual
+      // assigner — skips self-assignment and names the right person).
+      if (d.assignedAt && d.assignee?.toLowerCase() === me && d.assignedBy && d.assignedBy.toLowerCase() !== me) {
+        mentions.push({ id: `assign:${d.id}`, kind: 'assignment', delegationId: d.id, delegationTitle: d.title, byName: d.assignedByName || d.assignedBy, at: d.assignedAt })
+      }
+      // Mentions: any note that @s me, that I didn't write.
       for (const u of d.updates) {
         if ((u.by ?? '').toLowerCase() === me) continue // I wrote it — not a notification
         if ((u.mentions ?? []).some((e) => e.toLowerCase() === me)) {
-          mentions.push({ updateId: u.id, delegationId: d.id, delegationTitle: d.title, byName: u.byName || u.by, at: u.at, content: u.content })
+          mentions.push({ id: u.id, kind: 'mention', delegationId: d.id, delegationTitle: d.title, byName: u.byName || u.by, at: u.at, content: u.content })
         }
       }
     }
@@ -72,4 +81,39 @@ export function useMyMentions(): { mentions: MentionNotice[]; unread: number; ma
   }, [me, newestAt])
 
   return { mentions, unread, markAllSeen }
+}
+
+// ---- Per-user card @-mention dismissal ----
+// The board's red @-chip is dismissed PER USER (not on the shared record) so one
+// person clearing it doesn't hide the flag for others also mentioned on the same
+// card. Stored as { [delegationId]: clearedAtMs } in localStorage, keyed by user.
+const clearedKey = (email: string) => `fe-card-mentions-cleared:${email.toLowerCase()}`
+const CLEARED_EVENT = 'fe-card-mentions-cleared-changed'
+const readCleared = (email: string): Record<string, number> => {
+  try { return JSON.parse(localStorage.getItem(clearedKey(email)) || '{}') } catch { return {} }
+}
+
+export function useClearedCardMentions(): { clearedAt: (id: string) => number; clear: (id: string) => void } {
+  const { data: user } = useCurrentUser()
+  const me = (user?.email ?? '').toLowerCase()
+  const [map, setMap] = useState<Record<string, number>>(() => (me ? readCleared(me) : {}))
+
+  useEffect(() => {
+    if (!me) return
+    const refresh = () => setMap(readCleared(me))
+    refresh()
+    window.addEventListener('storage', refresh)
+    window.addEventListener(CLEARED_EVENT, refresh)
+    return () => { window.removeEventListener('storage', refresh); window.removeEventListener(CLEARED_EVENT, refresh) }
+  }, [me])
+
+  const clear = useCallback((id: string) => {
+    if (!me) return
+    const next = { ...readCleared(me), [id]: Date.now() }
+    try { localStorage.setItem(clearedKey(me), JSON.stringify(next)) } catch { /* private mode */ }
+    setMap(next)
+    window.dispatchEvent(new Event(CLEARED_EVENT))
+  }, [me])
+
+  return { clearedAt: (id: string) => map[id] ?? 0, clear }
 }
