@@ -2,6 +2,7 @@ import { useState } from 'react'
 import PageHeader from '../../components/PageHeader'
 import SearchBox from '../../components/ui/SearchBox'
 import ExportMenu from '../../components/ui/ExportMenu'
+import VantaPushCard from '../../components/ui/VantaPushCard'
 import {
   DEFAULT_EXT_FILTER,
   EXT_DORMANT_DAYS,
@@ -84,6 +85,11 @@ export default function IdentityExternal() {
         eyebrow={EYEBROW}
         title="External Access"
         sub="Azure AD B2B guest accounts — review external access for continued business need (SOC 2 CC6.2)."
+      />
+      <VantaPushCard
+        type="external-access"
+        description="Uploads a timestamped CSV of completed guest / external-access review outcomes as audit evidence."
+        document="External Access Review"
       />
       <div className="hh-toolbar">
         <div className="hh-toolbar-group">

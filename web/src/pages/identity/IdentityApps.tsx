@@ -2,6 +2,7 @@ import { useState } from 'react'
 import PageHeader from '../../components/PageHeader'
 import SearchBox from '../../components/ui/SearchBox'
 import ExportMenu from '../../components/ui/ExportMenu'
+import VantaPushCard from '../../components/ui/VantaPushCard'
 import {
   DEFAULT_APPS_FILTER,
   appRiskFlags,
@@ -65,6 +66,11 @@ export default function IdentityApps() {
         eyebrow={EYEBROW}
         title="App Registrations"
         sub="Azure AD application registrations — credential expiry and over-privileged Graph permissions (SOC 2 CC6.1 / CC6.3)."
+      />
+      <VantaPushCard
+        type="app-registrations"
+        description="Uploads a timestamped CSV of completed app-registration review outcomes as audit evidence."
+        document="App Registration Review"
       />
       <div className="hh-toolbar">
         <div className="hh-toolbar-group">

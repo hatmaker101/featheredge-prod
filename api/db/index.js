@@ -5381,10 +5381,24 @@ async function handleVantaProbe(context, req) {
    ============================================================ */
 
 const VANTA_DOCS = {
-  'firewall':        'annual-firewall-review',
-  'azure-roles':     '698b4d03761b619ef9429b85',
-  'security-groups': 'access-reviews', // Proof of completed access review
+  'firewall':          'annual-firewall-review',
+  'azure-roles':       '698b4d03761b619ef9429b85',   // Privileged Access Review
+  'security-groups':   'access-reviews',              // Proof of completed access review
+  'external-access':   '',                            // set VANTA_DOC_EXTERNAL_ACCESS
+  'app-registrations': '',                            // set VANTA_DOC_APP_REGISTRATIONS
+  'dlp-policies':      '',                            // set VANTA_DOC_DLP_POLICIES
+  'vulnerabilities':   '',                            // set VANTA_DOC_VULNERABILITIES
 };
+
+/* Resolve a type's Vanta document ID. An env override —
+   VANTA_DOC_<TYPE> with hyphens as underscores, e.g. VANTA_DOC_DLP_POLICIES —
+   wins over the baked-in map so prod can wire real document IDs without a code
+   change (discover IDs via the vanta-probe action). Returns '' when neither is
+   set; the caller then returns a clean "not configured" 503. */
+function vantaDocId(type) {
+  const env = process.env['VANTA_DOC_' + type.toUpperCase().replace(/-/g, '_')];
+  return env || VANTA_DOCS[type] || '';
+}
 
 // Escapes a value for CSV — wraps in quotes if it contains commas, quotes, or newlines.
 function csvEsc(val) {
@@ -5405,8 +5419,10 @@ function generateFirewallCsv(data) {
   const header = ['Review Date','Rule ID','Platform','Rule Name','Direction','Action','Compliance','Last Reviewed By','Last Reviewed At','Justification'];
   const rows = rules.map(r => {
     const rev = reviewMap[r.ruleId] || {};
+    // The rule is stamped with lastReviewedBy/At on sign-off; the Review object
+    // only carries createdBy/At. Prefer the rule stamp, fall back to the review.
     return [date, r.ruleId, r.platform, r.name, r.direction, r.action, r.compliance,
-            rev.lastReviewedBy || r.updatedBy || '', rev.lastReviewedAt || r.updatedAt || '',
+            r.lastReviewedBy || rev.createdBy || r.updatedBy || '', r.lastReviewedAt || rev.createdAt || r.updatedAt || '',
             r.justification || ''].map(csvEsc).join(',');
   });
   return [header.join(','), ...rows].join('\n');
@@ -5416,32 +5432,87 @@ function generateAzureRolesCsv(data) {
   const date = new Date().toISOString().slice(0, 10);
   const reviews = data.roleReviews || [];
   const header  = ['Review Date','Principal Name','Principal Email','Role Name','Action Taken','Reviewed By','Reviewed At'];
+  // memberName/memberUpn are set for member-level reviews; role/ARM-level
+  // approvals carry principalName instead — fall back so no row is nameless.
   const rows = reviews.map(r =>
-    [date, r.memberName, r.memberUpn, r.roleName, r.action, r.createdBy, r.createdAt].map(csvEsc).join(',')
+    [date, r.memberName || r.principalName || '', r.memberUpn || '', r.roleName, r.action, r.createdBy, r.createdAt].map(csvEsc).join(',')
   );
   return [header.join(','), ...rows].join('\n');
 }
 
 function generateSecurityGroupsCsv(data) {
   const date = new Date().toISOString().slice(0, 10);
-  const reviews = data.reviews || [];
-  const header  = ['Review Date','Group Name','Compliance Outcome','Reviewed By','Reviewed At','Notes'];
+  // Group reviews only — the reviews[] array is shared with guest ('external')
+  // and app reviews, which have their own evidence documents.
+  const reviews = (data.reviews || []).filter(r => r.groupId && r.subjectType !== 'external' && r.subjectType !== 'app');
+  const header  = ['Review Date','Group Name','Outcome','Conclusion','Reviewed By','Reviewed At','Notes'];
   const rows = reviews.map(r =>
-    [date, r.displayName || r.groupId, r.compliance || r.outcome, r.createdBy, r.createdAt, r.notes || ''].map(csvEsc).join(',')
+    [date, r.groupName || r.groupId, r.outcome, r.conclusion, r.createdBy, r.createdAt, r.notes || ''].map(csvEsc).join(',')
+  );
+  return [header.join(','), ...rows].join('\n');
+}
+
+function generateExternalAccessCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const reviews = (data.reviews || []).filter(r => r.subjectType === 'external');
+  const header  = ['Review Date','Guest Account','Outcome','Conclusion','Reviewed By','Reviewed At','Notes'];
+  const rows = reviews.map(r =>
+    [date, r.groupName || r.accountId, r.outcome, r.conclusion, r.createdBy, r.createdAt, r.notes || ''].map(csvEsc).join(',')
+  );
+  return [header.join(','), ...rows].join('\n');
+}
+
+function generateAppRegistrationsCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const reviews = (data.reviews || []).filter(r => r.subjectType === 'app');
+  const header  = ['Review Date','Application','Outcome','Conclusion','Reviewed By','Reviewed At','Notes'];
+  const rows = reviews.map(r =>
+    [date, r.groupName || r.appId, r.outcome, r.conclusion, r.createdBy, r.createdAt, r.notes || ''].map(csvEsc).join(',')
+  );
+  return [header.join(','), ...rows].join('\n');
+}
+
+function generateDlpPoliciesCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const policies = data.policies || [];
+  const reviews  = data.reviews  || [];
+  // Latest review per policy, so the evidence shows the current sign-off state.
+  const latestByPolicy = {};
+  reviews.forEach(r => {
+    const prev = latestByPolicy[r.policyId];
+    if (!prev || new Date(r.createdAt || 0) > new Date(prev.createdAt || 0)) latestByPolicy[r.policyId] = r;
+  });
+  const header = ['Review Date','Policy Name','Severity','Action','Compliance','Last Reviewed By','Last Reviewed At','Latest Outcome','Justification'];
+  const rows = policies.map(p => {
+    const rev = latestByPolicy[p.id] || {};
+    return [date, p.name, p.severity, p.action, p.compliance,
+            p.lastReviewedBy || rev.createdBy || '', p.lastReviewedAt || rev.createdAt || '',
+            rev.outcome || '', p.justification || ''].map(csvEsc).join(',');
+  });
+  return [header.join(','), ...rows].join('\n');
+}
+
+function generateVulnerabilitiesCsv(data) {
+  const date = new Date().toISOString().slice(0, 10);
+  const vulns = data.vulns || [];
+  const header = ['Review Date','CVE','Title','Severity','CVSS','Affected Hosts','Status','Assigned To','Reviewed By','Reviewed At','Remediated At'];
+  const rows = vulns.map(v =>
+    [date, v.cveId, v.title || '', v.severity, (v.cvssScore == null ? '' : v.cvssScore), (v.affectedHostCount == null ? '' : v.affectedHostCount),
+     v.status, v.assignedName || v.assigned || '', v.reviewedBy || '', v.reviewedAt || '', v.remediatedAt || ''].map(csvEsc).join(',')
   );
   return [header.join(','), ...rows].join('\n');
 }
 
 async function handleVantaPush(context, req) {
   const type  = (req.query.type || '').toLowerCase();
-  const docId = VANTA_DOCS[type];
+  const docId = vantaDocId(type);
 
   if (!type || !(type in VANTA_DOCS)) {
     context.res = { status: 400, body: JSON.stringify({ error: `type must be one of: ${Object.keys(VANTA_DOCS).join(', ')}` }) };
     return;
   }
   if (!docId) {
-    context.res = { status: 503, body: JSON.stringify({ error: `Document ID for '${type}' not yet configured — set it in VANTA_DOCS in api/db/index.js` }) };
+    context.res = { status: 503, body: JSON.stringify({ error: `Vanta document for '${type}' not configured yet — set VANTA_DOC_${type.toUpperCase().replace(/-/g, '_')} (or the VANTA_DOCS entry). Discover document IDs via the vanta-probe action.` }) };
     return;
   }
 
@@ -5454,17 +5525,30 @@ async function handleVantaPush(context, req) {
     let csvContent, filename;
 
     if (type === 'firewall') {
-      const data = await loadStore(target, 'firewall-data');
-      csvContent = generateFirewallCsv(data || {});
+      csvContent = generateFirewallCsv((await loadStore(target, 'firewall-data')) || {});
       filename   = `firewall-review-${date}.csv`;
     } else if (type === 'azure-roles') {
-      const data = await loadIdentity(target);
-      csvContent = generateAzureRolesCsv(data || {});
+      csvContent = generateAzureRolesCsv((await loadIdentity(target)) || {});
       filename   = `azure-roles-review-${date}.csv`;
-    } else {
-      const data = await loadIdentity(target);
-      csvContent = generateSecurityGroupsCsv(data || {});
+    } else if (type === 'security-groups') {
+      csvContent = generateSecurityGroupsCsv((await loadIdentity(target)) || {});
       filename   = `security-groups-review-${date}.csv`;
+    } else if (type === 'external-access') {
+      csvContent = generateExternalAccessCsv((await loadIdentity(target)) || {});
+      filename   = `external-access-review-${date}.csv`;
+    } else if (type === 'app-registrations') {
+      csvContent = generateAppRegistrationsCsv((await loadIdentity(target)) || {});
+      filename   = `app-registrations-review-${date}.csv`;
+    } else if (type === 'dlp-policies') {
+      csvContent = generateDlpPoliciesCsv((await loadStore(target, 'dlp-data')) || {});
+      filename   = `dlp-policies-review-${date}.csv`;
+    } else if (type === 'vulnerabilities') {
+      csvContent = generateVulnerabilitiesCsv((await loadVulnStore(target)) || {});
+      filename   = `vulnerabilities-review-${date}.csv`;
+    } else {
+      // Unreachable: type validity is already checked against VANTA_DOCS above.
+      context.res = { status: 400, body: JSON.stringify({ error: `Unsupported type: ${type}` }) };
+      return;
     }
 
     // Write to temp file so curl can upload it as multipart

@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import PageHeader from '../../components/PageHeader'
+import VantaPushCard from '../../components/ui/VantaPushCard'
 import { fmtDate, outcomeBadgeClass, platformClass, platformShort, riskClass } from '../../lib/firewall'
 import { useFirewall } from './firewallStore'
 
@@ -15,6 +16,11 @@ export default function FirewallReviews() {
         eyebrow="Firewall audit"
         title="Review History"
         sub="Complete history of firewall rule reviews — every conclusion, justification, and decision."
+      />
+      <VantaPushCard
+        type="firewall"
+        description="Uploads a timestamped CSV of every firewall rule with its compliance state and last review as audit evidence."
+        document="Annual Firewall Review"
       />
       {sorted.length === 0 ? (
         <div className="hh-card">

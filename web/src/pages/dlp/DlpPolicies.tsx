@@ -2,6 +2,7 @@ import { useState } from 'react'
 import PageHeader from '../../components/PageHeader'
 import SearchBox from '../../components/ui/SearchBox'
 import ExportMenu from '../../components/ui/ExportMenu'
+import VantaPushCard from '../../components/ui/VantaPushCard'
 import { useDlp } from './dlpStore'
 import {
   DEFAULT_POLICIES_FILTER,
@@ -78,6 +79,12 @@ export default function DlpPolicies() {
   return (
     <>
       <PageHeader eyebrow="DLP audit" title="DLP Policies" sub={`${all.length} policies from Zscaler ZIA Web DLP.`} />
+
+      <VantaPushCard
+        type="dlp-policies"
+        description="Uploads a timestamped CSV of DLP policies with their compliance state and latest review outcome as audit evidence."
+        document="DLP Policy Review"
+      />
 
       <div className="hh-toolbar">
         <div className="hh-toolbar-group">

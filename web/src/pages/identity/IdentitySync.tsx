@@ -102,9 +102,11 @@ export default function IdentitySync() {
         )}
       </div>
 
-      {/* Vanta Evidence push: the azure-roles CSV → Vanta doc push now lives on the
-          Azure Roles page (IdentityRoles.tsx, "🏅 Push Evidence to Vanta").
-          TODO(parity): the security-groups push is still unported. */}
+      {/* Vanta Evidence push (parity complete): each audit section now carries its
+          own <VantaPushCard> next to its review workflow — azure-roles on the Roles
+          page, security-groups on Groups, external-access on External, app-registrations
+          on Apps, firewall on Firewall Review History, dlp-policies on DLP Policies,
+          vulnerabilities on the Vuln list. */}
     </>
   )
 }

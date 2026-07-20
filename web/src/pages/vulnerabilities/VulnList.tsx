@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import Kpi from '../../components/Kpi'
+import VantaPushCard from '../../components/ui/VantaPushCard'
 import { blobKey, recordsKey } from '../../lib/hooks'
 import { callAction } from '../../lib/api'
 import {
@@ -175,6 +176,12 @@ export default function VulnList() {
         <Kpi label="SLA overdue" value={tiles.overdue.toLocaleString()} accent="var(--hh-coral)" numColor="var(--hh-coral-ink)" />
         <Kpi label="Unassigned" value={tiles.unassigned.toLocaleString()} accent="var(--hh-violet)" numColor="var(--hh-violet-ink)" />
       </div>
+
+      <VantaPushCard
+        type="vulnerabilities"
+        description="Uploads a timestamped CSV of tracked CVEs with severity, status, assignee and review state as audit evidence."
+        document="Vulnerability Management Review"
+      />
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <input

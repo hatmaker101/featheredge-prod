@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import PageHeader from '../../components/PageHeader'
 import SearchBox from '../../components/ui/SearchBox'
 import ExportMenu from '../../components/ui/ExportMenu'
+import VantaPushCard from '../../components/ui/VantaPushCard'
 import { callAction } from '../../lib/api'
 import {
   DEFAULT_GROUPS_FILTER,
@@ -112,6 +113,11 @@ export default function IdentityGroups() {
   return (
     <>
       <PageHeader eyebrow={EYEBROW} title="Security Groups" />
+      <VantaPushCard
+        type="security-groups"
+        description="Uploads a timestamped CSV of completed group access-review outcomes as proof of a completed access review."
+        document="Access Reviews"
+      />
       <div className="hh-toolbar">
         <div className="hh-toolbar-group">
           <span className="hh-badge hh-badge-neutral">{all.length} total</span>
