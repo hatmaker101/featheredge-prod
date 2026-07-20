@@ -28,6 +28,7 @@ export default function IdentityRoles() {
   const [filter, setFilter] = useState<RolesFilter>(DEFAULT_ROLES_FILTER)
   const [cadence, setCadence] = useState(getPrivRoleCadence())
   const [busy, setBusy] = useState('')
+  const [vanta, setVanta] = useState<{ busy: boolean; ok?: boolean; msg: string }>({ busy: false, msg: '' })
 
   const gate = LoadGate()
   if (gate) return gate
@@ -55,6 +56,31 @@ export default function IdentityRoles() {
       q.toast(`${label} sync failed — ` + (e as Error).message)
     } finally {
       setBusy('')
+    }
+  }
+
+  /* ---- Vanta evidence push ----
+     GET /api/db?action=vanta-push&type=azure-roles → server builds a timestamped
+     CSV of privileged-role review outcomes and uploads it to the "Privileged
+     Access Review" Vanta document. Direct fetch (not callAction) so we can read
+     the JSON error body the backend returns on non-200 (e.g. not-configured). */
+  const pushToVanta = async () => {
+    setVanta({ busy: true, msg: '' })
+    q.toast('Pushing privileged-role evidence to Vanta…')
+    try {
+      const res = await fetch('/api/db?action=vanta-push&type=azure-roles')
+      const data = await res.json().catch(() => ({} as Record<string, unknown>))
+      if (res.ok && data.success) {
+        setVanta({ busy: false, ok: true, msg: `✓ Uploaded ${data.filename} to Vanta` })
+        q.toast(`Evidence pushed to Vanta — ${data.filename}`)
+      } else {
+        const msg = (data.vantaResponse as { message?: string })?.message || (data.error as string) || `Vanta returned ${data.vantaStatus ?? res.status}`
+        setVanta({ busy: false, ok: false, msg: '✕ ' + msg })
+        q.toast('Vanta push failed — ' + msg)
+      }
+    } catch (e) {
+      setVanta({ busy: false, ok: false, msg: '✕ ' + (e as Error).message })
+      q.toast('Vanta push error — ' + (e as Error).message)
     }
   }
 
@@ -360,6 +386,26 @@ export default function IdentityRoles() {
               <option key={t} value={t}>{t}</option>
             ))}
           </select>
+        </div>
+      </div>
+
+      <div className="hh-card" style={{ marginBottom: 20, borderLeft: '4px solid var(--hh-primary, #2563eb)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>🏅 Push Evidence to Vanta</div>
+            <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginTop: 2, maxWidth: 620 }}>
+              Uploads a timestamped CSV of privileged-role review outcomes to the <strong>Privileged Access Review</strong>{' '}
+              document in Vanta. Run this after completing a review cycle to file the audit evidence.
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+            {vanta.msg && (
+              <span style={{ fontSize: 13, color: vanta.ok ? 'var(--hh-success, #16a34a)' : 'var(--hh-danger)' }}>{vanta.msg}</span>
+            )}
+            <button className="hh-btn hh-btn-primary" disabled={vanta.busy} onClick={pushToVanta}>
+              {vanta.busy ? '⏳ Pushing…' : '📤 Push to Vanta'}
+            </button>
+          </div>
         </div>
       </div>
 

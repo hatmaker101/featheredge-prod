@@ -102,8 +102,9 @@ export default function IdentitySync() {
         )}
       </div>
 
-      {/* TODO(parity): Vanta Evidence push (azure-roles / security-groups CSV → Vanta doc)
-          is a shared platform integration (pushToVanta) not yet ported. */}
+      {/* Vanta Evidence push: the azure-roles CSV → Vanta doc push now lives on the
+          Azure Roles page (IdentityRoles.tsx, "🏅 Push Evidence to Vanta").
+          TODO(parity): the security-groups push is still unported. */}
     </>
   )
 }
