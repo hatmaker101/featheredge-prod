@@ -10,7 +10,9 @@ import {
   exportZccDevicesCsv,
   filterZccUsers,
   fmtZccDate,
+  ziaCounts,
   ziaStatusBadge,
+  userZiaBadge,
   zccHostnameLabel,
   type ZccDevice,
 } from '../../lib/zcc'
@@ -93,14 +95,9 @@ export default function DlpZccDevices() {
   const zcc = q.zcc
   const allUsers = Object.values(zcc.byUser)
   const filteredUsers = filterZccUsers(zcc.byUser, search)
-  const distinctDevices = new Set<string>()
-  let disabledCount = 0
-  for (const r of allUsers)
-    for (const d of r.devices) {
-      if (d.udid) distinctDevices.add(d.udid)
-      if (d.ziaEnabled === false) disabledCount++
-    }
-  for (const d of zcc.unassignedDevices) if (d.udid) distinctDevices.add(d.udid)
+  const allDevices = [...allUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
+  const distinctDevices = new Set(allDevices.map((d) => d.udid).filter(Boolean))
+  const counts = ziaCounts(allDevices)
 
   const sync = async () => {
     setSyncing(true)
@@ -122,7 +119,10 @@ export default function DlpZccDevices() {
       <div className="hh-toolbar">
         <div className="hh-toolbar-group">
           <span className="hh-badge hh-badge-neutral">{distinctDevices.size} enrolled device(s)</span>
-          {disabledCount > 0 && <span className="hh-badge hh-badge-danger">{disabledCount} with ZIA disabled</span>}
+          <span className="hh-badge hh-badge-success">{counts.enabled} enabled</span>
+          {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled, not connected</span>}
+          {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
+          {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
         </div>
         <div className="hh-toolbar-group">
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={sync}>
@@ -152,23 +152,22 @@ export default function DlpZccDevices() {
         <div className="hh-card" style={{ marginTop: 12 }}>No users match the current filter.</div>
       ) : (
         filteredUsers.map((r) => {
-          const disabled = r.devices.filter((d) => d.ziaEnabled === false).length
-          const cardStyle: React.CSSProperties = disabled
-            ? { borderLeft: '4px solid var(--hh-danger)' }
-            : r.devices.length
-              ? { borderLeft: '4px solid #16a34a' }
-              : {}
+          const badge = userZiaBadge(r.devices)
+          const cardStyle: React.CSSProperties =
+            badge.cls === 'hh-badge-danger'
+              ? { borderLeft: '4px solid var(--hh-danger)' }
+              : r.devices.length
+                ? { borderLeft: '4px solid #16a34a' }
+                : {}
           return (
             <div className="hh-card" key={r.user} style={cardStyle}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
                 <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
                     {r.user}
-                    {disabled > 0 && (
-                      <span className="hh-badge hh-badge-danger" style={{ fontSize: 10, marginLeft: 6 }}>
-                        ⚠ {disabled} device{disabled !== 1 ? 's' : ''} with ZIA disabled
-                      </span>
-                    )}
+                    <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
+                      {badge.label}
+                    </span>
                   </div>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--hh-text-light)', flexShrink: 0 }}>

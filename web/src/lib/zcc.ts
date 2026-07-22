@@ -86,13 +86,57 @@ export function zccHostnameLabel(hostname?: string): string {
   return hostname
 }
 
+export type ZiaStatusKind = 'enabled' | 'not-connected' | 'disabled' | 'unknown'
+
+/** Worst-first severity order — lower is worse. Shared by the per-device badge,
+ *  the per-user summary badge, and the page-level counts, so all three always agree. */
+const ZIA_SEVERITY_ORDER: Record<ZiaStatusKind, number> = { disabled: 0, 'not-connected': 1, unknown: 2, enabled: 3 }
+
+export function ziaStatusKind(d: Pick<ZccDevice, 'ziaEnabled' | 'ziaHealth'>): ZiaStatusKind {
+  if (d.ziaEnabled === true) return (d.ziaHealth || '').toLowerCase() === 'active' ? 'enabled' : 'not-connected'
+  if (d.ziaEnabled === false) return 'disabled'
+  return 'unknown'
+}
+
+const ZIA_STATUS_BADGE: Record<ZiaStatusKind, { cls: string; label: string }> = {
+  enabled: { cls: 'hh-badge-success', label: '✓ Enabled' },
+  'not-connected': { cls: 'hh-badge-warning', label: '⚠ Enabled, not connected' },
+  disabled: { cls: 'hh-badge-danger', label: '⨯ Disabled' },
+  unknown: { cls: 'hh-badge-neutral', label: 'Unknown' },
+}
+
 export function ziaStatusBadge(d: Pick<ZccDevice, 'ziaEnabled' | 'ziaHealth'>): { cls: string; label: string } {
-  if (d.ziaEnabled === true) {
-    if ((d.ziaHealth || '').toLowerCase() === 'active') return { cls: 'hh-badge-success', label: '✓ Enabled' }
-    return { cls: 'hh-badge-warning', label: '⚠ Enabled, not connected' }
+  return ZIA_STATUS_BADGE[ziaStatusKind(d)]
+}
+
+/** Worst status across a user's devices — shown next to their UPN so a mixed
+ *  fleet (e.g. one disabled device) still surfaces as attention-worthy at a glance. */
+export function userZiaBadge(devices: ZccDevice[]): { cls: string; label: string } {
+  if (!devices.length) return { cls: 'hh-badge-neutral', label: 'No devices' }
+  let worst = devices[0]
+  for (const d of devices) {
+    if (ZIA_SEVERITY_ORDER[ziaStatusKind(d)] < ZIA_SEVERITY_ORDER[ziaStatusKind(worst)]) worst = d
   }
-  if (d.ziaEnabled === false) return { cls: 'hh-badge-danger', label: '⨯ Disabled' }
-  return { cls: 'hh-badge-neutral', label: 'Unknown' }
+  return ziaStatusBadge(worst)
+}
+
+export interface ZiaCounts {
+  enabled: number
+  notConnected: number
+  disabled: number
+  unknown: number
+}
+
+export function ziaCounts(devices: ZccDevice[]): ZiaCounts {
+  const c: ZiaCounts = { enabled: 0, notConnected: 0, disabled: 0, unknown: 0 }
+  for (const d of devices) {
+    const kind = ziaStatusKind(d)
+    if (kind === 'enabled') c.enabled++
+    else if (kind === 'not-connected') c.notConnected++
+    else if (kind === 'disabled') c.disabled++
+    else c.unknown++
+  }
+  return c
 }
 
 export function fmtZccDate(iso?: string): string {
