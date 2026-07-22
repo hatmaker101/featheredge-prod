@@ -17,7 +17,7 @@ The app is deployed automatically from the `main` branch via GitHub Actions.
 | Storage | Azure Cosmos DB — blob JSON documents via a REST proxy in the function |
 | Auth | Azure Static Web Apps built-in AAD SSO — `x-ms-client-principal` header |
 | Hosting | Azure Static Web Apps — auto-deploys from `main` on push |
-| APIs | Microsoft Graph, Azure ARM, SentinelOne, Zscaler ZIA |
+| APIs | Microsoft Graph, Azure ARM, SentinelOne, Zscaler ZIA / ZCC |
 
 ---
 
@@ -123,6 +123,8 @@ All outbound HTTP is done via `curlGet()` — a wrapper around `child_process.ex
 | `sentinelone-firewall` | SentinelOne firewall rules (stub) |
 | `zscaler-zia` | Zscaler ZIA firewall rules sync |
 | `zscaler-dlp` | Zscaler ZIA DLP rules sync |
+| `zcc-devices-probe` | SSO-only — inspect real ZCC field/CSV names against the live tenant before trusting the sync's parsing |
+| `zcc-device-sync` | Zscaler Client Connector enrolled devices + per-device ZIA enabled/disabled sync (cron-allowed) |
 | `zia-incidents-probe` | Legacy GenAI endpoint probe (superseded by `zinsights-probe`) |
 | `genai-ingest` | Trigger GenAI queue ingest — POST/poll to ZINSIGHTS endpoint (cron-allowed) |
 | `zinsights-probe` | Test Bearer auth on `api.zsapi.net/private/` endpoint; returns field names from sample row |
@@ -192,6 +194,7 @@ Documents are stored as JSON blobs in Cosmos. GET reads, PUT writes. The functio
 | **GenAI automated ingest** | **Paused — all paths blocked** | UI live. Three ingest paths exhausted. See §GenAI below. XLSX manual import is the active production path. |
 | **Claude sanctioned in ZIA** | Pending | User adding Sanctioned status in ZIA Cloud App Control. Lowers priority score on future records. |
 | **Vanta evidence push** | **Live ✓** | One-click evidence upload from Firewall and Identity review cycles into Vanta documents. See §Vanta below. |
+| **ZCC device inventory + ZIA status** | **Live ✓** | DLP Audit → ZCC Devices. Confirmed via `zcc-devices-probe` against the real tenant (2026-07-22): ZCC reuses the existing ZIA OneAPI token (no new creds); `getDevices` is JSON offset-paginated; `downloadServiceStatus` is CSV and needs no `Accept` override (`text/csv` gets a 406). Synced daily via `zcc-device-sync`; own top-level Cosmos blob (`zcc-devices-data`). |
 
 ---
 
@@ -354,4 +357,4 @@ Vanta's `GET /v1/documents` response shape: `{ results: { pageInfo: {...}, data:
 
 ---
 
-*Last updated 2026-06-04 — Vanta evidence push live for all three review types. NSS/APIM Zscaler-side blocked (support ticket needed). XLSX manual import is GenAI production path. Next: Zscaler DLP policy workflow.*
+*Last updated 2026-07-22 — Vanta evidence push live for all three review types. NSS/APIM Zscaler-side blocked (support ticket needed). XLSX manual import is GenAI production path. ZCC device inventory + per-device ZIA status live under DLP Audit → ZCC Devices, synced daily.*

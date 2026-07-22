@@ -40,6 +40,7 @@ jobs:
           echo "## FeatherEdge daily sync — $(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_STEP_SUMMARY
           call "auto-sync&source=all";              sleep $STAGGER
           call "dlp-auto-sync";                     sleep $STAGGER
+          call "zcc-device-sync";                   sleep $STAGGER
           call "identity-auto-sync&which=groups";   sleep $STAGGER
           call "identity-auto-sync&which=roles";    sleep $STAGGER
           call "identity-auto-sync&which=dirroles"; sleep $STAGGER
