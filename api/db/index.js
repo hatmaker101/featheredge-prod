@@ -1524,11 +1524,23 @@ async function handleZccDevicesProbe(context, req) {
     }
     const sampleRow = sampleDevices ? sampleDevices[0] : null;
 
-    // CSV export — raw header + first 2 data lines, light redaction on data
-    // lines only (never the header) so column names/casing are fully visible
-    // without dumping a real device+user roster.
-    const csvRes = await curlGet(`${base}/downloadServiceStatus`, { 'Authorization': 'Bearer ' + token, 'Accept': 'text/csv' }, 30);
-    const csvLines = (csvRes.body || '').split('\n').filter(Boolean).slice(0, 3);
+    // CSV export — Accept: text/csv got a 406 (content-negotiation reject,
+    // not an auth/permission failure — Zscaler's own Go SDK never sets a
+    // custom Accept for this call). Try no override, then application/json,
+    // stopping at the first 200. Capped at 2 attempts — this endpoint is
+    // suspected rate-limited, so we don't want to brute-force Accept values.
+    const csvHeaderCandidates = [
+      { label: 'no-accept-override', headers: { 'Authorization': 'Bearer ' + token } },
+      { label: 'accept-application-json', headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } },
+    ];
+    const csvAttempts = [];
+    let csvRes = null;
+    for (const c of csvHeaderCandidates) {
+      const res = await curlGet(`${base}/downloadServiceStatus`, c.headers, 30);
+      csvAttempts.push({ label: c.label, status: res.status, bodyPreview: res.status !== 200 ? (res.body || '').slice(0, 300) : undefined });
+      if (res.status === 200) { csvRes = res; break; }
+    }
+    const csvLines = csvRes ? (csvRes.body || '').split('\n').filter(Boolean).slice(0, 3) : [];
     const redact = (line) => line
       .replace(/[\w.+-]+@[\w.-]+/g, (m) => m[0] + '***@' + m.split('@')[1])
       .replace(/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/g, 'xx:xx:xx:xx:xx:xx');
@@ -1539,7 +1551,7 @@ async function handleZccDevicesProbe(context, req) {
       headers: { 'Content-Type': 'application/json' },
       body: {
         getDevices: { pagingResults, sampleFieldNames: sampleRow ? Object.keys(sampleRow) : null, sampleRow },
-        downloadServiceStatus: { status: csvRes.status, previewLines: csvPreview },
+        downloadServiceStatus: { attempts: csvAttempts, previewLines: csvPreview },
         probedAt: new Date().toISOString()
       }
     };
