@@ -18,6 +18,7 @@ import {
   type IpData,
   type GenAiData,
 } from '../../lib/dlp'
+import { useZccData, type ZccData } from '../../lib/zcc'
 import DlpModals from './modals/DlpModals'
 
 /** Which modal is open + its payload. */
@@ -36,10 +37,12 @@ interface DlpCtx {
   ip: IpData
   gq: GenAiData
   pa: GenAiData
+  zcc: ZccData
   dlpState: LoadState
   ipState: LoadState
   gqState: LoadState
   paState: LoadState
+  zccState: LoadState
   userEmail: string
   zscalerConfigured: boolean
   /** Persist a mutation against each blob's cloned draft. */
@@ -67,6 +70,7 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
   const ipQ = useIpData()
   const gqQ = useGqData()
   const paQ = usePaData()
+  const zccQ = useZccData()
 
   const saveDlpBlob = useSaveBlob<DlpData>(DLP_BLOB)
   const saveIpBlob = useSaveBlob<IpData>(IP_BLOB)
@@ -161,10 +165,12 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
       ip: ipQ.data,
       gq: gqQ.data,
       pa: paQ.data,
+      zcc: zccQ.data,
       dlpState: { isPending: dlpQ.isPending, isError: dlpQ.isError },
       ipState: { isPending: ipQ.isPending, isError: ipQ.isError },
       gqState: { isPending: gqQ.isPending, isError: gqQ.isError },
       paState: { isPending: paQ.isPending, isError: paQ.isError },
+      zccState: { isPending: zccQ.isPending, isError: zccQ.isError },
       userEmail,
       zscalerConfigured: !!status.data?.zscaler?.configured,
       saveDlp,
@@ -190,6 +196,9 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
       paQ.data,
       paQ.isPending,
       paQ.isError,
+      zccQ.data,
+      zccQ.isPending,
+      zccQ.isError,
       userEmail,
       status.data,
       saveDlp,

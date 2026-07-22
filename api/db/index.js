@@ -1486,6 +1486,275 @@ async function handleZscalerDlpSync(context) {
   }
 }
 
+/* ============================================================
+   ZCC DEVICES PROBE — inspect real field/column names before building
+   the real sync. ZCC calls reuse the same OneAPI token as ZIA (confirmed
+   via zscaler-sdk-go source — ZCC requests route through the identical
+   api.zsapi.net base, just under /zcc/... instead of /zia/...).
+   SSO-only — intentionally NOT in cronAllowedActions.
+   ============================================================ */
+async function handleZccDevicesProbe(context, req) {
+  try {
+    const token = await getZiaToken();
+    const base = 'https://api.zsapi.net/zcc/papi/public/v1';
+
+    // Pagination is undocumented — try the plausible param conventions and
+    // report status + count for each so a human can see which one the
+    // tenant actually honors.
+    const pagingCandidates = [
+      { label: 'no-params',     url: `${base}/getDevices` },
+      { label: 'page+pageSize', url: `${base}/getDevices?page=1&pageSize=5` },
+      { label: 'pageSize-only', url: `${base}/getDevices?pageSize=5` },
+    ];
+    const pagingResults = [];
+    let sampleDevices = null;
+    for (const c of pagingCandidates) {
+      const res = await curlGet(c.url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 15);
+      let parsed = null;
+      try { parsed = JSON.parse(res.body); } catch (e) { /* leave null */ }
+      const arr = Array.isArray(parsed) ? parsed : (parsed && (parsed.devices || parsed.list || parsed.data)) || null;
+      pagingResults.push({
+        label: c.label,
+        status: res.status,
+        count: arr ? arr.length : null,
+        shapeKeys: parsed && !Array.isArray(parsed) ? Object.keys(parsed) : null,
+        bodyPreview: !parsed ? (res.body || '').slice(0, 300) : undefined
+      });
+      if (!sampleDevices && arr && arr.length) sampleDevices = arr;
+    }
+    const sampleRow = sampleDevices ? sampleDevices[0] : null;
+
+    // CSV export — Accept: text/csv got a 406 (content-negotiation reject,
+    // not an auth/permission failure — Zscaler's own Go SDK never sets a
+    // custom Accept for this call). Try no override, then application/json,
+    // stopping at the first 200. Capped at 2 attempts — this endpoint is
+    // suspected rate-limited, so we don't want to brute-force Accept values.
+    const csvHeaderCandidates = [
+      { label: 'no-accept-override', headers: { 'Authorization': 'Bearer ' + token } },
+      { label: 'accept-application-json', headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' } },
+    ];
+    const csvAttempts = [];
+    let csvRes = null;
+    for (const c of csvHeaderCandidates) {
+      const res = await curlGet(`${base}/downloadServiceStatus`, c.headers, 30);
+      csvAttempts.push({ label: c.label, status: res.status, bodyPreview: res.status !== 200 ? (res.body || '').slice(0, 300) : undefined });
+      if (res.status === 200) { csvRes = res; break; }
+    }
+    const csvLines = csvRes ? (csvRes.body || '').split('\n').filter(Boolean).slice(0, 3) : [];
+    const redact = (line) => line
+      .replace(/[\w.+-]+@[\w.-]+/g, (m) => m[0] + '***@' + m.split('@')[1])
+      .replace(/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/g, 'xx:xx:xx:xx:xx:xx');
+    const csvPreview = csvLines.map((l, i) => (i === 0 ? l : redact(l)));
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        getDevices: { pagingResults, sampleFieldNames: sampleRow ? Object.keys(sampleRow) : null, sampleRow },
+        downloadServiceStatus: { attempts: csvAttempts, previewLines: csvPreview },
+        probedAt: new Date().toISOString()
+      }
+    };
+  } catch (e) {
+    context.log.error('ZCC devices probe failed:', e.message);
+    context.res = { status: 500, body: { error: e.message } };
+  }
+}
+
+/* ============================================================
+   ZCC DEVICE SYNC — pulls Client Connector enrolled devices + per-device
+   ZIA enabled/disabled status, merges by UDID, persists to a dedicated
+   zcc-devices-data blob (own top-level blob, same tier as dlp-data /
+   genai-audit-queue — device counts here are the same order of magnitude,
+   no need for per-record Cosmos docs).
+
+   Confirmed via zcc-devices-probe against the real tenant (2026-07-22):
+     GET /zcc/papi/public/v1/getDevices?page=N&pageSize=N — offset paging,
+       pageSize is honored, no envelope (bare array).
+     GET /zcc/papi/public/v1/downloadServiceStatus — CSV, NO Accept header
+       override (Accept: text/csv gets a 406). Real header confirmed:
+       User,UDID,ZIA Enabled,ZIA Health,Last Seen Connected to ZIA,
+       ZDX Enabled,ZDX Health,Last Seen Connected to ZDX,ZDX Version,
+       ZDP Enabled,ZDP Health,Last Seen Connected to ZDP,ZDP Version,
+       Keep Alive Timestamp,Device type,Device Hardware Fingerprint,
+       Zscaler Client Connector Version,Registration State,Hostname,
+       DC Location Method
+     Note: `machineHostname`/`Hostname` show literally "Disabled" when a
+     tenant privacy policy masks hostname reporting — not a bug, just means
+     hostname can't be relied on as a display field for every device.
+   ============================================================ */
+const ZCC_BLOB = 'zcc-devices-data';
+
+// Lenient CSV parser — respects quoted fields (Zscaler quotes every field,
+// including empty ones, per the real header captured above).
+function parseCsvLine(line) {
+  const out = []; let cur = ''; let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { out.push(cur); cur = ''; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+function parseCsv(text) {
+  const lines = (text || '').replace(/\r\n/g, '\n').split('\n').filter(l => l.length);
+  if (!lines.length) return { header: [], rows: [] };
+  return { header: parseCsvLine(lines[0]), rows: lines.slice(1).map(parseCsvLine) };
+}
+function findCol(header, regex) { return header.findIndex(h => regex.test(String(h || '').trim())); }
+
+async function fetchZccPage(token, url) {
+  const res = await curlGet(url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 20);
+  if (res.status === 401) throw new Error('ZCC 401 — token rejected. Body: ' + (res.body || '').slice(0, 300));
+  if (res.status === 403) throw new Error('ZCC 403 — API client lacks ZCC read scope. Body: ' + (res.body || '').slice(0, 300));
+  if (res.status !== 200) throw new Error(`ZCC ${res.status}: ${(res.body || '').slice(0, 500)}`);
+  let payload;
+  try { payload = JSON.parse(res.body); }
+  catch (e) { throw new Error('ZCC response not JSON: ' + (res.body || '').slice(0, 200)); }
+  return Array.isArray(payload) ? payload : (payload.devices || payload.list || payload.data || []);
+}
+
+async function fetchAllZccDevices(token) {
+  const base = 'https://api.zsapi.net/zcc/papi/public/v1/getDevices';
+  const seen = new Map();
+  const pageSize = 500;
+  for (let page = 1; page <= 50; page++) {
+    const rows = await fetchZccPage(token, `${base}?page=${page}&pageSize=${pageSize}`);
+    if (!rows.length) break;
+    for (const r of rows) {
+      const key = r.udid || `${(r.user || '').toLowerCase()}|${(r.machineHostname || '').toLowerCase()}`;
+      if (!seen.has(key)) seen.set(key, r);
+    }
+    if (rows.length < pageSize) break;
+  }
+  return [...seen.values()];
+}
+
+async function fetchZccServiceStatusCsv(token) {
+  // Confirmed: no Accept override works; Accept: text/csv gets a 406.
+  const res = await curlGet('https://api.zsapi.net/zcc/papi/public/v1/downloadServiceStatus',
+    { 'Authorization': 'Bearer ' + token }, 45);
+  if (res.status !== 200) throw new Error(`ZCC CSV export ${res.status}: ${(res.body || '').slice(0, 300)}`);
+  return res.body || '';
+}
+
+function zccNormalizeDevice(r) {
+  return {
+    udid: r.udid || '',
+    hostname: r.machineHostname || '',
+    user: r.user || '',
+    owner: r.owner || '',
+    detail: r.detail || '',
+    osVersion: r.osVersion || '',
+    agentVersion: r.agentVersion || '',
+    manufacturer: r.manufacturer || '',
+    policyName: r.policyName || '',
+    registrationState: r.registrationState || '',
+    registrationTime: r.registrationTime || r.registration_time || '',
+    lastSeenTime: r.lastSeenTime || r.last_seen_time || '',
+    vpnState: r.vpnState,
+    ziaEnabled: null,     // true | false | null (unknown — CSV merge failed/no match)
+    ziaHealth: '',        // e.g. 'Active' | 'Inactive'
+    ziaLastSeen: '',      // e.g. '2026-07-22 19:36:43 GMT'
+  };
+}
+
+// Regex-based header matching, not exact strings — durability hedge in case
+// Zscaler adjusts wording later. Confirmed against the real header (see
+// comment above): User, UDID, ZIA Enabled, ZIA Health,
+// Last Seen Connected to ZIA, Hostname, Registration State.
+function zccMergeCsvStatus(devices, csvText) {
+  const { header, rows } = parseCsv(csvText);
+  if (!header.length) return { matched: 0, unmatched: devices.length, ziaColumnFound: false };
+  const udidCol   = findCol(header, /udid/i);
+  const userCol   = findCol(header, /^user$/i);
+  const hostCol   = findCol(header, /hostname/i);
+  const ziaCol    = findCol(header, /zia.*enable/i);
+  const healthCol = findCol(header, /zia.*health/i);
+  const lastSeenCol = findCol(header, /last seen connected to zia/i);
+  if (ziaCol === -1) return { matched: 0, unmatched: devices.length, ziaColumnFound: false };
+
+  const byUdid = new Map(), byUserHost = new Map();
+  for (const d of devices) {
+    if (d.udid) byUdid.set(d.udid, d);
+    byUserHost.set(`${d.user.toLowerCase()}|${d.hostname.toLowerCase()}`, d);
+  }
+  const toBool = (v) => {
+    const s = String(v || '').trim().toLowerCase();
+    if (s === 'true') return true;
+    if (s === 'false') return false;
+    return null;
+  };
+  let matched = 0;
+  for (const row of rows) {
+    let dev = udidCol !== -1 ? byUdid.get(row[udidCol]) : null;
+    if (!dev && userCol !== -1 && hostCol !== -1) dev = byUserHost.get(`${(row[userCol] || '').toLowerCase()}|${(row[hostCol] || '').toLowerCase()}`);
+    if (dev) {
+      dev.ziaEnabled = toBool(row[ziaCol]);
+      dev.ziaHealth = healthCol !== -1 ? (row[healthCol] || '') : '';
+      dev.ziaLastSeen = lastSeenCol !== -1 ? (row[lastSeenCol] || '') : '';
+      matched++;
+    }
+  }
+  return { matched, unmatched: devices.length - matched, ziaColumnFound: true };
+}
+
+async function handleZccDeviceSync(context, req) {
+  const triggeredBy = req.headers['x-ms-client-principal'] ? 'sso-user' : 'scheduled-sync';
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: { error } }; return; }
+  try {
+    const token = await getZiaToken();
+    const rawDevices = await fetchAllZccDevices(token);
+    const devices = rawDevices.map(zccNormalizeDevice);
+
+    let csvStats = { matched: 0, unmatched: devices.length, ziaColumnFound: false };
+    try { csvStats = zccMergeCsvStatus(devices, await fetchZccServiceStatusCsv(token)); }
+    catch (e) { context.log.error('ZCC CSV export failed (device list still synced):', e.message); }
+
+    const byUser = {}; const unassigned = [];
+    for (const d of devices) {
+      if (!d.user) { unassigned.push(d); continue; }
+      const key = d.user.toLowerCase();
+      if (!byUser[key]) byUser[key] = { user: d.user, devices: [] };
+      byUser[key].devices.push(d);
+    }
+
+    const now = new Date().toISOString();
+    let store = await loadStore(target, ZCC_BLOB);
+    if (!store) store = { id: ZCC_BLOB, syncHistory: [] };
+    store.id = ZCC_BLOB;
+    store.syncedAt = now;
+    store.byUser = byUser;
+    store.unassignedDevices = unassigned;
+    store.syncHistory = store.syncHistory || [];
+    store.syncHistory.push({
+      id: genId(), runAt: now, triggeredBy,
+      deviceCount: devices.length, userCount: Object.keys(byUser).length,
+      csvMatched: csvStats.matched, csvUnmatched: csvStats.unmatched, ziaColumnFound: csvStats.ziaColumnFound
+    });
+
+    let persisted = false, persistError = null;
+    try { await target.items.upsert(store); persisted = true; }
+    catch (e) { persistError = e.message; context.log.error('ZCC persist failed:', e.message); }
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        deviceCount: devices.length, userCount: Object.keys(byUser).length, unassignedCount: unassigned.length,
+        csv: csvStats, persisted, persistError, syncedAt: now
+      }
+    };
+  } catch (e) {
+    context.log.error('ZCC device sync failed:', e.message);
+    context.res = { status: 500, body: { error: 'ZCC sync failed: ' + e.message } };
+  }
+}
+
 /* DLP auto-sync — fetch + merge + persist to separate dlp-data blob */
 const DLP_BLOB = 'dlp-data';
 
@@ -5797,7 +6066,7 @@ module.exports = async function (context, req) {
   // diagnostics from a scheduled job.
   const action = req.query.action;
   if (hasValidCron && !hasSso) {
-    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'tanium-patch-sync', 'storage-check', 'graph-manager-sync']);
+    const cronAllowedActions = new Set(['auto-sync', 'azure-nsg', 'sentinelone-firewall', 'zscaler-zia', 'zscaler-dlp', 'dlp-auto-sync', 'token-status', 'genai-ingest', 'nss-ingest', 'review-digest', 'identity-auto-sync', 'labels-auto-sync', 'tanium-sync', 'tanium-patch-sync', 'storage-check', 'graph-manager-sync', 'zcc-device-sync']);
     if (!action || !cronAllowedActions.has(action)) {
       context.res = { status: 403, body: { error: 'Cron auth permitted only for: ' + Array.from(cronAllowedActions).join(', ') } };
       return;
@@ -5823,6 +6092,14 @@ module.exports = async function (context, req) {
       }
       if (action === 'dlp-auto-sync') {
         await handleDlpAutoSync(context, req);
+        return;
+      }
+      if (action === 'zcc-devices-probe') {
+        await handleZccDevicesProbe(context, req);
+        return;
+      }
+      if (action === 'zcc-device-sync') {
+        await handleZccDeviceSync(context, req);
         return;
       }
       if (action === 'zia-incidents-probe') {

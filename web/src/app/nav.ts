@@ -65,6 +65,7 @@ export const PRODUCTS: Product[] = [
     pages: [
       { id: 'dlp-dashboard', label: '📊 Dashboard' },
       { id: 'dlp-policies', label: '🔒 DLP Policies' },
+      { id: 'dlp-zcc-devices', label: '💻 ZCC Devices' },
       { id: 'dlp-infoprotection', label: '🏷️ Information Protection' },
       { id: 'dlp-findings', label: '🔍 Findings' },
       { id: 'dlp-reviews', label: '📚 Review History' },
