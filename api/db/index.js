@@ -1486,6 +1486,69 @@ async function handleZscalerDlpSync(context) {
   }
 }
 
+/* ============================================================
+   ZCC DEVICES PROBE — inspect real field/column names before building
+   the real sync. ZCC calls reuse the same OneAPI token as ZIA (confirmed
+   via zscaler-sdk-go source — ZCC requests route through the identical
+   api.zsapi.net base, just under /zcc/... instead of /zia/...).
+   SSO-only — intentionally NOT in cronAllowedActions.
+   ============================================================ */
+async function handleZccDevicesProbe(context, req) {
+  try {
+    const token = await getZiaToken();
+    const base = 'https://api.zsapi.net/zcc/papi/public/v1';
+
+    // Pagination is undocumented — try the plausible param conventions and
+    // report status + count for each so a human can see which one the
+    // tenant actually honors.
+    const pagingCandidates = [
+      { label: 'no-params',     url: `${base}/getDevices` },
+      { label: 'page+pageSize', url: `${base}/getDevices?page=1&pageSize=5` },
+      { label: 'pageSize-only', url: `${base}/getDevices?pageSize=5` },
+    ];
+    const pagingResults = [];
+    let sampleDevices = null;
+    for (const c of pagingCandidates) {
+      const res = await curlGet(c.url, { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }, 15);
+      let parsed = null;
+      try { parsed = JSON.parse(res.body); } catch (e) { /* leave null */ }
+      const arr = Array.isArray(parsed) ? parsed : (parsed && (parsed.devices || parsed.list || parsed.data)) || null;
+      pagingResults.push({
+        label: c.label,
+        status: res.status,
+        count: arr ? arr.length : null,
+        shapeKeys: parsed && !Array.isArray(parsed) ? Object.keys(parsed) : null,
+        bodyPreview: !parsed ? (res.body || '').slice(0, 300) : undefined
+      });
+      if (!sampleDevices && arr && arr.length) sampleDevices = arr;
+    }
+    const sampleRow = sampleDevices ? sampleDevices[0] : null;
+
+    // CSV export — raw header + first 2 data lines, light redaction on data
+    // lines only (never the header) so column names/casing are fully visible
+    // without dumping a real device+user roster.
+    const csvRes = await curlGet(`${base}/downloadServiceStatus`, { 'Authorization': 'Bearer ' + token, 'Accept': 'text/csv' }, 30);
+    const csvLines = (csvRes.body || '').split('\n').filter(Boolean).slice(0, 3);
+    const redact = (line) => line
+      .replace(/[\w.+-]+@[\w.-]+/g, (m) => m[0] + '***@' + m.split('@')[1])
+      .replace(/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/g, 'xx:xx:xx:xx:xx:xx');
+    const csvPreview = csvLines.map((l, i) => (i === 0 ? l : redact(l)));
+
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        getDevices: { pagingResults, sampleFieldNames: sampleRow ? Object.keys(sampleRow) : null, sampleRow },
+        downloadServiceStatus: { status: csvRes.status, previewLines: csvPreview },
+        probedAt: new Date().toISOString()
+      }
+    };
+  } catch (e) {
+    context.log.error('ZCC devices probe failed:', e.message);
+    context.res = { status: 500, body: { error: e.message } };
+  }
+}
+
 /* DLP auto-sync — fetch + merge + persist to separate dlp-data blob */
 const DLP_BLOB = 'dlp-data';
 
@@ -5823,6 +5886,10 @@ module.exports = async function (context, req) {
       }
       if (action === 'dlp-auto-sync') {
         await handleDlpAutoSync(context, req);
+        return;
+      }
+      if (action === 'zcc-devices-probe') {
+        await handleZccDevicesProbe(context, req);
         return;
       }
       if (action === 'zia-incidents-probe') {
