@@ -4,6 +4,7 @@ import { PRODUCT_BY_ID, restoredPage } from '../../app/nav'
 import Placeholder from '../Placeholder'
 import DlpDashboard from './DlpDashboard'
 import DlpPolicies from './DlpPolicies'
+import DlpZccDevices from './DlpZccDevices'
 import DlpInfoProtection from './DlpInfoProtection'
 import DlpFindings from './DlpFindings'
 import DlpReviews from './DlpReviews'
@@ -24,6 +25,7 @@ export function DlpLayout() {
 const PAGES: Record<string, React.ReactElement> = {
   'dlp-dashboard': <DlpDashboard />,
   'dlp-policies': <DlpPolicies />,
+  'dlp-zcc-devices': <DlpZccDevices />,
   'dlp-infoprotection': <DlpInfoProtection />,
   'dlp-findings': <DlpFindings />,
   'dlp-reviews': <DlpReviews />,
