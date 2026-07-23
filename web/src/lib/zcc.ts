@@ -165,13 +165,18 @@ export function isOffboardedUser(r: ZccUserRecord): boolean {
   return r.devices.some((d) => d.offboarded)
 }
 
-export function filterZccUsers(byUser: Record<string, ZccUserRecord>, search: string): ZccUserRecord[] {
-  // Offboarded-but-still-enrolled users sort first — that's the attention-worthy case.
-  const all = Object.values(byUser).sort((a, b) => {
-    const ao = isOffboardedUser(a) ? 0 : 1
-    const bo = isOffboardedUser(b) ? 0 : 1
-    return ao - bo || a.user.localeCompare(b.user)
-  })
+/** Active (non-offboarded) users, sorted alphabetically — the main ZCC Devices page's list. */
+export function activeZccUsers(byUser: Record<string, ZccUserRecord>): ZccUserRecord[] {
+  return Object.values(byUser).filter((r) => !isOffboardedUser(r))
+}
+
+/** Offboarded users, sorted alphabetically — the Offboarded Devices page's list. */
+export function offboardedZccUsers(byUser: Record<string, ZccUserRecord>): ZccUserRecord[] {
+  return Object.values(byUser).filter(isOffboardedUser)
+}
+
+export function filterZccUsers(users: ZccUserRecord[], search: string): ZccUserRecord[] {
+  const all = [...users].sort((a, b) => a.user.localeCompare(b.user))
   const q = search.trim().toLowerCase()
   if (!q) return all
   return all.filter(

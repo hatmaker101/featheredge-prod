@@ -5,6 +5,7 @@ import Placeholder from '../Placeholder'
 import DlpDashboard from './DlpDashboard'
 import DlpPolicies from './DlpPolicies'
 import DlpZccDevices from './DlpZccDevices'
+import DlpZccOffboarded from './DlpZccOffboarded'
 import DlpInfoProtection from './DlpInfoProtection'
 import DlpFindings from './DlpFindings'
 import DlpReviews from './DlpReviews'
@@ -26,6 +27,7 @@ const PAGES: Record<string, React.ReactElement> = {
   'dlp-dashboard': <DlpDashboard />,
   'dlp-policies': <DlpPolicies />,
   'dlp-zcc-devices': <DlpZccDevices />,
+  'dlp-zcc-offboarded': <DlpZccOffboarded />,
   'dlp-infoprotection': <DlpInfoProtection />,
   'dlp-findings': <DlpFindings />,
   'dlp-reviews': <DlpReviews />,

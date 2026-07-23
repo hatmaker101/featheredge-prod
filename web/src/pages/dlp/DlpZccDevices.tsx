@@ -7,17 +7,16 @@ import { callAction } from '../../lib/api'
 import { blobKey } from '../../lib/hooks'
 import {
   ZCC_BLOB,
+  activeZccUsers,
   exportZccDevicesCsv,
   filterZccUsers,
   fmtZccDate,
   isOffboardedUser,
   ziaCounts,
-  ziaStatusBadge,
   userZiaBadge,
-  zccHostnameLabel,
-  type ZccDevice,
 } from '../../lib/zcc'
 import { useDlp } from './dlpStore'
+import ZccDeviceTable from './ZccDeviceTable'
 
 interface SyncPayload {
   deviceCount?: number
@@ -26,52 +25,6 @@ interface SyncPayload {
   csv?: { matched?: number; unmatched?: number; ziaColumnFound?: boolean; carriedForward?: number; csvError?: string | null }
   ziaRefreshedAt?: string | null
   error?: string
-}
-
-function DeviceTable({ devices }: { devices: ZccDevice[] }) {
-  return (
-    <div style={{ marginTop: 10, overflowX: 'auto' }}>
-      <table className="hh-table" style={{ fontSize: 12 }}>
-        <thead>
-          <tr>
-            <th>Device</th>
-            <th>ZIA Status</th>
-            <th>Last Seen Connected to ZIA</th>
-            <th>OS</th>
-            <th>Agent Version</th>
-            <th>Registration</th>
-            <th title="Client Connector unique device ID">UDID</th>
-          </tr>
-        </thead>
-        <tbody>
-          {devices.map((d) => {
-            const badge = ziaStatusBadge(d)
-            return (
-              <tr key={d.udid}>
-                <td>
-                  {zccHostnameLabel(d.hostname)}
-                  {d.detail && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{d.detail}</div>}
-                </td>
-                <td>
-                  <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
-                    {badge.label}
-                  </span>
-                  {d.ziaHealth && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{d.ziaHealth}</div>}
-                </td>
-                <td>{fmtZccDate(d.ziaLastSeen)}</td>
-                <td>{d.osVersion || '—'}</td>
-                <td>{d.agentVersion || '—'}</td>
-                <td>{d.registrationState || '—'}</td>
-                <td>
-                  <code style={{ fontSize: 11 }}>{d.udid || '—'}</code>
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
-  )
 }
 
 export default function DlpZccDevices() {
@@ -95,12 +48,12 @@ export default function DlpZccDevices() {
     )
 
   const zcc = q.zcc
-  const allUsers = Object.values(zcc.byUser)
-  const filteredUsers = filterZccUsers(zcc.byUser, search)
+  const offboardedCount = Object.values(zcc.byUser).filter(isOffboardedUser).length
+  const allUsers = activeZccUsers(zcc.byUser)
+  const filteredUsers = filterZccUsers(allUsers, search)
   const allDevices = [...allUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
   const distinctDevices = new Set(allDevices.map((d) => d.udid).filter(Boolean))
   const counts = ziaCounts(allDevices)
-  const offboardedCount = allUsers.filter(isOffboardedUser).length
 
   const sync = async () => {
     setSyncing(true)
@@ -133,11 +86,6 @@ export default function DlpZccDevices() {
           {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled, not connected</span>}
           {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
           {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
-          {offboardedCount > 0 && (
-            <span className="hh-badge hh-badge-danger" title="User's Entra account is disabled/removed but still has an enrolled device">
-              ⚠ {offboardedCount} offboarded user{offboardedCount !== 1 ? 's' : ''} still enrolled
-            </span>
-          )}
         </div>
         <div className="hh-toolbar-group">
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={sync}>
@@ -160,6 +108,13 @@ export default function DlpZccDevices() {
         {zcc.ziaRefreshedAt && zcc.ziaRefreshedAt !== zcc.syncedAt && (
           <span style={{ color: 'var(--hh-text-light)' }}> ZIA status last refreshed {fmtZccDate(zcc.ziaRefreshedAt)} — most recent sync(s) couldn't reach the status export.</span>
         )}
+        {offboardedCount > 0 && (
+          <span style={{ color: 'var(--hh-text-light)' }}>
+            {' '}
+            {offboardedCount} offboarded employee{offboardedCount !== 1 ? 's' : ''} with enrolled device(s) — see the{' '}
+            <strong>Offboarded Devices</strong> page.
+          </span>
+        )}
       </div>
 
       {!zcc.syncedAt ? (
@@ -171,9 +126,8 @@ export default function DlpZccDevices() {
       ) : (
         filteredUsers.map((r) => {
           const badge = userZiaBadge(r.devices)
-          const offboarded = isOffboardedUser(r)
           const cardStyle: React.CSSProperties =
-            offboarded || badge.cls === 'hh-badge-danger'
+            badge.cls === 'hh-badge-danger'
               ? { borderLeft: '4px solid var(--hh-danger)' }
               : r.devices.length
                 ? { borderLeft: '4px solid #16a34a' }
@@ -184,15 +138,6 @@ export default function DlpZccDevices() {
                 <div>
                   <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
                     {r.user}
-                    {offboarded && (
-                      <span
-                        className="hh-badge hh-badge-danger"
-                        style={{ fontSize: 10 }}
-                        title="Not in Entra's current enabled-user set — verify this device should still be enrolled"
-                      >
-                        ⚠ Offboarded
-                      </span>
-                    )}
                     <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
                       {badge.label}
                     </span>
@@ -202,7 +147,7 @@ export default function DlpZccDevices() {
                   {r.devices.length} device{r.devices.length !== 1 ? 's' : ''}
                 </div>
               </div>
-              <DeviceTable devices={r.devices} />
+              <ZccDeviceTable devices={r.devices} />
             </div>
           )
         })
@@ -216,7 +161,7 @@ export default function DlpZccDevices() {
           <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 4 }}>
             Devices with no associated user (kiosks, decommissioned, or deregistered accounts).
           </div>
-          <DeviceTable devices={zcc.unassignedDevices} />
+          <ZccDeviceTable devices={zcc.unassignedDevices} />
         </div>
       )}
     </>
