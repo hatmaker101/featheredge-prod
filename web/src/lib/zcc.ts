@@ -165,35 +165,6 @@ export function ziaCounts(devices: ZccDevice[]): ZiaCounts {
   return c
 }
 
-/** Confirmed via zscaler-sdk-go's package docs: downloadDevices and
- *  downloadServiceStatus are both capped at 3 requests per IP — and per the
- *  real sync history (3 successes within ~18h, then a failure on the 4th
- *  call even after crossing into a new calendar day), it's a ROLLING 24h
- *  window, not a reset-at-midnight daily quota. Every zcc-device-sync call
- *  (cron or manual) hits downloadServiceStatus regardless of outcome, so
- *  every syncHistory entry — success or failure — counts against this. */
-export const ZCC_RATE_LIMIT_PER_24H = 3
-const ZCC_RATE_LIMIT_WINDOW_MS = 24 * 3600000
-
-export interface ZccRateLimitStatus {
-  usedLast24h: number
-  remaining: number
-  /** When the oldest call in the current window ages out and frees a slot — only set once remaining hits 0. */
-  nextSlotFreeAt: string | null
-}
-
-export function zccRateLimitStatus(syncHistory: ZccSyncEntry[]): ZccRateLimitStatus {
-  const cutoff = Date.now() - ZCC_RATE_LIMIT_WINDOW_MS
-  const inWindow = (syncHistory || [])
-    .filter((s) => new Date(s.runAt).getTime() >= cutoff)
-    .sort((a, b) => new Date(a.runAt).getTime() - new Date(b.runAt).getTime())
-  const usedLast24h = inWindow.length
-  const remaining = Math.max(0, ZCC_RATE_LIMIT_PER_24H - usedLast24h)
-  const nextSlotFreeAt =
-    remaining === 0 && inWindow.length > 0 ? new Date(new Date(inWindow[0].runAt).getTime() + ZCC_RATE_LIMIT_WINDOW_MS).toISOString() : null
-  return { usedLast24h, remaining, nextSlotFreeAt }
-}
-
 export function fmtZccDate(iso?: string | null): string {
   if (!iso) return '—'
   const d = new Date(iso)
