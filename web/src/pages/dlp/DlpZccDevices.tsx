@@ -12,8 +12,11 @@ import {
   filterZccUsers,
   fmtZccDate,
   isOffboardedUser,
+  newlyEnrolledZccUsers,
+  NEWLY_ENROLLED_DAYS,
   ziaCounts,
   userZiaBadge,
+  type ZccUserRecord,
 } from '../../lib/zcc'
 import { useDlp } from './dlpStore'
 import ZccDeviceTable from './ZccDeviceTable'
@@ -25,6 +28,41 @@ interface SyncPayload {
   csv?: { matched?: number; unmatched?: number; ziaColumnFound?: boolean; carriedForward?: number; csvError?: string | null }
   ziaRefreshedAt?: string | null
   error?: string
+}
+
+/** Per-user card + device table — used for both the main list and the
+ *  "Recently Enrolled" spotlight section, which share everything but an
+ *  optional extra tag and border accent. */
+function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: string; label: string }; borderColor?: string }) {
+  const badge = userZiaBadge(r.devices)
+  const cardStyle: React.CSSProperties = borderColor
+    ? { borderLeft: `4px solid ${borderColor}` }
+    : badge.cls === 'hh-badge-danger'
+      ? { borderLeft: '4px solid var(--hh-danger)' }
+      : r.devices.length
+        ? { borderLeft: '4px solid #16a34a' }
+        : {}
+  return (
+    <div className="hh-card" style={{ marginBottom: 12, ...cardStyle }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+          {r.user}
+          {tag && (
+            <span className={`hh-badge ${tag.cls}`} style={{ fontSize: 10 }}>
+              {tag.label}
+            </span>
+          )}
+          <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
+            {badge.label}
+          </span>
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--hh-text-light)', flexShrink: 0 }}>
+          {r.devices.length} device{r.devices.length !== 1 ? 's' : ''}
+        </div>
+      </div>
+      <ZccDeviceTable devices={r.devices} />
+    </div>
+  )
 }
 
 export default function DlpZccDevices() {
@@ -54,6 +92,7 @@ export default function DlpZccDevices() {
   const allDevices = [...allUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
   const distinctDevices = new Set(allDevices.map((d) => d.udid).filter(Boolean))
   const counts = ziaCounts(allDevices)
+  const newlyEnrolled = newlyEnrolledZccUsers(allUsers)
 
   const sync = async () => {
     setSyncing(true)
@@ -83,9 +122,14 @@ export default function DlpZccDevices() {
         <div className="hh-toolbar-group">
           <span className="hh-badge hh-badge-neutral">{distinctDevices.size} enrolled device(s)</span>
           <span className="hh-badge hh-badge-success">{counts.enabled} enabled</span>
-          {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled, not connected</span>}
+          {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled - no recent check-ins</span>}
           {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
           {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
+          {newlyEnrolled.length > 0 && (
+            <span className="hh-badge hh-badge-info">
+              🆕 {newlyEnrolled.length} enrolled in last {NEWLY_ENROLLED_DAYS}d
+            </span>
+          )}
         </div>
         <div className="hh-toolbar-group">
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={sync}>
@@ -117,6 +161,22 @@ export default function DlpZccDevices() {
         )}
       </div>
 
+      {zcc.syncedAt && newlyEnrolled.length > 0 && (
+        <>
+          <div style={{ fontWeight: 600, fontSize: 14, margin: '4px 0' }}>
+            🆕 Recently Enrolled{' '}
+            <span style={{ fontSize: 12, color: 'var(--hh-text-light)', fontWeight: 400 }}>
+              — device registered within the last {NEWLY_ENROLLED_DAYS} days. Check new hires here promptly; a device
+              that never shows up is exactly the "silent auto-enrollment miss" gap this catches.
+            </span>
+          </div>
+          {newlyEnrolled.map((r) => (
+            <ZccUserCard key={'new-' + r.user} r={r} tag={{ cls: 'hh-badge-info', label: '🆕 New' }} borderColor="var(--hh-frost)" />
+          ))}
+          <div style={{ borderTop: '1px solid var(--hh-border)', margin: '4px 0 16px' }} />
+        </>
+      )}
+
       {!zcc.syncedAt ? (
         <div className="hh-card" style={{ marginTop: 12 }}>
           Not synced yet. Click <strong>Sync Now</strong> to pull enrolled devices and ZIA status.
@@ -124,33 +184,7 @@ export default function DlpZccDevices() {
       ) : filteredUsers.length === 0 ? (
         <div className="hh-card" style={{ marginTop: 12 }}>No users match the current filter.</div>
       ) : (
-        filteredUsers.map((r) => {
-          const badge = userZiaBadge(r.devices)
-          const cardStyle: React.CSSProperties =
-            badge.cls === 'hh-badge-danger'
-              ? { borderLeft: '4px solid var(--hh-danger)' }
-              : r.devices.length
-                ? { borderLeft: '4px solid #16a34a' }
-                : {}
-          return (
-            <div className="hh-card" key={r.user} style={cardStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {r.user}
-                    <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
-                      {badge.label}
-                    </span>
-                  </div>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--hh-text-light)', flexShrink: 0 }}>
-                  {r.devices.length} device{r.devices.length !== 1 ? 's' : ''}
-                </div>
-              </div>
-              <ZccDeviceTable devices={r.devices} />
-            </div>
-          )
-        })
+        filteredUsers.map((r) => <ZccUserCard key={r.user} r={r} />)
       )}
 
       {zcc.syncedAt && zcc.unassignedDevices.length > 0 && (

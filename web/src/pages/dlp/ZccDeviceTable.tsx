@@ -1,4 +1,4 @@
-import { fmtZccDate, ziaStatusBadge, zccHostnameLabel, type ZccDevice } from '../../lib/zcc'
+import { fmtZccDate, fmtZccEpochSeconds, ziaStatusBadge, zccHostnameLabel, type ZccDevice } from '../../lib/zcc'
 
 /** Shared per-device table — used by both the main ZCC Devices page and the Offboarded page. */
 export default function ZccDeviceTable({ devices }: { devices: ZccDevice[] }) {
@@ -34,7 +34,12 @@ export default function ZccDeviceTable({ devices }: { devices: ZccDevice[] }) {
                 <td>{fmtZccDate(d.ziaLastSeen)}</td>
                 <td>{d.osVersion || '—'}</td>
                 <td>{d.agentVersion || '—'}</td>
-                <td>{d.registrationState || '—'}</td>
+                <td>
+                  {d.registrationState || '—'}
+                  {d.registrationTime && (
+                    <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>Enrolled {fmtZccEpochSeconds(d.registrationTime)}</div>
+                  )}
+                </td>
                 <td>
                   <code style={{ fontSize: 11 }}>{d.udid || '—'}</code>
                 </td>

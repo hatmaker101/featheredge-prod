@@ -113,7 +113,7 @@ export function ziaStatusKind(d: Pick<ZccDevice, 'ziaEnabled' | 'ziaHealth'>): Z
 
 const ZIA_STATUS_BADGE: Record<ZiaStatusKind, { cls: string; label: string }> = {
   enabled: { cls: 'hh-badge-success', label: '✓ Enabled' },
-  'not-connected': { cls: 'hh-badge-warning', label: '⚠ Enabled, not connected' },
+  'not-connected': { cls: 'hh-badge-warning', label: '⚠ Enabled - No Recent Check-Ins' },
   disabled: { cls: 'hh-badge-danger', label: '⨯ Disabled' },
   unknown: { cls: 'hh-badge-neutral', label: 'Unknown' },
 }
@@ -159,6 +159,21 @@ export function fmtZccDate(iso?: string): string {
   return d.toLocaleString()
 }
 
+/** `registrationTime`/`lastSeenTime` from ZCC's getDevices are Unix epoch
+ *  SECONDS as a numeric string (confirmed against the real tenant) — NOT an
+ *  ISO date string like `ziaLastSeen`, so they need their own parser rather
+ *  than going through `fmtZccDate`. */
+export function parseZccEpochSeconds(v?: string): number | null {
+  if (!v) return null
+  const n = parseInt(v, 10)
+  return Number.isFinite(n) && n > 0 ? n * 1000 : null
+}
+
+export function fmtZccEpochSeconds(v?: string): string {
+  const ms = parseZccEpochSeconds(v)
+  return ms == null ? '—' : new Date(ms).toLocaleDateString()
+}
+
 /* ================= filtering ================= */
 
 export function isOffboardedUser(r: ZccUserRecord): boolean {
@@ -173,6 +188,30 @@ export function activeZccUsers(byUser: Record<string, ZccUserRecord>): ZccUserRe
 /** Offboarded users, sorted alphabetically — the Offboarded Devices page's list. */
 export function offboardedZccUsers(byUser: Record<string, ZccUserRecord>): ZccUserRecord[] {
   return Object.values(byUser).filter(isOffboardedUser)
+}
+
+/** Enrollment window (days) used to flag newly-registered devices — catches the
+ *  known gap where a new hire's device didn't get auto-enrolled promptly. */
+export const NEWLY_ENROLLED_DAYS = 14
+
+export function isNewlyEnrolled(d: ZccDevice): boolean {
+  const ms = parseZccEpochSeconds(d.registrationTime)
+  if (ms == null) return false
+  return Date.now() - ms <= NEWLY_ENROLLED_DAYS * 86400000
+}
+
+export function hasNewlyEnrolledDevice(r: ZccUserRecord): boolean {
+  return r.devices.some(isNewlyEnrolled)
+}
+
+/** Users with at least one device enrolled within the last NEWLY_ENROLLED_DAYS,
+ *  sorted most-recent-first — surfaced as its own section on the main page
+ *  (not a separate page) so new hires stay visible until they "graduate" into
+ *  the regular alphabetical list. */
+export function newlyEnrolledZccUsers(users: ZccUserRecord[]): ZccUserRecord[] {
+  const latestRegistration = (r: ZccUserRecord) =>
+    Math.max(...r.devices.map((d) => parseZccEpochSeconds(d.registrationTime) ?? 0))
+  return users.filter(hasNewlyEnrolledDevice).sort((a, b) => latestRegistration(b) - latestRegistration(a))
 }
 
 export function filterZccUsers(users: ZccUserRecord[], search: string): ZccUserRecord[] {
