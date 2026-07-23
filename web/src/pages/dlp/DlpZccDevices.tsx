@@ -17,6 +17,8 @@ import {
   NEWLY_ENROLLED_DAYS,
   offboardedZccUsers,
   ziaCounts,
+  zccRateLimitStatus,
+  ZCC_RATE_LIMIT_PER_24H,
   userZiaBadge,
   type ZccUserRecord,
 } from '../../lib/zcc'
@@ -107,6 +109,8 @@ export default function DlpZccDevices() {
   const offboardedUsers = offboardedZccUsers(zcc.byUser)
   const offboardedFiltered = filterZccUsers(offboardedUsers, offboardedSearch)
 
+  const rateLimit = zccRateLimitStatus(zcc.syncHistory)
+
   const sync = async () => {
     setSyncing(true)
     try {
@@ -137,6 +141,14 @@ export default function DlpZccDevices() {
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={sync}>
             {syncing ? '⏳ Syncing…' : '🔄 Sync Now'}
           </button>
+          <span
+            className={`hh-badge ${rateLimit.remaining === 0 ? 'hh-badge-danger' : rateLimit.remaining === 1 ? 'hh-badge-warning' : 'hh-badge-neutral'}`}
+            title={`Zscaler caps the ZIA status export at ${ZCC_RATE_LIMIT_PER_24H} calls per rolling 24 hours (not a reset at midnight). The daily cron uses one automatically — this counts every sync attempt, cron or manual, success or failure, in the last 24 hours.`}
+          >
+            {rateLimit.remaining > 0
+              ? `${rateLimit.remaining} manual sync${rateLimit.remaining !== 1 ? 's' : ''} left (rolling 24h)`
+              : `Rate limit reached — next slot ~${fmtZccDate(rateLimit.nextSlotFreeAt)}`}
+          </span>
         </div>
       </div>
 
