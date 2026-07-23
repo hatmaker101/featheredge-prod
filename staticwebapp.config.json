@@ -13,6 +13,18 @@
   "routes": [
     { "route": "/api/db", "allowedRoles": ["anonymous"] },
     { "route": "/.auth/login/aad", "allowedRoles": ["anonymous"] },
+    { "route": "/assets/*", "allowedRoles": ["anonymous"] },
+    { "route": "/*.js", "allowedRoles": ["anonymous"] },
+    { "route": "/*.css", "allowedRoles": ["anonymous"] },
+    { "route": "/*.png", "allowedRoles": ["anonymous"] },
+    { "route": "/*.jpg", "allowedRoles": ["anonymous"] },
+    { "route": "/*.jpeg", "allowedRoles": ["anonymous"] },
+    { "route": "/*.gif", "allowedRoles": ["anonymous"] },
+    { "route": "/*.svg", "allowedRoles": ["anonymous"] },
+    { "route": "/*.ico", "allowedRoles": ["anonymous"] },
+    { "route": "/*.woff", "allowedRoles": ["anonymous"] },
+    { "route": "/*.woff2", "allowedRoles": ["anonymous"] },
+    { "route": "/*.ttf", "allowedRoles": ["anonymous"] },
     { "route": "/*", "allowedRoles": ["authenticated"] }
   ],
   "responseOverrides": {
