@@ -52,6 +52,15 @@ export interface ZccSyncEntry {
   csvError?: string | null
 }
 
+/** An Entra user created recently with no device anywhere in ZCC yet — the
+ *  known "Zscaler didn't auto-enroll this new hire" gap. */
+export interface ZccNewHireCandidate {
+  displayName: string
+  upn: string
+  mail?: string
+  createdDateTime: string
+}
+
 export interface ZccData {
   syncedAt: string | null
   /** Last run that actually got a fresh ZIA-status match from Zscaler's CSV
@@ -61,6 +70,8 @@ export interface ZccData {
   ziaRefreshedAt: string | null
   byUser: Record<string, ZccUserRecord>
   unassignedDevices: ZccDevice[]
+  /** Recently-created Entra users with zero devices anywhere in ZCC. */
+  notYetEnrolled: ZccNewHireCandidate[]
   syncHistory: ZccSyncEntry[]
 }
 
@@ -69,6 +80,7 @@ export const emptyZccData = (): ZccData => ({
   ziaRefreshedAt: null,
   byUser: {},
   unassignedDevices: [],
+  notYetEnrolled: [],
   syncHistory: [],
 })
 
@@ -79,6 +91,7 @@ function normalizeZcc(d: ZccData | null | undefined): ZccData {
     ziaRefreshedAt: d.ziaRefreshedAt || null,
     byUser: d.byUser || {},
     unassignedDevices: d.unassignedDevices || [],
+    notYetEnrolled: d.notYetEnrolled || [],
     syncHistory: d.syncHistory || [],
   }
 }
@@ -227,6 +240,15 @@ export function filterZccUsers(users: ZccUserRecord[], search: string): ZccUserR
   )
 }
 
+export function filterNewHireCandidates(list: ZccNewHireCandidate[], search: string): ZccNewHireCandidate[] {
+  const all = [...list].sort((a, b) => new Date(b.createdDateTime).getTime() - new Date(a.createdDateTime).getTime())
+  const q = search.trim().toLowerCase()
+  if (!q) return all
+  return all.filter(
+    (c) => c.displayName.toLowerCase().includes(q) || c.upn.toLowerCase().includes(q) || (c.mail || '').toLowerCase().includes(q),
+  )
+}
+
 /* ================= CSV export ================= */
 
 export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], filtered: ZccUserRecord[]) {
@@ -251,6 +273,16 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
   downloadCsv(
     'zcc-devices' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
     ['User', 'Offboarded', 'Hostname', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
+    rows,
+  )
+}
+
+export function exportNewHireCandidatesCsv(scope: ExportScope, all: ZccNewHireCandidate[], filtered: ZccNewHireCandidate[]) {
+  const source = scope === 'view' ? filtered : all
+  const rows = source.map((c) => [c.displayName, c.upn, c.mail || '', fmtZccDate(c.createdDateTime)])
+  downloadCsv(
+    'zcc-not-yet-enrolled' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
+    ['Name', 'UPN', 'Email', 'Entra Created'],
     rows,
   )
 }

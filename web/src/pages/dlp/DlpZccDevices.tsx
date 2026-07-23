@@ -8,7 +8,9 @@ import { blobKey } from '../../lib/hooks'
 import {
   ZCC_BLOB,
   activeZccUsers,
+  exportNewHireCandidatesCsv,
   exportZccDevicesCsv,
+  filterNewHireCandidates,
   filterZccUsers,
   fmtZccDate,
   isOffboardedUser,
@@ -21,6 +23,8 @@ import {
 import { useDlp } from './dlpStore'
 import ZccDeviceTable from './ZccDeviceTable'
 
+type ZccTab = 'active' | 'new-enrolled' | 'not-enrolled'
+
 interface SyncPayload {
   deviceCount?: number
   userCount?: number
@@ -30,9 +34,7 @@ interface SyncPayload {
   error?: string
 }
 
-/** Per-user card + device table — used for both the main list and the
- *  "Recently Enrolled" spotlight section, which share everything but an
- *  optional extra tag and border accent. */
+/** Per-user card + device table — used across all three tabs. */
 function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: string; label: string }; borderColor?: string }) {
   const badge = userZiaBadge(r.devices)
   const cardStyle: React.CSSProperties = borderColor
@@ -68,7 +70,10 @@ function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: s
 export default function DlpZccDevices() {
   const q = useDlp()
   const qc = useQueryClient()
-  const [search, setSearch] = useState('')
+  const [tab, setTab] = useState<ZccTab>('active')
+  const [activeSearch, setActiveSearch] = useState('')
+  const [newEnrolledSearch, setNewEnrolledSearch] = useState('')
+  const [notEnrolledSearch, setNotEnrolledSearch] = useState('')
   const [syncing, setSyncing] = useState(false)
 
   if (q.zccState.isError)
@@ -87,12 +92,17 @@ export default function DlpZccDevices() {
 
   const zcc = q.zcc
   const offboardedCount = Object.values(zcc.byUser).filter(isOffboardedUser).length
-  const allUsers = activeZccUsers(zcc.byUser)
-  const filteredUsers = filterZccUsers(allUsers, search)
-  const allDevices = [...allUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
+  const activeUsers = activeZccUsers(zcc.byUser)
+  const activeFiltered = filterZccUsers(activeUsers, activeSearch)
+  const allDevices = [...activeUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
   const distinctDevices = new Set(allDevices.map((d) => d.udid).filter(Boolean))
   const counts = ziaCounts(allDevices)
-  const newlyEnrolled = newlyEnrolledZccUsers(allUsers)
+
+  const newlyEnrolled = newlyEnrolledZccUsers(activeUsers)
+  const newlyEnrolledFiltered = filterZccUsers(newlyEnrolled, newEnrolledSearch)
+
+  const notYetEnrolled = zcc.notYetEnrolled
+  const notYetEnrolledFiltered = filterNewHireCandidates(notYetEnrolled, notEnrolledSearch)
 
   const sync = async () => {
     setSyncing(true)
@@ -119,35 +129,19 @@ export default function DlpZccDevices() {
     <>
       <PageHeader eyebrow="DLP audit" title="ZCC Devices" sub="Zscaler Client Connector enrollment and per-device ZIA status." />
       <div className="hh-toolbar">
-        <div className="hh-toolbar-group">
-          <span className="hh-badge hh-badge-neutral">{distinctDevices.size} enrolled device(s)</span>
-          <span className="hh-badge hh-badge-success">{counts.enabled} enabled</span>
-          {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled - no recent check-ins</span>}
-          {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
-          {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
-          {newlyEnrolled.length > 0 && (
-            <span className="hh-badge hh-badge-info">
-              🆕 {newlyEnrolled.length} enrolled in last {NEWLY_ENROLLED_DAYS}d
-            </span>
-          )}
-        </div>
+        <div className="hh-toolbar-group" />
         <div className="hh-toolbar-group">
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={sync}>
             {syncing ? '⏳ Syncing…' : '🔄 Sync Now'}
           </button>
-          <ExportMenu
-            viewCount={filteredUsers.length}
-            allCount={allUsers.length}
-            onExport={(scope) => exportZccDevicesCsv(scope, allUsers, filteredUsers)}
-          />
-          <SearchBox value={search} placeholder="Search user / hostname / UDID…" width={220} onSubmit={setSearch} />
         </div>
       </div>
 
       <div className="section-sub">
-        Enrolled Client Connector devices and whether each has ZIA enabled or disabled, pulled from Zscaler's Client
-        Connector Portal API. This endpoint is rate-limited on Zscaler's side — the daily cron sync already covers
-        this; avoid repeated manual syncs.
+        Enrolled Client Connector devices, whether each has ZIA enabled or disabled, and known enrollment gaps —
+        pulled from Zscaler's Client Connector Portal API and cross-referenced against Entra. The service-status
+        export is rate-limited on Zscaler's side — the daily cron sync already covers this; avoid repeated manual
+        syncs.
         {zcc.syncedAt && <span style={{ color: 'var(--hh-text-light)' }}> Device list last synced {fmtZccDate(zcc.syncedAt)}.</span>}
         {zcc.ziaRefreshedAt && zcc.ziaRefreshedAt !== zcc.syncedAt && (
           <span style={{ color: 'var(--hh-text-light)' }}> ZIA status last refreshed {fmtZccDate(zcc.ziaRefreshedAt)} — most recent sync(s) couldn't reach the status export.</span>
@@ -161,42 +155,146 @@ export default function DlpZccDevices() {
         )}
       </div>
 
-      {zcc.syncedAt && newlyEnrolled.length > 0 && (
+      <div className="hh-tabs">
+        <button className={`hh-tab ${tab === 'active' ? 'active' : ''}`} onClick={() => setTab('active')}>
+          Active Devices
+        </button>
+        <button className={`hh-tab ${tab === 'new-enrolled' ? 'active' : ''}`} onClick={() => setTab('new-enrolled')}>
+          Recently Enrolled ({newlyEnrolled.length})
+        </button>
+        <button className={`hh-tab ${tab === 'not-enrolled' ? 'active' : ''}`} onClick={() => setTab('not-enrolled')}>
+          New Hires Not Yet Enrolled ({notYetEnrolled.length})
+        </button>
+      </div>
+
+      {tab === 'active' && (
         <>
-          <div style={{ fontWeight: 600, fontSize: 14, margin: '4px 0' }}>
-            🆕 Recently Enrolled{' '}
-            <span style={{ fontSize: 12, color: 'var(--hh-text-light)', fontWeight: 400 }}>
-              — device registered within the last {NEWLY_ENROLLED_DAYS} days. Check new hires here promptly; a device
-              that never shows up is exactly the "silent auto-enrollment miss" gap this catches.
-            </span>
+          <div className="hh-toolbar">
+            <div className="hh-toolbar-group">
+              <span className="hh-badge hh-badge-neutral">{distinctDevices.size} enrolled device(s)</span>
+              <span className="hh-badge hh-badge-success">{counts.enabled} enabled</span>
+              {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled - no recent check-ins</span>}
+              {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
+              {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
+            </div>
+            <div className="hh-toolbar-group">
+              <ExportMenu
+                viewCount={activeFiltered.length}
+                allCount={activeUsers.length}
+                onExport={(scope) => exportZccDevicesCsv(scope, activeUsers, activeFiltered)}
+              />
+              <SearchBox value={activeSearch} placeholder="Search user / hostname / UDID…" width={220} onSubmit={setActiveSearch} />
+            </div>
           </div>
-          {newlyEnrolled.map((r) => (
-            <ZccUserCard key={'new-' + r.user} r={r} tag={{ cls: 'hh-badge-info', label: '🆕 New' }} borderColor="var(--hh-frost)" />
-          ))}
-          <div style={{ borderTop: '1px solid var(--hh-border)', margin: '4px 0 16px' }} />
+
+          {!zcc.syncedAt ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>
+              Not synced yet. Click <strong>Sync Now</strong> to pull enrolled devices and ZIA status.
+            </div>
+          ) : activeFiltered.length === 0 ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>No users match the current filter.</div>
+          ) : (
+            activeFiltered.map((r) => <ZccUserCard key={r.user} r={r} />)
+          )}
+
+          {zcc.syncedAt && zcc.unassignedDevices.length > 0 && (
+            <div className="hh-card" style={{ marginTop: 12 }}>
+              <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>
+                Unassigned devices ({zcc.unassignedDevices.length})
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 4 }}>
+                Devices with no associated user (kiosks, decommissioned, or deregistered accounts).
+              </div>
+              <ZccDeviceTable devices={zcc.unassignedDevices} />
+            </div>
+          )}
         </>
       )}
 
-      {!zcc.syncedAt ? (
-        <div className="hh-card" style={{ marginTop: 12 }}>
-          Not synced yet. Click <strong>Sync Now</strong> to pull enrolled devices and ZIA status.
-        </div>
-      ) : filteredUsers.length === 0 ? (
-        <div className="hh-card" style={{ marginTop: 12 }}>No users match the current filter.</div>
-      ) : (
-        filteredUsers.map((r) => <ZccUserCard key={r.user} r={r} />)
+      {tab === 'new-enrolled' && (
+        <>
+          <div className="hh-toolbar">
+            <div className="hh-toolbar-group">
+              <span className="hh-badge hh-badge-info">
+                🆕 {newlyEnrolled.length} user(s) enrolled in last {NEWLY_ENROLLED_DAYS}d
+              </span>
+            </div>
+            <div className="hh-toolbar-group">
+              <ExportMenu
+                viewCount={newlyEnrolledFiltered.length}
+                allCount={newlyEnrolled.length}
+                onExport={(scope) => exportZccDevicesCsv(scope, newlyEnrolled, newlyEnrolledFiltered)}
+              />
+              <SearchBox value={newEnrolledSearch} placeholder="Search user / hostname / UDID…" width={220} onSubmit={setNewEnrolledSearch} />
+            </div>
+          </div>
+          <div className="section-sub">
+            Devices registered within the last {NEWLY_ENROLLED_DAYS} days, most recent first. Sorted out of the main
+            list so new enrollments stay visible until they "graduate" into the regular fleet.
+          </div>
+          {!zcc.syncedAt ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>Not synced yet.</div>
+          ) : newlyEnrolledFiltered.length === 0 ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>No devices enrolled in the last {NEWLY_ENROLLED_DAYS} days.</div>
+          ) : (
+            newlyEnrolledFiltered.map((r) => <ZccUserCard key={r.user} r={r} borderColor="var(--hh-frost)" />)
+          )}
+        </>
       )}
 
-      {zcc.syncedAt && zcc.unassignedDevices.length > 0 && (
-        <div className="hh-card" style={{ marginTop: 12 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>
-            Unassigned devices ({zcc.unassignedDevices.length})
+      {tab === 'not-enrolled' && (
+        <>
+          <div className="hh-toolbar">
+            <div className="hh-toolbar-group">
+              <span className="hh-badge hh-badge-danger">
+                ⚠ {notYetEnrolled.length} new hire(s) without an enrolled device
+              </span>
+            </div>
+            <div className="hh-toolbar-group">
+              <ExportMenu
+                viewCount={notYetEnrolledFiltered.length}
+                allCount={notYetEnrolled.length}
+                onExport={(scope) => exportNewHireCandidatesCsv(scope, notYetEnrolled, notYetEnrolledFiltered)}
+              />
+              <SearchBox value={notEnrolledSearch} placeholder="Search name / email…" width={220} onSubmit={setNotEnrolledSearch} />
+            </div>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--hh-text-light)', marginBottom: 4 }}>
-            Devices with no associated user (kiosks, decommissioned, or deregistered accounts).
+          <div className="section-sub">
+            Entra accounts created within the last {NEWLY_ENROLLED_DAYS} days that have no device anywhere in ZCC —
+            the known gap where Zscaler doesn't always auto-enroll a new hire. Chase these down before they age out
+            of this window.
           </div>
-          <ZccDeviceTable devices={zcc.unassignedDevices} />
-        </div>
+          {!zcc.syncedAt ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>Not synced yet.</div>
+          ) : notYetEnrolledFiltered.length === 0 ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>
+              No recently-created Entra accounts are missing a ZCC device. 🎉
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="hh-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>UPN</th>
+                    <th>Email</th>
+                    <th>Entra Created</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {notYetEnrolledFiltered.map((c) => (
+                    <tr key={c.upn}>
+                      <td>{c.displayName || '—'}</td>
+                      <td>{c.upn}</td>
+                      <td>{c.mail || '—'}</td>
+                      <td>{fmtZccDate(c.createdDateTime)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </>
   )

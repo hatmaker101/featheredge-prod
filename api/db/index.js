@@ -1710,7 +1710,7 @@ async function handleZccDeviceSync(context, req) {
   try {
     const now = new Date().toISOString();
     let store = await loadStore(target, ZCC_BLOB);
-    if (!store) store = { id: ZCC_BLOB, syncHistory: [] };
+    if (!store) store = { id: ZCC_BLOB, syncHistory: [], notYetEnrolled: [] };
 
     // downloadServiceStatus is suspected rate-limited on Zscaler's side (seen: 3
     // successful pulls, then a 4th within ~18h came back empty). A failed/empty
@@ -1739,25 +1739,45 @@ async function handleZccDeviceSync(context, req) {
     // matches = still relying on a carried-forward value from a previous sync.
     const carriedForward = devices.filter(d => d.ziaEnabled !== null).length - csvStats.matched;
 
-    // Offboarding cross-reference — a user whose device is still enrolled in ZCC
-    // (with ZIA status possibly still "Enabled") after their Entra account is
-    // disabled/removed is exactly the gap this flag exists to catch. Reuses the
-    // same enabled-directory-users source as the PIM companion picker rather than
-    // a fresh Graph query. Entra's Users API isn't rate-limited like the ZCC CSV
-    // export, but on any failure we still carry the previous flag forward rather
+    // Entra cross-reference — two things, one Graph pull. Reuses the same
+    // enabled-directory-users source as the PIM companion picker rather than a
+    // fresh Graph query. Entra's Users API isn't rate-limited like the ZCC CSV
+    // export, but on any failure we still carry prior results forward rather
     // than silently dropping the signal.
-    let enabledSet = null;
-    try {
-      const candidates = await fetchCompanionCandidates();
-      enabledSet = new Set();
+    //   1. Offboarding: a user whose device is still enrolled in ZCC after their
+    //      Entra account is disabled/removed is exactly the gap this flag exists
+    //      to catch.
+    //   2. New-hire enrollment gap: an Entra account created within the last
+    //      NEW_HIRE_WINDOW_DAYS with NO device anywhere in ZCC (not just this
+    //      user's own devices — the full fleet) means Zscaler never
+    //      auto-enrolled them — the exact known gap this list exists to catch,
+    //      before it silently ages out of anyone's attention.
+    const NEW_HIRE_WINDOW_DAYS = 14;
+    let candidates = null;
+    try { candidates = await fetchCompanionCandidates(); }
+    catch (e) { context.log.error('ZCC Entra cross-reference failed (offboarded flags + new-hire list carried forward):', e.message); }
+
+    if (candidates) {
+      const enabledSet = new Set();
       for (const c of candidates) {
         if (c.upn) enabledSet.add(c.upn.toLowerCase());
         if (c.mail) enabledSet.add(c.mail.toLowerCase());
       }
-    } catch (e) { context.log.error('ZCC offboarded cross-reference failed (prior flags carried forward):', e.message); }
-    for (const d of devices) {
-      if (enabledSet) d.offboarded = !!d.user && !enabledSet.has(d.user.toLowerCase());
-      else { const prev = d.udid && prevZiaByUdid.get(d.udid); d.offboarded = prev ? !!prev.offboarded : false; }
+      for (const d of devices) d.offboarded = !!d.user && !enabledSet.has(d.user.toLowerCase());
+
+      const deviceUserSet = new Set(devices.map(d => (d.user || '').toLowerCase()).filter(Boolean));
+      const cutoff = Date.now() - NEW_HIRE_WINDOW_DAYS * 86400000;
+      store.notYetEnrolled = candidates
+        .filter(c => {
+          const created = Date.parse(c.createdDateTime || '');
+          if (!created || created < cutoff) return false;
+          const upn = (c.upn || '').toLowerCase(), mail = (c.mail || '').toLowerCase();
+          return !(upn && deviceUserSet.has(upn)) && !(mail && deviceUserSet.has(mail));
+        })
+        .map(c => ({ displayName: c.displayName, upn: c.upn, mail: c.mail, createdDateTime: c.createdDateTime }));
+    } else {
+      for (const d of devices) { const prev = d.udid && prevZiaByUdid.get(d.udid); d.offboarded = prev ? !!prev.offboarded : false; }
+      // store.notYetEnrolled intentionally left untouched — carried forward from the prior sync.
     }
 
     const byUser = {}; const unassigned = [];
@@ -3266,10 +3286,10 @@ async function handlePimDeviceAssignments(context, req) {
 async function fetchCompanionCandidates() {
   const token = await getGraphToken();
   const raw = await graphGetAllPages(token,
-    'https://graph.microsoft.com/v1.0/users?$select=id,displayName,userPrincipalName,mail,accountEnabled&$top=999');
+    'https://graph.microsoft.com/v1.0/users?$select=id,displayName,userPrincipalName,mail,accountEnabled,createdDateTime&$top=999');
   return (raw || [])
     .filter(u => u.accountEnabled !== false && u.userPrincipalName && !/\.onmicrosoft\.com$/i.test(u.userPrincipalName))
-    .map(u => ({ id: u.id, displayName: u.displayName || '', upn: u.userPrincipalName, mail: u.mail || '' }))
+    .map(u => ({ id: u.id, displayName: u.displayName || '', upn: u.userPrincipalName, mail: u.mail || '', createdDateTime: u.createdDateTime || '' }))
     .sort((a, b) => (a.displayName || a.upn).localeCompare(b.displayName || b.upn));
 }
 
