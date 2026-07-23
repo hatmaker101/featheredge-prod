@@ -13,9 +13,9 @@ import {
   filterNewHireCandidates,
   filterZccUsers,
   fmtZccDate,
-  isOffboardedUser,
   newlyEnrolledZccUsers,
   NEWLY_ENROLLED_DAYS,
+  offboardedZccUsers,
   ziaCounts,
   userZiaBadge,
   type ZccUserRecord,
@@ -23,7 +23,7 @@ import {
 import { useDlp } from './dlpStore'
 import ZccDeviceTable from './ZccDeviceTable'
 
-type ZccTab = 'active' | 'new-enrolled' | 'not-enrolled'
+type ZccTab = 'active' | 'new-enrolled' | 'not-enrolled' | 'offboarded'
 
 interface SyncPayload {
   deviceCount?: number
@@ -34,7 +34,7 @@ interface SyncPayload {
   error?: string
 }
 
-/** Per-user card + device table — used across all three tabs. */
+/** Per-user card + device table — used across all four tabs. */
 function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: string; label: string }; borderColor?: string }) {
   const badge = userZiaBadge(r.devices)
   const cardStyle: React.CSSProperties = borderColor
@@ -74,6 +74,7 @@ export default function DlpZccDevices() {
   const [activeSearch, setActiveSearch] = useState('')
   const [newEnrolledSearch, setNewEnrolledSearch] = useState('')
   const [notEnrolledSearch, setNotEnrolledSearch] = useState('')
+  const [offboardedSearch, setOffboardedSearch] = useState('')
   const [syncing, setSyncing] = useState(false)
 
   if (q.zccState.isError)
@@ -91,7 +92,6 @@ export default function DlpZccDevices() {
     )
 
   const zcc = q.zcc
-  const offboardedCount = Object.values(zcc.byUser).filter(isOffboardedUser).length
   const activeUsers = activeZccUsers(zcc.byUser)
   const activeFiltered = filterZccUsers(activeUsers, activeSearch)
   const allDevices = [...activeUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
@@ -103,6 +103,9 @@ export default function DlpZccDevices() {
 
   const notYetEnrolled = zcc.notYetEnrolled
   const notYetEnrolledFiltered = filterNewHireCandidates(notYetEnrolled, notEnrolledSearch)
+
+  const offboardedUsers = offboardedZccUsers(zcc.byUser)
+  const offboardedFiltered = filterZccUsers(offboardedUsers, offboardedSearch)
 
   const sync = async () => {
     setSyncing(true)
@@ -146,13 +149,6 @@ export default function DlpZccDevices() {
         {zcc.ziaRefreshedAt && zcc.ziaRefreshedAt !== zcc.syncedAt && (
           <span style={{ color: 'var(--hh-text-light)' }}> ZIA status last refreshed {fmtZccDate(zcc.ziaRefreshedAt)} — most recent sync(s) couldn't reach the status export.</span>
         )}
-        {offboardedCount > 0 && (
-          <span style={{ color: 'var(--hh-text-light)' }}>
-            {' '}
-            {offboardedCount} offboarded employee{offboardedCount !== 1 ? 's' : ''} with enrolled device(s) — see the{' '}
-            <strong>Offboarded Devices</strong> page.
-          </span>
-        )}
       </div>
 
       <div className="hh-tabs">
@@ -164,6 +160,9 @@ export default function DlpZccDevices() {
         </button>
         <button className={`hh-tab ${tab === 'not-enrolled' ? 'active' : ''}`} onClick={() => setTab('not-enrolled')}>
           New Hires Not Yet Enrolled ({notYetEnrolled.length})
+        </button>
+        <button className={`hh-tab ${tab === 'offboarded' ? 'active' : ''}`} onClick={() => setTab('offboarded')}>
+          Offboarded ({offboardedUsers.length})
         </button>
       </div>
 
@@ -293,6 +292,38 @@ export default function DlpZccDevices() {
                 </tbody>
               </table>
             </div>
+          )}
+        </>
+      )}
+
+      {tab === 'offboarded' && (
+        <>
+          <div className="hh-toolbar">
+            <div className="hh-toolbar-group">
+              <span className="hh-badge hh-badge-danger">{offboardedUsers.length} offboarded user(s) still enrolled</span>
+            </div>
+            <div className="hh-toolbar-group">
+              <ExportMenu
+                viewCount={offboardedFiltered.length}
+                allCount={offboardedUsers.length}
+                onExport={(scope) => exportZccDevicesCsv(scope, offboardedUsers, offboardedFiltered)}
+              />
+              <SearchBox value={offboardedSearch} placeholder="Search user / hostname / UDID…" width={220} onSubmit={setOffboardedSearch} />
+            </div>
+          </div>
+          <div className="section-sub">
+            Users whose Entra account is no longer enabled, but who still have an enrolled Client Connector device —
+            cross-referenced against Entra's currently-enabled directory users. These should typically be
+            deregistered from Client Connector as part of offboarding cleanup.
+          </div>
+          {!zcc.syncedAt ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>Not synced yet.</div>
+          ) : offboardedFiltered.length === 0 ? (
+            <div className="hh-card" style={{ marginTop: 12 }}>
+              No offboarded employees currently have an enrolled ZCC device. 🎉
+            </div>
+          ) : (
+            offboardedFiltered.map((r) => <ZccUserCard key={r.user} r={r} />)
           )}
         </>
       )}
