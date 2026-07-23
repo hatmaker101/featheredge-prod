@@ -194,7 +194,7 @@ export function zccRateLimitStatus(syncHistory: ZccSyncEntry[]): ZccRateLimitSta
   return { usedLast24h, remaining, nextSlotFreeAt }
 }
 
-export function fmtZccDate(iso?: string): string {
+export function fmtZccDate(iso?: string | null): string {
   if (!iso) return '—'
   const d = new Date(iso)
   if (isNaN(d.getTime())) return iso
