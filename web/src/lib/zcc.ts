@@ -28,6 +28,10 @@ export interface ZccDevice {
   ziaEnabled: boolean | null
   ziaHealth?: string
   ziaLastSeen?: string
+  /** True when this device's user isn't in Entra's current enabled-user set —
+   *  cross-referenced server-side against the same source as the PIM companion
+   *  picker. A strong signal the device should have been deregistered from ZCC. */
+  offboarded?: boolean
 }
 
 export interface ZccUserRecord {
@@ -157,8 +161,17 @@ export function fmtZccDate(iso?: string): string {
 
 /* ================= filtering ================= */
 
+export function isOffboardedUser(r: ZccUserRecord): boolean {
+  return r.devices.some((d) => d.offboarded)
+}
+
 export function filterZccUsers(byUser: Record<string, ZccUserRecord>, search: string): ZccUserRecord[] {
-  const all = Object.values(byUser).sort((a, b) => a.user.localeCompare(b.user))
+  // Offboarded-but-still-enrolled users sort first — that's the attention-worthy case.
+  const all = Object.values(byUser).sort((a, b) => {
+    const ao = isOffboardedUser(a) ? 0 : 1
+    const bo = isOffboardedUser(b) ? 0 : 1
+    return ao - bo || a.user.localeCompare(b.user)
+  })
   const q = search.trim().toLowerCase()
   if (!q) return all
   return all.filter(
@@ -179,6 +192,7 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
     for (const d of r.devices) {
       rows.push([
         r.user,
+        d.offboarded ? 'Yes' : 'No',
         zccHostnameLabel(d.hostname),
         d.osVersion || '',
         d.agentVersion || '',
@@ -192,7 +206,7 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
   }
   downloadCsv(
     'zcc-devices' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
-    ['User', 'Hostname', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
+    ['User', 'Offboarded', 'Hostname', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
     rows,
   )
 }

@@ -1659,6 +1659,7 @@ function zccNormalizeDevice(r) {
     ziaEnabled: null,     // true | false | null (unknown — CSV merge failed/no match)
     ziaHealth: '',        // e.g. 'Active' | 'Inactive'
     ziaLastSeen: '',      // e.g. '2026-07-22 19:36:43 GMT'
+    offboarded: false,    // overwritten below once cross-referenced against Entra
   };
 }
 
@@ -1737,6 +1738,27 @@ async function handleZccDeviceSync(context, req) {
     // Devices with a known status (fresh or carried forward) minus this run's fresh
     // matches = still relying on a carried-forward value from a previous sync.
     const carriedForward = devices.filter(d => d.ziaEnabled !== null).length - csvStats.matched;
+
+    // Offboarding cross-reference — a user whose device is still enrolled in ZCC
+    // (with ZIA status possibly still "Enabled") after their Entra account is
+    // disabled/removed is exactly the gap this flag exists to catch. Reuses the
+    // same enabled-directory-users source as the PIM companion picker rather than
+    // a fresh Graph query. Entra's Users API isn't rate-limited like the ZCC CSV
+    // export, but on any failure we still carry the previous flag forward rather
+    // than silently dropping the signal.
+    let enabledSet = null;
+    try {
+      const candidates = await fetchCompanionCandidates();
+      enabledSet = new Set();
+      for (const c of candidates) {
+        if (c.upn) enabledSet.add(c.upn.toLowerCase());
+        if (c.mail) enabledSet.add(c.mail.toLowerCase());
+      }
+    } catch (e) { context.log.error('ZCC offboarded cross-reference failed (prior flags carried forward):', e.message); }
+    for (const d of devices) {
+      if (enabledSet) d.offboarded = !!d.user && !enabledSet.has(d.user.toLowerCase());
+      else { const prev = d.udid && prevZiaByUdid.get(d.udid); d.offboarded = prev ? !!prev.offboarded : false; }
+    }
 
     const byUser = {}; const unassigned = [];
     for (const d of devices) {

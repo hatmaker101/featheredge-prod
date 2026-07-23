@@ -10,6 +10,7 @@ import {
   exportZccDevicesCsv,
   filterZccUsers,
   fmtZccDate,
+  isOffboardedUser,
   ziaCounts,
   ziaStatusBadge,
   userZiaBadge,
@@ -99,6 +100,7 @@ export default function DlpZccDevices() {
   const allDevices = [...allUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
   const distinctDevices = new Set(allDevices.map((d) => d.udid).filter(Boolean))
   const counts = ziaCounts(allDevices)
+  const offboardedCount = allUsers.filter(isOffboardedUser).length
 
   const sync = async () => {
     setSyncing(true)
@@ -131,6 +133,11 @@ export default function DlpZccDevices() {
           {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled, not connected</span>}
           {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
           {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
+          {offboardedCount > 0 && (
+            <span className="hh-badge hh-badge-danger" title="User's Entra account is disabled/removed but still has an enrolled device">
+              ⚠ {offboardedCount} offboarded user{offboardedCount !== 1 ? 's' : ''} still enrolled
+            </span>
+          )}
         </div>
         <div className="hh-toolbar-group">
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={sync}>
@@ -164,8 +171,9 @@ export default function DlpZccDevices() {
       ) : (
         filteredUsers.map((r) => {
           const badge = userZiaBadge(r.devices)
+          const offboarded = isOffboardedUser(r)
           const cardStyle: React.CSSProperties =
-            badge.cls === 'hh-badge-danger'
+            offboarded || badge.cls === 'hh-badge-danger'
               ? { borderLeft: '4px solid var(--hh-danger)' }
               : r.devices.length
                 ? { borderLeft: '4px solid #16a34a' }
@@ -176,6 +184,15 @@ export default function DlpZccDevices() {
                 <div>
                   <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
                     {r.user}
+                    {offboarded && (
+                      <span
+                        className="hh-badge hh-badge-danger"
+                        style={{ fontSize: 10 }}
+                        title="Not in Entra's current enabled-user set — verify this device should still be enrolled"
+                      >
+                        ⚠ Offboarded
+                      </span>
+                    )}
                     <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
                       {badge.label}
                     </span>
