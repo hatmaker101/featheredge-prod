@@ -1707,13 +1707,36 @@ async function handleZccDeviceSync(context, req) {
   const { container: target, error } = getContainers();
   if (error) { context.res = { status: 500, body: { error } }; return; }
   try {
+    const now = new Date().toISOString();
+    let store = await loadStore(target, ZCC_BLOB);
+    if (!store) store = { id: ZCC_BLOB, syncHistory: [] };
+
+    // downloadServiceStatus is suspected rate-limited on Zscaler's side (seen: 3
+    // successful pulls, then a 4th within ~18h came back empty). A failed/empty
+    // fetch this run should NOT visibly regress every device to "Unknown" — carry
+    // forward each device's last known ZIA status (by UDID) as the starting point;
+    // a fresh CSV match below overwrites it per-device when this run succeeds.
+    const prevZiaByUdid = new Map();
+    for (const r of Object.values(store.byUser || {})) for (const d of r.devices || []) if (d.udid) prevZiaByUdid.set(d.udid, d);
+    for (const d of store.unassignedDevices || []) if (d.udid) prevZiaByUdid.set(d.udid, d);
+
     const token = await getZiaToken();
     const rawDevices = await fetchAllZccDevices(token);
     const devices = rawDevices.map(zccNormalizeDevice);
+    for (const d of devices) {
+      const prev = d.udid && prevZiaByUdid.get(d.udid);
+      if (prev && prev.ziaEnabled !== null) {
+        d.ziaEnabled = prev.ziaEnabled; d.ziaHealth = prev.ziaHealth; d.ziaLastSeen = prev.ziaLastSeen;
+      }
+    }
 
     let csvStats = { matched: 0, unmatched: devices.length, ziaColumnFound: false };
+    let csvError = null;
     try { csvStats = zccMergeCsvStatus(devices, await fetchZccServiceStatusCsv(token)); }
-    catch (e) { context.log.error('ZCC CSV export failed (device list still synced):', e.message); }
+    catch (e) { csvError = e.message; context.log.error('ZCC CSV export failed (device list still synced, prior ZIA status carried forward):', e.message); }
+    // Devices with a known status (fresh or carried forward) minus this run's fresh
+    // matches = still relying on a carried-forward value from a previous sync.
+    const carriedForward = devices.filter(d => d.ziaEnabled !== null).length - csvStats.matched;
 
     const byUser = {}; const unassigned = [];
     for (const d of devices) {
@@ -1723,18 +1746,17 @@ async function handleZccDeviceSync(context, req) {
       byUser[key].devices.push(d);
     }
 
-    const now = new Date().toISOString();
-    let store = await loadStore(target, ZCC_BLOB);
-    if (!store) store = { id: ZCC_BLOB, syncHistory: [] };
     store.id = ZCC_BLOB;
     store.syncedAt = now;
+    if (csvStats.matched > 0) store.ziaRefreshedAt = now;
     store.byUser = byUser;
     store.unassignedDevices = unassigned;
     store.syncHistory = store.syncHistory || [];
     store.syncHistory.push({
       id: genId(), runAt: now, triggeredBy,
       deviceCount: devices.length, userCount: Object.keys(byUser).length,
-      csvMatched: csvStats.matched, csvUnmatched: csvStats.unmatched, ziaColumnFound: csvStats.ziaColumnFound
+      csvMatched: csvStats.matched, csvUnmatched: csvStats.unmatched, ziaColumnFound: csvStats.ziaColumnFound,
+      carriedForward, csvError
     });
 
     let persisted = false, persistError = null;
@@ -1746,7 +1768,8 @@ async function handleZccDeviceSync(context, req) {
       headers: { 'Content-Type': 'application/json' },
       body: {
         deviceCount: devices.length, userCount: Object.keys(byUser).length, unassignedCount: unassigned.length,
-        csv: csvStats, persisted, persistError, syncedAt: now
+        csv: { ...csvStats, carriedForward, csvError }, persisted, persistError, syncedAt: now,
+        ziaRefreshedAt: store.ziaRefreshedAt || null
       }
     };
   } catch (e) {

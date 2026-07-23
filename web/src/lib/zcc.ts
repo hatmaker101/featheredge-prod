@@ -44,10 +44,17 @@ export interface ZccSyncEntry {
   csvMatched?: number
   csvUnmatched?: number
   ziaColumnFound?: boolean
+  carriedForward?: number
+  csvError?: string | null
 }
 
 export interface ZccData {
   syncedAt: string | null
+  /** Last run that actually got a fresh ZIA-status match from Zscaler's CSV
+   *  export — distinct from `syncedAt` (device inventory) since that export
+   *  is suspected rate-limited and can fail while the inventory sync still
+   *  succeeds (status carried forward from the last successful match). */
+  ziaRefreshedAt: string | null
   byUser: Record<string, ZccUserRecord>
   unassignedDevices: ZccDevice[]
   syncHistory: ZccSyncEntry[]
@@ -55,6 +62,7 @@ export interface ZccData {
 
 export const emptyZccData = (): ZccData => ({
   syncedAt: null,
+  ziaRefreshedAt: null,
   byUser: {},
   unassignedDevices: [],
   syncHistory: [],
@@ -64,6 +72,7 @@ function normalizeZcc(d: ZccData | null | undefined): ZccData {
   if (!d || d.byUser === undefined) return emptyZccData()
   return {
     syncedAt: d.syncedAt || null,
+    ziaRefreshedAt: d.ziaRefreshedAt || null,
     byUser: d.byUser || {},
     unassignedDevices: d.unassignedDevices || [],
     syncHistory: d.syncHistory || [],

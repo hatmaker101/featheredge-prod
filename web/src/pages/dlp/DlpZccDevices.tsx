@@ -22,7 +22,8 @@ interface SyncPayload {
   deviceCount?: number
   userCount?: number
   unassignedCount?: number
-  csv?: { matched?: number; unmatched?: number; ziaColumnFound?: boolean }
+  csv?: { matched?: number; unmatched?: number; ziaColumnFound?: boolean; carriedForward?: number; csvError?: string | null }
+  ziaRefreshedAt?: string | null
   error?: string
 }
 
@@ -105,7 +106,14 @@ export default function DlpZccDevices() {
       const payload = await callAction<SyncPayload>('zcc-device-sync')
       if (payload.error) throw new Error(payload.error)
       await qc.invalidateQueries({ queryKey: blobKey(ZCC_BLOB) })
-      q.toast(`ZCC sync: ${payload.deviceCount ?? 0} device(s) across ${payload.userCount ?? 0} user(s)`)
+      const base = `ZCC sync: ${payload.deviceCount ?? 0} device(s) across ${payload.userCount ?? 0} user(s)`
+      if (payload.csv?.ziaColumnFound) {
+        q.toast(base)
+      } else {
+        q.toast(
+          `${base} — ⚠ ZIA status could not be refreshed this run (likely Zscaler-side rate limit); showing last known status for ${payload.csv?.carriedForward ?? 0} device(s).`,
+        )
+      }
     } catch (e) {
       q.toast('ZCC sync failed — ' + (e as Error).message)
     } finally {
@@ -141,7 +149,10 @@ export default function DlpZccDevices() {
         Enrolled Client Connector devices and whether each has ZIA enabled or disabled, pulled from Zscaler's Client
         Connector Portal API. This endpoint is rate-limited on Zscaler's side — the daily cron sync already covers
         this; avoid repeated manual syncs.
-        {zcc.syncedAt && <span style={{ color: 'var(--hh-text-light)' }}> Last synced {fmtZccDate(zcc.syncedAt)}.</span>}
+        {zcc.syncedAt && <span style={{ color: 'var(--hh-text-light)' }}> Device list last synced {fmtZccDate(zcc.syncedAt)}.</span>}
+        {zcc.ziaRefreshedAt && zcc.ziaRefreshedAt !== zcc.syncedAt && (
+          <span style={{ color: 'var(--hh-text-light)' }}> ZIA status last refreshed {fmtZccDate(zcc.ziaRefreshedAt)} — most recent sync(s) couldn't reach the status export.</span>
+        )}
       </div>
 
       {!zcc.syncedAt ? (
