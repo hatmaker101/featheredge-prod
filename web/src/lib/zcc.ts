@@ -208,6 +208,16 @@ export function offboardedZccUsers(byUser: Record<string, ZccUserRecord>): ZccUs
   return Object.values(byUser).filter(isOffboardedUser)
 }
 
+/** Narrows both the user list AND each user's devices down to a single ZIA status —
+ *  clicking a toolbar count (e.g. "12 enabled") drills into exactly those devices,
+ *  not just the users who happen to have one matching device among several. */
+export function filterZccUsersByStatus(users: ZccUserRecord[], status: ZiaStatusKind | null): ZccUserRecord[] {
+  if (!status) return users
+  return users
+    .map((r) => ({ ...r, devices: r.devices.filter((d) => ziaStatusKind(d) === status) }))
+    .filter((r) => r.devices.length > 0)
+}
+
 /** Enrollment window (days) used to flag newly-registered devices — catches the
  *  known gap where a new hire's device didn't get auto-enrolled promptly. */
 export const NEWLY_ENROLLED_DAYS = 14

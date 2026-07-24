@@ -29,7 +29,6 @@ export default function ZccDeviceTable({ devices }: { devices: ZccDevice[] }) {
                   <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
                     {badge.label}
                   </span>
-                  {d.ziaHealth && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>{d.ziaHealth}</div>}
                 </td>
                 <td>{fmtZccDate(d.ziaLastSeen)}</td>
                 <td>{d.osVersion || '—'}</td>

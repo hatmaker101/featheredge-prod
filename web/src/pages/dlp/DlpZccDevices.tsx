@@ -12,6 +12,7 @@ import {
   exportZccDevicesCsv,
   filterNewHireCandidates,
   filterZccUsers,
+  filterZccUsersByStatus,
   fmtZccDate,
   newlyEnrolledZccUsers,
   NEWLY_ENROLLED_DAYS,
@@ -19,6 +20,7 @@ import {
   ziaCounts,
   userZiaBadge,
   type ZccUserRecord,
+  type ZiaStatusKind,
 } from '../../lib/zcc'
 import { useDlp } from './dlpStore'
 import ZccDeviceTable from './ZccDeviceTable'
@@ -32,6 +34,41 @@ interface SyncPayload {
   csv?: { matched?: number; unmatched?: number; ziaColumnFound?: boolean; carriedForward?: number; csvError?: string | null }
   ziaRefreshedAt?: string | null
   error?: string
+}
+
+/** Clickable status-count badge — toggles a filter on click, dims when a
+ *  different filter is active, outlines itself when it's the active one. */
+function ZiaFilterBadge({
+  cls,
+  label,
+  active,
+  dim,
+  onClick,
+}: {
+  cls: string
+  label: string
+  active: boolean
+  dim: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={`hh-badge ${cls}`}
+      onClick={onClick}
+      title={active ? 'Click to clear this filter' : 'Click to show only these devices'}
+      style={{
+        cursor: 'pointer',
+        border: 'none',
+        font: 'inherit',
+        opacity: dim ? 0.5 : 1,
+        outline: active ? '2px solid currentColor' : 'none',
+        outlineOffset: 1,
+      }}
+    >
+      {label}
+    </button>
+  )
 }
 
 /** Per-user card + device table — used across all four tabs. */
@@ -75,6 +112,7 @@ export default function DlpZccDevices() {
   const qc = useQueryClient()
   const [tab, setTab] = useState<ZccTab>('active')
   const [activeSearch, setActiveSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<ZiaStatusKind | null>(null)
   const [newEnrolledSearch, setNewEnrolledSearch] = useState('')
   const [notEnrolledSearch, setNotEnrolledSearch] = useState('')
   const [offboardedSearch, setOffboardedSearch] = useState('')
@@ -96,7 +134,7 @@ export default function DlpZccDevices() {
 
   const zcc = q.zcc
   const activeUsers = activeZccUsers(zcc.byUser)
-  const activeFiltered = filterZccUsers(activeUsers, activeSearch)
+  const activeFiltered = filterZccUsers(filterZccUsersByStatus(activeUsers, statusFilter), activeSearch)
   const allDevices = [...activeUsers.flatMap((r) => r.devices), ...zcc.unassignedDevices]
   const distinctDevices = new Set(allDevices.map((d) => d.udid).filter(Boolean))
   const counts = ziaCounts(allDevices)
@@ -173,11 +211,49 @@ export default function DlpZccDevices() {
         <>
           <div className="hh-toolbar">
             <div className="hh-toolbar-group">
-              <span className="hh-badge hh-badge-neutral">{distinctDevices.size} enrolled device(s)</span>
-              <span className="hh-badge hh-badge-success">{counts.enabled} enabled</span>
-              {counts.notConnected > 0 && <span className="hh-badge hh-badge-warning">{counts.notConnected} enabled - no recent check-ins</span>}
-              {counts.disabled > 0 && <span className="hh-badge hh-badge-danger">{counts.disabled} disabled</span>}
-              {counts.unknown > 0 && <span className="hh-badge hh-badge-neutral">{counts.unknown} unknown</span>}
+              <button
+                type="button"
+                className="hh-badge hh-badge-neutral"
+                onClick={() => setStatusFilter(null)}
+                title="Show all devices"
+                style={{ cursor: 'pointer', border: 'none', font: 'inherit' }}
+              >
+                {distinctDevices.size} enrolled device(s)
+              </button>
+              <ZiaFilterBadge
+                cls="hh-badge-success"
+                label={`${counts.enabled} enabled`}
+                active={statusFilter === 'enabled'}
+                dim={statusFilter !== null && statusFilter !== 'enabled'}
+                onClick={() => setStatusFilter(statusFilter === 'enabled' ? null : 'enabled')}
+              />
+              {counts.notConnected > 0 && (
+                <ZiaFilterBadge
+                  cls="hh-badge-warning"
+                  label={`${counts.notConnected} enabled - no recent check-ins`}
+                  active={statusFilter === 'not-connected'}
+                  dim={statusFilter !== null && statusFilter !== 'not-connected'}
+                  onClick={() => setStatusFilter(statusFilter === 'not-connected' ? null : 'not-connected')}
+                />
+              )}
+              {counts.disabled > 0 && (
+                <ZiaFilterBadge
+                  cls="hh-badge-danger"
+                  label={`${counts.disabled} disabled`}
+                  active={statusFilter === 'disabled'}
+                  dim={statusFilter !== null && statusFilter !== 'disabled'}
+                  onClick={() => setStatusFilter(statusFilter === 'disabled' ? null : 'disabled')}
+                />
+              )}
+              {counts.unknown > 0 && (
+                <ZiaFilterBadge
+                  cls="hh-badge-neutral"
+                  label={`${counts.unknown} unknown`}
+                  active={statusFilter === 'unknown'}
+                  dim={statusFilter !== null && statusFilter !== 'unknown'}
+                  onClick={() => setStatusFilter(statusFilter === 'unknown' ? null : 'unknown')}
+                />
+              )}
             </div>
             <div className="hh-toolbar-group">
               <ExportMenu
