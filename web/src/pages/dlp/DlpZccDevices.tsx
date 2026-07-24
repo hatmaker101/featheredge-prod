@@ -47,16 +47,19 @@ function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: s
   return (
     <div className="hh-card" style={{ marginBottom: 12, ...cardStyle }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
-          {r.user}
-          {tag && (
-            <span className={`hh-badge ${tag.cls}`} style={{ fontSize: 10 }}>
-              {tag.label}
+        <div>
+          <div style={{ fontWeight: 600, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+            {r.user}
+            {tag && (
+              <span className={`hh-badge ${tag.cls}`} style={{ fontSize: 10 }}>
+                {tag.label}
+              </span>
+            )}
+            <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
+              {badge.label}
             </span>
-          )}
-          <span className={`hh-badge ${badge.cls}`} style={{ fontSize: 10 }}>
-            {badge.label}
-          </span>
+          </div>
+          {r.hireDate && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>Hired {fmtZccDate(r.hireDate)}</div>}
         </div>
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)', flexShrink: 0 }}>
           {r.devices.length} device{r.devices.length !== 1 ? 's' : ''}
@@ -277,6 +280,7 @@ export default function DlpZccDevices() {
                     <th>Name</th>
                     <th>UPN</th>
                     <th>Email</th>
+                    <th title="From Entra's employeeHireDate — when they were supposed to start">Hire Date</th>
                     <th>Entra Created</th>
                   </tr>
                 </thead>
@@ -286,6 +290,7 @@ export default function DlpZccDevices() {
                       <td>{c.displayName || '—'}</td>
                       <td>{c.upn}</td>
                       <td>{c.mail || '—'}</td>
+                      <td>{fmtZccDate(c.hireDate)}</td>
                       <td>{fmtZccDate(c.createdDateTime)}</td>
                     </tr>
                   ))}

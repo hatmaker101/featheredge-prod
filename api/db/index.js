@@ -1720,6 +1720,10 @@ async function handleZccDeviceSync(context, req) {
     const prevZiaByUdid = new Map();
     for (const r of Object.values(store.byUser || {})) for (const d of r.devices || []) if (d.udid) prevZiaByUdid.set(d.udid, d);
     for (const d of store.unassignedDevices || []) if (d.udid) prevZiaByUdid.set(d.udid, d);
+    // Same carry-forward idea for hire date (by user key, not device — hire date is a
+    // person attribute, and doesn't change once set, so this only matters on a Graph failure).
+    const prevHireDateByUser = new Map();
+    for (const [key, rec] of Object.entries(store.byUser || {})) if (rec.hireDate) prevHireDateByUser.set(key, rec.hireDate);
 
     const token = await getZiaToken();
     const rawDevices = await fetchAllZccDevices(token);
@@ -1757,11 +1761,16 @@ async function handleZccDeviceSync(context, req) {
     try { candidates = await fetchCompanionCandidates(); }
     catch (e) { context.log.error('ZCC Entra cross-reference failed (offboarded flags + new-hire list carried forward):', e.message); }
 
+    let hireDateByUser = new Map();
     if (candidates) {
       const enabledSet = new Set();
       for (const c of candidates) {
         if (c.upn) enabledSet.add(c.upn.toLowerCase());
         if (c.mail) enabledSet.add(c.mail.toLowerCase());
+        if (c.hireDate) {
+          if (c.upn) hireDateByUser.set(c.upn.toLowerCase(), c.hireDate);
+          if (c.mail) hireDateByUser.set(c.mail.toLowerCase(), c.hireDate);
+        }
       }
       for (const d of devices) d.offboarded = !!d.user && !enabledSet.has(d.user.toLowerCase());
 
@@ -1774,7 +1783,7 @@ async function handleZccDeviceSync(context, req) {
           const upn = (c.upn || '').toLowerCase(), mail = (c.mail || '').toLowerCase();
           return !(upn && deviceUserSet.has(upn)) && !(mail && deviceUserSet.has(mail));
         })
-        .map(c => ({ displayName: c.displayName, upn: c.upn, mail: c.mail, createdDateTime: c.createdDateTime }));
+        .map(c => ({ displayName: c.displayName, upn: c.upn, mail: c.mail, createdDateTime: c.createdDateTime, hireDate: c.hireDate || '' }));
     } else {
       for (const d of devices) { const prev = d.udid && prevZiaByUdid.get(d.udid); d.offboarded = prev ? !!prev.offboarded : false; }
       // store.notYetEnrolled intentionally left untouched — carried forward from the prior sync.
@@ -1784,7 +1793,7 @@ async function handleZccDeviceSync(context, req) {
     for (const d of devices) {
       if (!d.user) { unassigned.push(d); continue; }
       const key = d.user.toLowerCase();
-      if (!byUser[key]) byUser[key] = { user: d.user, devices: [] };
+      if (!byUser[key]) byUser[key] = { user: d.user, devices: [], hireDate: hireDateByUser.get(key) || prevHireDateByUser.get(key) || '' };
       byUser[key].devices.push(d);
     }
 
@@ -3286,10 +3295,10 @@ async function handlePimDeviceAssignments(context, req) {
 async function fetchCompanionCandidates() {
   const token = await getGraphToken();
   const raw = await graphGetAllPages(token,
-    'https://graph.microsoft.com/v1.0/users?$select=id,displayName,userPrincipalName,mail,accountEnabled,createdDateTime&$top=999');
+    'https://graph.microsoft.com/v1.0/users?$select=id,displayName,userPrincipalName,mail,accountEnabled,createdDateTime,employeeHireDate&$top=999');
   return (raw || [])
     .filter(u => u.accountEnabled !== false && u.userPrincipalName && !/\.onmicrosoft\.com$/i.test(u.userPrincipalName))
-    .map(u => ({ id: u.id, displayName: u.displayName || '', upn: u.userPrincipalName, mail: u.mail || '', createdDateTime: u.createdDateTime || '' }))
+    .map(u => ({ id: u.id, displayName: u.displayName || '', upn: u.userPrincipalName, mail: u.mail || '', createdDateTime: u.createdDateTime || '', hireDate: u.employeeHireDate || '' }))
     .sort((a, b) => (a.displayName || a.upn).localeCompare(b.displayName || b.upn));
 }
 

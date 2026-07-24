@@ -37,6 +37,10 @@ export interface ZccDevice {
 export interface ZccUserRecord {
   user: string
   devices: ZccDevice[]
+  /** From Entra's employeeHireDate — when they were supposed to start, distinct from
+   *  when the Entra account itself was created. Lets you compare hire date against
+   *  actual ZCC enrollment date to catch onboarding delays. */
+  hireDate?: string
 }
 
 export interface ZccSyncEntry {
@@ -59,6 +63,7 @@ export interface ZccNewHireCandidate {
   upn: string
   mail?: string
   createdDateTime: string
+  hireDate?: string
 }
 
 export interface ZccData {
@@ -258,8 +263,10 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
     for (const d of r.devices) {
       rows.push([
         r.user,
+        fmtZccDate(r.hireDate),
         d.offboarded ? 'Yes' : 'No',
         zccHostnameLabel(d.hostname),
+        fmtZccEpochSeconds(d.registrationTime),
         d.osVersion || '',
         d.agentVersion || '',
         d.registrationState || '',
@@ -272,17 +279,17 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
   }
   downloadCsv(
     'zcc-devices' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
-    ['User', 'Offboarded', 'Hostname', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
+    ['User', 'Hire Date', 'Offboarded', 'Hostname', 'ZCC Enrolled', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
     rows,
   )
 }
 
 export function exportNewHireCandidatesCsv(scope: ExportScope, all: ZccNewHireCandidate[], filtered: ZccNewHireCandidate[]) {
   const source = scope === 'view' ? filtered : all
-  const rows = source.map((c) => [c.displayName, c.upn, c.mail || '', fmtZccDate(c.createdDateTime)])
+  const rows = source.map((c) => [c.displayName, c.upn, c.mail || '', fmtZccDate(c.hireDate), fmtZccDate(c.createdDateTime)])
   downloadCsv(
     'zcc-not-yet-enrolled' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
-    ['Name', 'UPN', 'Email', 'Entra Created'],
+    ['Name', 'UPN', 'Email', 'Hire Date', 'Entra Created'],
     rows,
   )
 }
