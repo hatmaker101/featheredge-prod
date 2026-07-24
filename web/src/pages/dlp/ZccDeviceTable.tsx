@@ -1,4 +1,4 @@
-import { fmtZccDate, fmtZccEpochSeconds, ziaStatusBadge, zccHostnameLabel, type ZccDevice } from '../../lib/zcc'
+import { fmtZccDate, fmtZccEpochSeconds, ziaStatusBadge, zccComputerName, zccHostnameLabel, type ZccDevice } from '../../lib/zcc'
 
 /** Shared per-device table — used by both the main ZCC Devices page and the Offboarded page. */
 export default function ZccDeviceTable({ devices }: { devices: ZccDevice[] }) {
@@ -13,7 +13,7 @@ export default function ZccDeviceTable({ devices }: { devices: ZccDevice[] }) {
             <th>OS</th>
             <th>Agent Version</th>
             <th>Registration</th>
-            <th title="Client Connector unique device ID">UDID</th>
+            <th title="Derived from the Client Connector UDID — matches Tanium/Intune Computer Name">Computer Name</th>
           </tr>
         </thead>
         <tbody>
@@ -40,7 +40,9 @@ export default function ZccDeviceTable({ devices }: { devices: ZccDevice[] }) {
                   )}
                 </td>
                 <td>
-                  <code style={{ fontSize: 11 }}>{d.udid || '—'}</code>
+                  <code style={{ fontSize: 11 }} title={d.udid || undefined}>
+                    {zccComputerName(d.udid) || '—'}
+                  </code>
                 </td>
               </tr>
             )

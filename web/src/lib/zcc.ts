@@ -108,6 +108,19 @@ export function useZccData() {
 
 /* ================= display helpers ================= */
 
+/** ZCC's udid is "<device-code>:<hash>" — the device-code segment is the suffix
+ *  of the Computer Name shown in Tanium/Intune (e.g. udid "MZ01TTXY:..." <->
+ *  Computer Name "HH-MZ01TTXY"). Confirmed against one real example (Jaylin
+ *  Supan / HH-MZ01TTXY) — verify this prefix holds across the fleet and adjust
+ *  if a device ever shows a different org prefix. */
+export const COMPUTER_NAME_PREFIX = 'HH-'
+
+export function zccComputerName(udid?: string): string {
+  if (!udid) return ''
+  const code = udid.split(':')[0]
+  return code ? `${COMPUTER_NAME_PREFIX}${code}` : ''
+}
+
 /** `machineHostname`/`Hostname` show literally "Disabled" when a tenant privacy
  *  policy masks hostname reporting — not a data bug, just an unreliable field
  *  for some devices. Surface that distinctly rather than showing it as a real name. */
@@ -274,6 +287,7 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
       rows.push([
         r.user,
         fmtZccDate(r.hireDate),
+        zccComputerName(d.udid),
         d.offboarded ? 'Yes' : 'No',
         zccHostnameLabel(d.hostname),
         fmtZccEpochSeconds(d.registrationTime),
@@ -289,7 +303,7 @@ export function exportZccDevicesCsv(scope: ExportScope, all: ZccUserRecord[], fi
   }
   downloadCsv(
     'zcc-devices' + (scope === 'view' ? '-filtered' : '') + '-' + csvDate() + '.csv',
-    ['User', 'Hire Date', 'Offboarded', 'Hostname', 'ZCC Enrolled', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
+    ['User', 'Hire Date', 'Computer Name', 'Offboarded', 'Hostname', 'ZCC Enrolled', 'OS', 'Agent Version', 'Registration', 'ZIA Status', 'ZIA Health', 'ZIA Last Seen', 'UDID'],
     rows,
   )
 }

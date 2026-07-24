@@ -19,6 +19,7 @@ import {
   offboardedZccUsers,
   ziaCounts,
   userZiaBadge,
+  zccComputerName,
   type ZccUserRecord,
   type ZiaStatusKind,
 } from '../../lib/zcc'
@@ -71,6 +72,36 @@ function ZiaFilterBadge({
   )
 }
 
+/** Copyable computer-name chip — click to copy, brief checkmark feedback,
+ *  raw UDID available on hover for anyone who needs to look it up in Zscaler. */
+function ComputerNameChip({ udid }: { udid: string }) {
+  const { toast } = useDlp()
+  const [copied, setCopied] = useState(false)
+  const name = zccComputerName(udid)
+  if (!name) return null
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(name)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      toast('Copy failed')
+    }
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      title={`UDID: ${udid} — click to copy Computer Name`}
+      className="hh-badge hh-badge-neutral"
+      style={{ cursor: 'pointer', border: 'none', font: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+    >
+      <code>{name}</code>
+      <span>{copied ? '✓' : '📋'}</span>
+    </button>
+  )
+}
+
 /** Per-user card + device table — used across all four tabs. */
 function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: string; label: string }; borderColor?: string }) {
   const badge = userZiaBadge(r.devices)
@@ -97,6 +128,13 @@ function ZccUserCard({ r, tag, borderColor }: { r: ZccUserRecord; tag?: { cls: s
             </span>
           </div>
           {r.hireDate && <div style={{ fontSize: 11, color: 'var(--hh-text-light)' }}>Hired {fmtZccDate(r.hireDate)}</div>}
+          {r.devices.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+              {r.devices.map((d) => (
+                <ComputerNameChip key={d.udid} udid={d.udid} />
+              ))}
+            </div>
+          )}
         </div>
         <div style={{ fontSize: 12, color: 'var(--hh-text-light)', flexShrink: 0 }}>
           {r.devices.length} device{r.devices.length !== 1 ? 's' : ''}
