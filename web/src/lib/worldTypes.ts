@@ -31,6 +31,13 @@ export interface Entity {
   [k: string]: unknown
 }
 
+/** Per-endpoint detection dates for a CVE (Tanium reports firstFound per host). */
+export interface HostDate {
+  host: string
+  firstFound?: string | null
+  lastFound?: string | null
+}
+
 export interface Vuln {
   cveId: string
   title?: string
@@ -41,6 +48,8 @@ export interface Vuln {
   slaStart?: string
   firstDetected?: string
   createdAt?: string
+  /** Per-host first/last seen; when present, SLA is computed per endpoint. */
+  hostDates?: HostDate[]
   ticketId?: string | number
   ticketUrl?: string
   ticketStatus?: string

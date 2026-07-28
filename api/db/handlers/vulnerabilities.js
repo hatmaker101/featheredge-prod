@@ -142,8 +142,42 @@ function normalizeTaniumVuln(row) {
     products,
     firstDetected: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created'),
     lastSeen: g('lastFound', 'lastSeen', 'lastDetected', 'updated'),
+    // Per-(endpoint,CVE) row → one host's own first/last seen. Tanium's firstFound
+    // is per-endpoint; keep it here so SLA can be measured per endpoint instead of
+    // collapsing to the fleet-earliest date.
+    hostDates: host
+      ? [{ host: String(host), firstFound: g('firstFound', 'firstSeen', 'firstDetected', 'detectedAt', 'created') || null, lastFound: g('lastFound', 'lastSeen', 'lastDetected', 'updated') || null }]
+      : [],
     link: g('nistLink', 'referenceUrl', 'link', 'url') || ''
   };
+}
+
+// Merge per-host detection dates: dedupe by host (firstFound = earliest ever,
+// lastFound = latest), cap to VULN_MAX_HOSTS keeping the most-recently-seen.
+function _mergeHostDates(list) {
+  const byHost = new Map();
+  for (const h of (list || [])) {
+    if (!h || !h.host) continue;
+    const ex = byHost.get(h.host);
+    if (!ex) { byHost.set(h.host, { host: h.host, firstFound: h.firstFound || null, lastFound: h.lastFound || null }); continue; }
+    if (h.firstFound && (!ex.firstFound || h.firstFound < ex.firstFound)) ex.firstFound = h.firstFound;
+    if (h.lastFound && (!ex.lastFound || h.lastFound > ex.lastFound)) ex.lastFound = h.lastFound;
+  }
+  const arr = [...byHost.values()];
+  // Keep the most-recently-seen hosts under the cap; fall back to firstFound so a
+  // host with a real firstFound but no lastFound isn't evicted ahead of stale ones.
+  arr.sort((a, b) => String(b.lastFound || b.firstFound || '').localeCompare(String(a.lastFound || a.firstFound || '')));
+  return arr.slice(0, VULN_MAX_HOSTS);
+}
+
+// CVE-level first/last seen derived from its per-host dates (earliest / latest).
+function _deriveDates(hostDates) {
+  let first = null, last = null;
+  for (const h of (hostDates || [])) {
+    if (h.firstFound && (!first || h.firstFound < first)) first = h.firstFound;
+    if (h.lastFound && (!last || h.lastFound > last)) last = h.lastFound;
+  }
+  return { first, last };
 }
 
 
@@ -158,13 +192,25 @@ function _aggregateTaniumRow(byCve, r) {
   const ex = byCve.get(v.cveId);
   if (ex) {
     ex.affectedHostCount += v.affectedHostCount || 0;
-    ex.sampleHosts = [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, VULN_MAX_HOSTS);
+    ex.hostDates = _mergeHostDates([...(ex.hostDates || []), ...(v.hostDates || [])]);
+    // sampleHosts follows the per-host list when we have one; else union of raw samples.
+    ex.sampleHosts = ex.hostDates.length ? ex.hostDates.map(h => h.host) : [...new Set([...ex.sampleHosts, ...v.sampleHosts])].slice(0, VULN_MAX_HOSTS);
     ex.products = [...new Set([...(ex.products || []), ...(v.products || [])])].slice(0, 25);
-    if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
-    if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
+    const d = _deriveDates(ex.hostDates);
+    if (d.first) ex.firstDetected = d.first; else if (v.firstDetected && (!ex.firstDetected || v.firstDetected < ex.firstDetected)) ex.firstDetected = v.firstDetected;
+    if (d.last) ex.lastSeen = d.last; else if (v.lastSeen && (!ex.lastSeen || v.lastSeen > ex.lastSeen)) ex.lastSeen = v.lastSeen;
     if (v.cvssScore != null && (ex.cvssScore == null || v.cvssScore > ex.cvssScore)) { ex.cvssScore = v.cvssScore; ex.severity = v.severity; }
     if (!ex.link && v.link) ex.link = v.link;
-  } else byCve.set(v.cveId, v);
+  } else {
+    v.hostDates = _mergeHostDates(v.hostDates || []);
+    if (v.hostDates.length) {
+      v.sampleHosts = v.hostDates.map(h => h.host);
+      const d = _deriveDates(v.hostDates);
+      if (d.first) v.firstDetected = d.first;
+      if (d.last) v.lastSeen = d.last;
+    }
+    byCve.set(v.cveId, v);
+  }
 }
 
 
@@ -215,10 +261,30 @@ function vulnAddBusinessDays(startMs, n, holidays) {
   return d.getTime();
 }
 
+// Effective SLA start. With per-host dates, SLA is measured per endpoint and the
+// CVE surfaces its WORST (most-overdue) host; since due is monotonic in start,
+// that's the earliest firstFound among currently-ACTIVE hosts (lastFound within
+// staleCloseDays — tolerates Tanium's day-to-day under-reporting). Falls back to
+// all hosts if none active, then to slaStart/firstDetected for legacy records.
+function _activeHostStartMs(v, config, nowMs) {
+  const hd = (Array.isArray(v.hostDates) ? v.hostDates : []).filter(h => h && h.firstFound);
+  if (!hd.length) return null;
+  const staleMs = ((config && config.staleCloseDays) || 3) * 86400000;
+  const active = hd.filter(h => h.lastFound && (nowMs - (Date.parse(h.lastFound) || 0)) <= staleMs);
+  const pool = active.length ? active : hd;
+  let min = null;
+  for (const h of pool) { const t = Date.parse(h.firstFound); if (!isNaN(t) && (min == null || t < min)) min = t; }
+  return min;
+}
+function _vulnSlaStartMs(v, config, nowMs) {
+  const h = _activeHostStartMs(v, config, nowMs);
+  return h != null ? h : (Date.parse(v.slaStart || v.firstDetected || v.createdAt) || nowMs);
+}
+
 function vulnSlaDueMs(v, config) {
   const sla = TANIUM_SLA[v.severity] || TANIUM_SLA.Low;
   if (sla.days == null) return null;
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt) || Date.now();
+  const start = _vulnSlaStartMs(v, config, Date.now());
   return sla.business ? vulnAddBusinessDays(start, sla.days, (config && config.holidays) || []) : start + sla.days * 86400000;
 }
 
@@ -228,7 +294,7 @@ function vulnSlaState(v, config) {
   if (due == null) return { state: 'none' };
   const now = Date.now();
   if (now > due) return { state: 'breach', due };
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt) || now;
+  const start = _vulnSlaStartMs(v, config, now);
   const warnPct = (config && config.warnThreshold) || 0.75;
   if (due > start && (now - start) >= (due - start) * warnPct) return { state: 'warning', due };
   return { state: 'ok', due };
@@ -267,11 +333,24 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
       ex.severity = inc.severity || ex.severity;
       ex.cvssScore = inc.cvssScore != null ? inc.cvssScore : ex.cvssScore;
       ex.affectedHostCount = inc.affectedHostCount;
-      ex.sampleHosts = inc.sampleHosts && inc.sampleHosts.length ? inc.sampleHosts : ex.sampleHosts;
+      // Union the per-host dates across syncs — never drop a host merely absent
+      // from one run (Tanium under-reports subsets day-to-day; see :249). The
+      // CVE's firstDetected/lastSeen are re-derived from the merged host set.
+      ex.hostDates = _mergeHostDates([...(ex.hostDates || []), ...(inc.hostDates || [])]);
+      if (ex.hostDates.length) {
+        ex.sampleHosts = ex.hostDates.map(h => h.host);
+        const d = _deriveDates(ex.hostDates);
+        // First-detected is the earliest EVER seen — only ever move it earlier,
+        // never forward (a legacy CVE's stored date may predate any tracked host).
+        if (d.first && (!ex.firstDetected || d.first < ex.firstDetected)) ex.firstDetected = d.first;
+        ex.lastSeen = d.last || inc.lastSeen || now;
+      } else {
+        ex.sampleHosts = inc.sampleHosts && inc.sampleHosts.length ? inc.sampleHosts : ex.sampleHosts;
+        if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
+        ex.lastSeen = inc.lastSeen || now;
+      }
       if (inc.products && inc.products.length) ex.products = inc.products;
       if (inc.link) ex.link = inc.link;
-      if (inc.firstDetected && !ex.firstDetected) ex.firstDetected = inc.firstDetected;
-      ex.lastSeen = inc.lastSeen || now;
       ex.lastSyncedAt = now;
       // Back in Tanium: a pending CVE snaps straight back to live; clear the legacy
       // gone flag; reopen only auto-closed CVEs (never override a human's manual close).
@@ -316,6 +395,7 @@ function mergeTaniumVulns(store, incoming, errors, now, triggeredBy) {
   // cap, so the blob shrinks toward its steady-state size on the next sync.
   for (const v of store.vulns) {
     if (Array.isArray(v.sampleHosts) && v.sampleHosts.length > VULN_MAX_HOSTS) v.sampleHosts = v.sampleHosts.slice(0, VULN_MAX_HOSTS);
+    if (Array.isArray(v.hostDates) && v.hostDates.length > VULN_MAX_HOSTS) v.hostDates = _mergeHostDates(v.hostDates);
   }
   store.syncHistory = store.syncHistory || [];
   store.syncHistory.push({ id: now + '-vuln', runAt: now, triggeredBy: triggeredBy || 'cron', total: incoming.length, added, updated, remediated, pending, pendingTicket, errors: fetchErrors.length, deferred: incomplete || undefined });

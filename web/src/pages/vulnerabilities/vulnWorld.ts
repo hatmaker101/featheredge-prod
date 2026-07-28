@@ -9,7 +9,7 @@ import type { SyncRun, Vuln } from '../../lib/worldTypes'
  */
 export interface VulnData {
   vulns?: Vuln[]
-  config?: { holidays?: string[]; warnThreshold?: number }
+  config?: { holidays?: string[]; warnThreshold?: number; staleCloseDays?: number }
   syncHistory?: SyncRun[]
   history?: Array<Record<string, number | string>>
 }

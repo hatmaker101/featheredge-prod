@@ -194,10 +194,33 @@ function addBusinessDays(startMs: number, n: number, holidays: string[]): number
   }
   return d.getTime()
 }
+// Per-endpoint SLA: when a CVE carries per-host firstFound, it's measured per
+// endpoint and the CVE surfaces its WORST (most-overdue) host. Due is monotonic
+// in the start, so the worst host = the earliest firstFound among currently-
+// ACTIVE hosts (lastFound within the stale window; tolerates under-reporting).
+// Falls back to all hosts if none active, and to slaStart/firstDetected for
+// records synced before per-host tracking. (Server twin: handlers/vulnerabilities.js.)
+function activeHostStartMs(v: Vuln, config: VulnData['config'], nowMs: number): number | null {
+  const hd = (v.hostDates || []).filter((h) => h && h.firstFound)
+  if (!hd.length) return null
+  const staleMs = (config?.staleCloseDays ?? 3) * 86400000
+  const active = hd.filter((h) => h.lastFound && nowMs - (Date.parse(h.lastFound) || 0) <= staleMs)
+  const pool = active.length ? active : hd
+  let min: number | null = null
+  for (const h of pool) {
+    const t = Date.parse(h.firstFound || '')
+    if (!isNaN(t) && (min == null || t < min)) min = t
+  }
+  return min
+}
+function vulnSlaStartMs(v: Vuln, config: VulnData['config'], nowMs: number): number {
+  const h = activeHostStartMs(v, config, nowMs)
+  return h != null ? h : Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || nowMs
+}
 function vulnSlaDue(v: Vuln, config: VulnData['config']): number | null {
   const sla = VULN_SLA[v.severity || ''] || VULN_SLA.Low
   if (sla.days == null) return null
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || Date.now()
+  const start = vulnSlaStartMs(v, config, Date.now())
   return sla.business ? addBusinessDays(start, sla.days, config?.holidays || []) : start + sla.days * 86400000
 }
 export interface VulnSlaState {
@@ -219,7 +242,29 @@ export function vulnSla(v: Vuln, config?: VulnData['config']): VulnSlaState {
   const now = Date.now()
   const days = Math.ceil((due - now) / 86400000)
   if (now > due) return { state: 'breach', days: Math.abs(days), due }
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || now
+  const start = vulnSlaStartMs(v, config, now)
+  const warn = config?.warnThreshold || 0.75
+  if (due > start && now - start >= (due - start) * warn) return { state: 'warning', days, due }
+  return { state: 'ok', days, due }
+}
+
+/** SLA state for a SINGLE endpoint (its own firstFound). Mirror of vulnSla, per host. */
+export function vulnHostSla(firstFound: string | null | undefined, v: Vuln, config?: VulnData['config']): VulnSlaState {
+  if (
+    v.status === 'Remediated' ||
+    v.status === 'Risk Accepted' ||
+    v.status === 'False Positive' ||
+    v.status === 'Tanium Resolved' ||
+    v.status === 'Tanium Resolved - Pending'
+  )
+    return { state: 'closed' }
+  const sla = VULN_SLA[v.severity || ''] || VULN_SLA.Low
+  if (sla.days == null) return { state: 'none' }
+  const start = Date.parse(firstFound || '') || Date.now()
+  const due = sla.business ? addBusinessDays(start, sla.days, config?.holidays || []) : start + sla.days * 86400000
+  const now = Date.now()
+  const days = Math.ceil((due - now) / 86400000)
+  if (now > due) return { state: 'breach', days: Math.abs(days), due }
   const warn = config?.warnThreshold || 0.75
   if (due > start && now - start >= (due - start) * warn) return { state: 'warning', days, due }
   return { state: 'ok', days, due }
