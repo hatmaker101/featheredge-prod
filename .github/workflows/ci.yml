@@ -1,0 +1,46 @@
+name: CI
+
+# Fast pre-merge checks that enforce the modularization guardrails
+# (section isolation + type safety + backend handler wiring). Deploys are
+# handled separately by azure-deploy*.yml.
+on:
+  pull_request:
+  push:
+    branches: [main, preview, modularization]
+  workflow_dispatch:
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install web dependencies
+        run: npm ci
+        working-directory: web
+      - name: Section-boundary guard
+        run: npm run lint:boundaries
+        working-directory: web
+      - name: Typecheck
+        run: npx tsc -b
+        working-directory: web
+
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install api dependencies
+        run: npm install
+        working-directory: api
+      - name: Backend module-graph smoke test
+        # Loads the whole handler graph — catches broken cross-module wiring,
+        # missing exports, and require cycles before deploy.
+        run: node -e "const h=require('./db/index.js'); if(typeof h!=='function'){throw new Error('entrypoint is not a function')} console.log('module graph OK')"
+        working-directory: api

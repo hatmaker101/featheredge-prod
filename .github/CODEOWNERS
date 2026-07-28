@@ -1,0 +1,56 @@
+# Code ownership for FeatherEdge (modularization plan §6).
+#
+# Each product/section owns its own frontend folder + backend handler, so a PR
+# touching one section requests review from that section's owner only. The
+# shared "platform" core (transport, hooks, cross-product, shell, the API
+# router) is owned by the maintainers and always gets a platform review — a
+# change there has blast radius across every section.
+#
+# ⚠️ TODO: replace the placeholder handles below with real GitHub usernames or
+# teams (see modularization-plan.md §9 "ownership map"). Last owner-pattern to
+# match a file wins, so the section rules below intentionally come after the
+# default. Unknown handles are silently ignored by GitHub, so fill these in.
+
+# ── Default: everything not otherwise owned ──────────────────────────────────
+*                                   @HummingbirdHealthcare/featheredge-maintainers
+
+# ── Shared platform core (review required; high blast radius) ────────────────
+/api/db/index.js                    @HummingbirdHealthcare/featheredge-maintainers
+/api/db/handlers/shared.js          @HummingbirdHealthcare/featheredge-maintainers
+/api/db/handlers/orchestration.js   @HummingbirdHealthcare/featheredge-maintainers
+/web/src/app/                       @HummingbirdHealthcare/featheredge-maintainers
+/web/src/components/                @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/api.ts                 @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/hooks.ts               @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/auth.ts                @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/crossproduct.ts        @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/worldTypes.ts          @HummingbirdHealthcare/featheredge-maintainers
+/web/scripts/                       @HummingbirdHealthcare/featheredge-maintainers
+
+# ── Firewall ─────────────────────────────────────────────────────────────────
+/api/db/handlers/firewall.js        @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/firewall/            @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/firewall.ts            @HummingbirdHealthcare/featheredge-maintainers
+
+# ── Identity ─────────────────────────────────────────────────────────────────
+/api/db/handlers/identity.js        @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/identity/            @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/identity.ts            @HummingbirdHealthcare/featheredge-maintainers
+
+# ── DLP ──────────────────────────────────────────────────────────────────────
+/api/db/handlers/dlp.js             @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/dlp/                 @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/dlp.ts                 @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/zcc.ts                 @HummingbirdHealthcare/featheredge-maintainers
+
+# ── Vulnerabilities ──────────────────────────────────────────────────────────
+/api/db/handlers/vulnerabilities.js @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/vulnerabilities/     @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/vulnerabilities.ts     @HummingbirdHealthcare/featheredge-maintainers
+/web/src/lib/patch.ts               @HummingbirdHealthcare/featheredge-maintainers
+
+# ── Cross-product / platform pages (exec, work queue, health, activity) ──────
+/web/src/pages/exec/                @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/myqueue/             @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/health/              @HummingbirdHealthcare/featheredge-maintainers
+/web/src/pages/activity/            @HummingbirdHealthcare/featheredge-maintainers
