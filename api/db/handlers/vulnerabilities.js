@@ -545,6 +545,34 @@ async function handleTaniumTest(context) {
     const cves = new Set();
     for (const r of rows) { const c = normalizeTaniumVuln(r).cveId; if (c) cves.add(c); }
     const pi = payload ? taniumFindPageInfo(payload) : null;
+    // Diagnostic for the "first seen" question: group this page's (endpoint,CVE)
+    // rows by CVE and report the raw firstFound per endpoint for CVEs seen on 2+
+    // endpoints. If firstFound VARIES per host, Tanium returns a per-endpoint
+    // date and our per-CVE min-rollup (_aggregateTaniumRow) is what surfaces the
+    // fleet-earliest; if it's IDENTICAL across every endpoint, the field itself
+    // is environment/catalog-level and we need a different, endpoint-scoped field.
+    const byCveHosts = new Map();
+    for (const r of rows) {
+      const c = normalizeTaniumVuln(r).cveId;
+      if (!c) continue;
+      if (!byCveHosts.has(c)) byCveHosts.set(c, []);
+      byCveHosts.get(c).push({ host: r.host || '', firstFound: r.firstFound ?? null, lastFound: r.lastFound ?? null });
+    }
+    let identical = 0, varying = 0;
+    const samples = [];
+    for (const [cve, hosts] of byCveHosts) {
+      if (hosts.length < 2) continue;
+      const distinctFirstFound = new Set(hosts.map(h => String(h.firstFound))).size;
+      if (distinctFirstFound > 1) varying++; else identical++;
+      if (samples.length < 5) samples.push({ cve, endpointCount: hosts.length, distinctFirstFound, perEndpoint: hosts.slice(0, 8) });
+    }
+    const firstSeenDiagnostic = {
+      note: 'For CVEs on 2+ endpoints in THIS sample page: distinctFirstFound>1 => Tanium firstFound is per-endpoint (our CVE-level min-rollup shows the fleet-earliest); distinctFirstFound==1 for all => firstFound is environment/catalog-level and a different field is needed.',
+      multiEndpointCveCount: identical + varying,
+      withVaryingFirstFound: varying,
+      withIdenticalFirstFound: identical,
+      samples
+    };
     send({
       ok: res.status === 200 && graphqlErrors.length === 0 && rows.length > 0 && cves.size > 0,
       config, endpoint: url, httpStatus: res.status, parseError, graphqlErrors,
@@ -552,6 +580,7 @@ async function handleTaniumTest(context) {
       hasNextPage: pi ? !!pi.hasNextPage : undefined,
       sampleRaw: rows.slice(0, 2),
       normalizedSample: rows.slice(0, 2).map(normalizeTaniumVuln),
+      firstSeenDiagnostic,
       bodySnippet: (!payload && res.body) ? String(res.body).slice(0, 600) : undefined
     });
   } catch (e) { send({ ok: false, config, error: e.message }); }
