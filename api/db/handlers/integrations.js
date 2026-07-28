@@ -1,0 +1,554 @@
+const { execFile } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { getContainers, curlGet, curlPostJson, curlUploadFile, escapeHtml, loadStore } = require('./shared');
+const { generateFirewallCsv } = require('./firewall');
+const { loadIdentity, generateAzureRolesCsv, generateSecurityGroupsCsv, generateExternalAccessCsv, generateAppRegistrationsCsv } = require('./identity');
+const { generateDlpPoliciesCsv } = require('./dlp');
+const { loadVulnStore, generateVulnerabilitiesCsv } = require('./vulnerabilities');
+
+function fsCurlPostJson(url, jsonBody, basicAuthHeader, maxTimeSec = 30) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-s', '-S', '-w', '\n%{http_code}',
+      '--max-time', String(maxTimeSec),
+      '-X', 'POST',
+      '-H', 'Content-Type: application/json',
+      '-H', 'Accept: application/json',
+      '-H', 'Authorization: ' + basicAuthHeader,
+      '--data', jsonBody,
+      url
+    ];
+    execFile('curl', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && !stdout) {
+        reject(new Error('curl exec failed: ' + (stderr || err.message)));
+        return;
+      }
+      const lines = (stdout || '').trim().split('\n');
+      const statusLine = lines.pop();
+      const statusCode = parseInt(statusLine, 10);
+      if (!statusCode || isNaN(statusCode)) {
+        resolve({ status: 0, body: 'curl status invalid (statusLine=' + statusLine + ', stderr=' + (stderr || '') + ')' });
+        return;
+      }
+      resolve({ status: statusCode, body: lines.join('\n') });
+    });
+  });
+}
+
+// Map our Risk strings to FreshService's risk enum
+// FreshService: 1=Low, 2=Medium, 3=High, 4=Very High
+
+function fsRiskCode(risk) {
+  switch ((risk || '').toLowerCase()) {
+    case 'low': return 1;
+    case 'medium': return 2;
+    case 'high': return 3;
+    case 'critical': return 4;
+    default: return 1;
+  }
+}
+
+// FreshService impact enum: 1=Low, 2=Medium, 3=High
+// Default to Medium since firewall changes typically touch shared infrastructure
+
+function fsImpactCode(risk) {
+  switch ((risk || '').toLowerCase()) {
+    case 'low': return 1;
+    case 'medium': return 2;
+    case 'high': return 3;
+    case 'critical': return 3;
+    default: return 2;
+  }
+}
+
+// FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent
+
+function fsPriorityCode(risk) {
+  switch ((risk || '').toLowerCase()) {
+    case 'low': return 1;
+    case 'medium': return 2;
+    case 'high': return 3;
+    case 'critical': return 4;
+    default: return 2;
+  }
+}
+
+
+async function handleFreshServiceSubmit(context, req) {
+  const domain = process.env.FRESHSERVICE_DOMAIN;
+  const apiKey = process.env.FRESHSERVICE_API_KEY;
+  if (!domain || !apiKey) {
+    context.res = { status: 500, body: { error: 'FreshService not configured (FRESHSERVICE_DOMAIN, FRESHSERVICE_API_KEY required)' } };
+    return;
+  }
+
+  const cr = req.body || {};
+  if (!cr.ruleIds || !cr.changeType) {
+    context.res = { status: 400, body: { error: 'ruleIds and changeType are required in the request body' } };
+    return;
+  }
+
+  // Build the description payload — combines the user-entered description with
+  // rollback plan and notes, so the change manager has everything in one view.
+  const descriptionParts = [];
+  descriptionParts.push(`<p><strong>FeatherEdge CR:</strong> ${cr.crNumber || '(unassigned)'}</p>`);
+  descriptionParts.push(`<p><strong>Platform:</strong> ${cr.platform || 'Unknown'}</p>`);
+  descriptionParts.push(`<p><strong>Affected Rule(s):</strong> ${cr.ruleIds}</p>`);
+  descriptionParts.push(`<p><strong>Change Type:</strong> ${cr.changeType}</p>`);
+  if (cr.description) descriptionParts.push(`<p><strong>Description / Scope:</strong><br>${escapeHtml(cr.description).replace(/\n/g, '<br>')}</p>`);
+  if (cr.rollback)    descriptionParts.push(`<p><strong>Rollback Plan:</strong><br>${escapeHtml(cr.rollback).replace(/\n/g, '<br>')}</p>`);
+  if (cr.notes)       descriptionParts.push(`<p><strong>Notes:</strong><br>${escapeHtml(cr.notes).replace(/\n/g, '<br>')}</p>`);
+  descriptionParts.push(`<p><em>Submitted from FeatherEdge audit app.</em></p>`);
+  const description = descriptionParts.join('\n');
+
+  let subject = `[FeatherEdge ${cr.crNumber || ''}] ${cr.changeType} on ${cr.platform || 'firewall'} — ${cr.ruleIds}`.trim();
+  // FreshService subject is capped at 255 chars
+  if (subject.length > 255) subject = subject.slice(0, 252) + '...';
+
+  // --- Required-field handling --------------------------------------------
+
+  // 1) Planned dates: if user provided a scheduled date use it, otherwise
+  //    default to 7 days from now at 09:00 UTC, 4-hour window (ends 13:00).
+  let plannedStart, plannedEnd;
+  if (cr.scheduled) {
+    try {
+      const startDate = new Date(cr.scheduled + 'T09:00:00Z');
+      if (!isNaN(startDate.getTime())) {
+        plannedStart = startDate;
+        plannedEnd = new Date(startDate.getTime() + 4 * 60 * 60 * 1000);
+      }
+    } catch (e) { /* fall through to default */ }
+  }
+  if (!plannedStart) {
+    plannedStart = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    plannedStart.setUTCHours(9, 0, 0, 0);
+    plannedEnd = new Date(plannedStart.getTime() + 4 * 60 * 60 * 1000);
+  }
+
+  // 2) group_id: HH-tenant requires a positive integer. Sourced from env.
+  const groupIdRaw = process.env.FRESHSERVICE_GROUP_ID;
+  const groupId = groupIdRaw ? parseInt(groupIdRaw, 10) : null;
+
+  // 3) lf_impacted_service: HH custom field, asset ID of an IT Service in CMDB.
+  //    Mapped per-platform so the right service shows on the ticket.
+  function resolveImpactedService(platform) {
+    const p = (platform || '').toLowerCase();
+    if (p.includes('azure') && process.env.FRESHSERVICE_IMPACTED_AZURE) return parseInt(process.env.FRESHSERVICE_IMPACTED_AZURE, 10);
+    if (p.includes('sentinel') && process.env.FRESHSERVICE_IMPACTED_SENTINELONE) return parseInt(process.env.FRESHSERVICE_IMPACTED_SENTINELONE, 10);
+    if (p.includes('zscaler') && process.env.FRESHSERVICE_IMPACTED_ZSCALER) return parseInt(process.env.FRESHSERVICE_IMPACTED_ZSCALER, 10);
+    if (process.env.FRESHSERVICE_IMPACTED_DEFAULT) return parseInt(process.env.FRESHSERVICE_IMPACTED_DEFAULT, 10);
+    return null;
+  }
+  const impactedService = resolveImpactedService(cr.platform);
+
+  // FreshService /api/v2/changes payload
+  const change = {
+    subject,
+    description,
+    status: 1,                                   // Open
+    priority: fsPriorityCode(cr.risk),
+    risk: fsRiskCode(cr.risk),
+    impact: fsImpactCode(cr.risk),
+    change_type: 2, // Standard — per policy default
+    planned_start_date: plannedStart.toISOString(),
+    planned_end_date: plannedEnd.toISOString()
+  };
+  if (groupId && !isNaN(groupId)) change.group_id = groupId;
+
+  // 4) Custom fields: lf_impacted_service (mapped per-platform) and
+  //    communication_needed (yes/no string). FreshService accumulates
+  //    all tenant-required custom fields under change.custom_fields.
+  const customFields = {};
+  if (impactedService && !isNaN(impactedService)) {
+    customFields.lf_impacted_service = impactedService;
+  }
+  customFields.communication_needed = process.env.FRESHSERVICE_COMMUNICATION_NEEDED || 'No';
+  // effort_grading: tenant requires one of:
+  //   'Major (40 - 100 Hours)' | 'Minor (< 40 Hours)' | 'Project (> 100 Hours)'
+  // Firewall changes are almost always Minor.
+  customFields.effort_grading = process.env.FRESHSERVICE_EFFORT_GRADING || 'Minor (< 40 Hours)';
+  // risk_category: tenant field, observed null on existing changes (optional).
+  // Skipped unless explicitly set via env, since we don't know the valid values.
+  if (process.env.FRESHSERVICE_RISK_CATEGORY) {
+    customFields.risk_category = process.env.FRESHSERVICE_RISK_CATEGORY;
+  }
+  if (Object.keys(customFields).length) change.custom_fields = customFields;
+
+  // Requester email: required by HH tenant. Priority order:
+  //   1. cr.requesterEmail sent by the frontend (the logged-in user)
+  //   2. FRESHSERVICE_REQUESTER_EMAIL env var (fallback for shared/headless use)
+  //   3. Omit — FreshService will reject the request and tell us
+  const requesterEmail = cr.requesterEmail || process.env.FRESHSERVICE_REQUESTER_EMAIL;
+  if (requesterEmail) change.email = requesterEmail;
+
+  const payload = { change };
+
+  const url = `https://${domain}/api/v2/changes`;
+  const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+
+  try {
+    const res = await fsCurlPostJson(url, JSON.stringify(payload), basicAuth);
+    if (res.status === 401) throw new Error(`FreshService 401 — API key rejected. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 403) throw new Error(`FreshService 403 — service agent lacks Change Create permission. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 429) throw new Error(`FreshService 429 — rate limit hit. Retry-After: ${res.body.slice(0, 100)}`);
+    if (res.status < 200 || res.status >= 300) {
+      // Surface the full body for debugging — FreshService is verbose with field-level errors
+      const bodyPreview = res.body ? res.body.slice(0, 1500) : '(empty body)';
+      throw new Error(`FreshService ${res.status}: ${bodyPreview}`);
+    }
+    let parsed;
+    try { parsed = JSON.parse(res.body); }
+    catch (e) { throw new Error('FreshService response not JSON: ' + (res.body || '').slice(0, 200)); }
+
+    const created = parsed.change || parsed;
+    const ticketUrl = `https://${domain}/a/changes/${created.id || ''}`;
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        id: created.id,
+        displayId: created.display_id || created.id,
+        url: ticketUrl,
+        subject: created.subject,
+        status: created.status,
+        createdAt: created.created_at || new Date().toISOString()
+      }
+    };
+  } catch (e) {
+    context.log.error('FreshService submit failed:', e.message);
+    context.res = { status: 500, body: { error: 'FreshService submit failed: ' + e.message } };
+  }
+}
+
+// Create a FreshService incident ticket from an audit finding (remediation loop).
+// Body: { findingId, findingLabel, subject, description, risk, product, entity, entityLabel, dueDate, members, requesterEmail, ccEmails, assigneeEmail, assigneeFallbackEmail }
+// assigneeEmail is looked up against FreshService agents and set as the ticket's responder (Agent field);
+// if no agent matches, assigneeFallbackEmail is tried instead; ticket stays unassigned if neither matches.
+// findingLabel/entityLabel override the "Finding"/"Subject" header labels (default when omitted).
+// FreshService priority enum: 1=Low, 2=Medium, 3=High, 4=Urgent.
+
+async function handleFreshServiceTicket(context, req) {
+  const domain = process.env.FRESHSERVICE_DOMAIN;
+  const apiKey = process.env.FRESHSERVICE_API_KEY;
+  if (!domain || !apiKey) {
+    context.res = { status: 500, body: { error: 'FreshService not configured (FRESHSERVICE_DOMAIN, FRESHSERVICE_API_KEY required)' } };
+    return;
+  }
+  const f = req.body || {};
+  const requesterEmail = f.requesterEmail || process.env.FRESHSERVICE_REQUESTER_EMAIL;
+  if (!requesterEmail) {
+    context.res = { status: 400, body: { error: 'requesterEmail required (or set FRESHSERVICE_REQUESTER_EMAIL)' } };
+    return;
+  }
+  // KEV-exploited vulns are urgent regardless of base severity.
+  const priority = (f.kev && f.kev.requiredAction) ? 4 : (fsRiskCode(f.risk) >= 4 ? 4 : (fsRiskCode(f.risk) || 1));
+  const subject = (f.subject || `${f.product || 'Audit'} finding ${f.findingId || ''}`).slice(0, 240);
+  const descParts = [];
+  if (f.entity) descParts.push(`<b>${escapeHtml(f.entityLabel || 'Subject')}:</b> ${escapeHtml(f.entity)}`);
+  if (f.findingId) descParts.push(`<b>${escapeHtml(f.findingLabel || 'Finding')}:</b> ${escapeHtml(f.findingId)}`);
+  if (f.product) descParts.push(`<b>Product:</b> ${escapeHtml(f.product)}`);
+  if (f.risk) descParts.push(`<b>Risk:</b> ${escapeHtml(f.risk)}`);
+  if (f.description) descParts.push(`<br>${escapeHtml(f.description).replace(/\n/g, '<br>')}`);
+  if (f.kev && f.kev.requiredAction) descParts.push(`<br><b>⚠ CISA KEV — actively exploited${f.kev.ransomware && String(f.kev.ransomware).toLowerCase() === 'known' ? ' (known ransomware use)' : ''}.</b> Required action: ${escapeHtml(String(f.kev.requiredAction))}${f.kev.dueDate ? ` (due ${escapeHtml(String(f.kev.dueDate))})` : ''}`);
+  if (f.dueDate) descParts.push(`<br><b>Due date:</b> ${escapeHtml(String(f.dueDate))}`);
+  if (Array.isArray(f.members) && f.members.length) {
+    descParts.push(`<br><b>Members:</b><br>${f.members.map(m => escapeHtml(String(m))).join('<br>')}`);
+  }
+  if (f.recommendation) descParts.push(`<br><b>Recommended remediation:</b><br>${escapeHtml(f.recommendation).replace(/\n/g, '<br>')}`);
+  if (Array.isArray(f.mitigationRefs) && f.mitigationRefs.length) {
+    descParts.push(`<br><b>Remediation references:</b><br>${f.mitigationRefs.map(r => `${escapeHtml(String(r.type || 'ref'))}: <a href="${escapeHtml(String(r.url))}">${escapeHtml(String(r.url))}</a>`).join('<br>')}`);
+  }
+  if (Array.isArray(f.products) && f.products.length) descParts.push(`<br><b>Detected product(s):</b> ${f.products.map(p => escapeHtml(String(p))).join(', ')}`);
+  if (f.reference) descParts.push(`<br><b>Reference:</b> <a href="${escapeHtml(String(f.reference))}">${escapeHtml(String(f.reference))}</a>`);
+  if (Array.isArray(f.hosts) && f.hosts.length) {
+    const total = f.hostsTotal || f.hosts.length;
+    const label = total > f.hosts.length ? `showing ${f.hosts.length} of ${total}` : String(total);
+    descParts.push(`<br><b>Affected endpoints (${label}):</b><br>${f.hosts.map(h => escapeHtml(String(h))).join('<br>')}`);
+  }
+  if (Array.isArray(f.notes) && f.notes.length) {
+    descParts.push(`<br><b>Notes:</b><br>${f.notes.map(n => `<i>${escapeHtml(String(n.by || 'unknown'))} · ${escapeHtml(String(n.at || ''))}</i>: ${escapeHtml(String(n.text || ''))}`).join('<br>')}`);
+  }
+  descParts.push('<br><br><i>Raised from FeatherEdge security audit.</i>');
+
+  const ticket = {
+    subject,
+    description: descParts.join('<br>'),
+    email: requesterEmail,
+    priority,
+    status: 2, // Open
+    tags: ['featheredge', 'security-finding']
+  };
+  const groupIdRaw = process.env.FRESHSERVICE_GROUP_ID;
+  if (groupIdRaw && parseInt(groupIdRaw, 10)) ticket.group_id = parseInt(groupIdRaw, 10);
+  if (Array.isArray(f.ccEmails) && f.ccEmails.length) ticket.cc_emails = f.ccEmails;
+
+  const basicAuth = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+  const lookupAgentId = async (email) => {
+    if (!email) return null;
+    try {
+      const agentRes = await curlGet(
+        `https://${domain}/api/v2/agents?email=${encodeURIComponent(email)}`,
+        { Authorization: basicAuth, Accept: 'application/json' },
+        20
+      );
+      if (agentRes.status >= 200 && agentRes.status < 300) {
+        const agent = (JSON.parse(agentRes.body).agents || [])[0];
+        return (agent && agent.id) || null;
+      }
+      context.log.warn(`FreshService agent lookup for ${email} failed (${agentRes.status}): ${(agentRes.body || '').slice(0, 200)}`);
+    } catch (e) {
+      context.log.warn('FreshService agent lookup failed: ' + e.message);
+    }
+    return null;
+  };
+  if (f.assigneeEmail || f.assigneeFallbackEmail) {
+    const agentId = (await lookupAgentId(f.assigneeEmail)) || (await lookupAgentId(f.assigneeFallbackEmail));
+    if (agentId) ticket.responder_id = agentId;
+    else context.log.warn(`FreshService: no agent found for ${f.assigneeEmail || '(none)'} or fallback ${f.assigneeFallbackEmail || '(none)'}, leaving ticket unassigned`);
+  }
+
+  const url = `https://${domain}/api/v2/tickets`;
+  try {
+    const res = await fsCurlPostJson(url, JSON.stringify(ticket), basicAuth);
+    if (res.status === 401) throw new Error(`FreshService 401 — API key rejected. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status === 403) throw new Error(`FreshService 403 — agent lacks Ticket Create permission. Body: ${(res.body || '').slice(0, 300)}`);
+    if (res.status < 200 || res.status >= 300) throw new Error(`FreshService ${res.status}: ${(res.body || '(empty)').slice(0, 1200)}`);
+    let parsed;
+    try { parsed = JSON.parse(res.body); }
+    catch (e) { throw new Error('FreshService response not JSON: ' + (res.body || '').slice(0, 200)); }
+    const created = parsed.ticket || parsed;
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: {
+        id: created.id,
+        displayId: created.id,
+        url: `https://${domain}/a/tickets/${created.id || ''}`,
+        status: created.status,
+        createdAt: created.created_at || new Date().toISOString()
+      }
+    };
+  } catch (e) {
+    context.log.error('FreshService ticket failed:', e.message);
+    context.res = { status: 500, body: { error: 'FreshService ticket failed: ' + e.message } };
+  }
+}
+
+// Lightweight HTML escape — keeps user-entered text safe in the rich-text description
+
+async function handleFsTicketStatus(context, req) {
+  const domain = process.env.FRESHSERVICE_DOMAIN, apiKey = process.env.FRESHSERVICE_API_KEY;
+  if (!domain || !apiKey) { context.res = { status: 500, body: JSON.stringify({ error: 'FreshService not configured' }) }; return; }
+  const id = String(req.query.id || '').replace(/[^0-9]/g, '');
+  if (!id) { context.res = { status: 400, body: JSON.stringify({ error: 'id required' }) }; return; }
+  try {
+    const basic = 'Basic ' + Buffer.from(apiKey + ':X').toString('base64');
+    const res = await curlGet(`https://${domain}/api/v2/tickets/${id}`, { 'Authorization': basic, 'Accept': 'application/json' }, 30);
+    if (res.status === 404) { context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, deleted: true }) }; return; }
+    if (res.status < 200 || res.status >= 300) throw new Error('FreshService ' + res.status + ': ' + (res.body || '').slice(0, 200));
+    const t = (JSON.parse(res.body).ticket) || {};
+    const map = { 2: 'Open', 3: 'Pending', 4: 'Resolved', 5: 'Closed' };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, status: t.status, statusLabel: map[t.status] || String(t.status || ''), closed: t.status >= 4 }) };
+  } catch (e) { context.res = { status: 500, body: JSON.stringify({ error: e.message }) }; }
+}
+
+
+let cachedVantaToken = null;
+
+let cachedVantaTokenExpiry = 0;
+
+
+async function getVantaToken() {
+  const now = Date.now();
+  if (cachedVantaToken && now < cachedVantaTokenExpiry - 60_000) return cachedVantaToken;
+
+  const clientId     = process.env.VANTA_CLIENT_ID;
+  const clientSecret = process.env.VANTA_CLIENT_SECRET;
+  if (!clientId || !clientSecret) throw new Error('VANTA_CLIENT_ID and VANTA_CLIENT_SECRET are required');
+
+  // Credentials are passed in the JSON body — no Authorization header on the token request.
+  const body = JSON.stringify({
+    grant_type:    'client_credentials',
+    client_id:     clientId,
+    client_secret: clientSecret,
+    scope:         'vanta-api.all:read vanta-api.documents:upload',
+  });
+  const res = await curlPostJson('https://api.vanta.com/oauth/token', body, '', 15);
+  if (res.status !== 200) throw new Error(`Vanta token request failed: HTTP ${res.status} — ${res.body.slice(0, 300)}`);
+  let parsed;
+  try { parsed = JSON.parse(res.body); } catch (e) { throw new Error('Vanta token response not JSON'); }
+  if (!parsed.access_token) throw new Error('No access_token in Vanta token response');
+
+  cachedVantaToken = parsed.access_token;
+  cachedVantaTokenExpiry = now + (parsed.expires_in || 3600) * 1000;
+  return cachedVantaToken;
+}
+
+/* Lists Vanta documents with their IDs, names, framework associations,
+   and control links. Used for discovery so we know which document IDs
+   to target when uploading evidence. */
+
+async function handleVantaProbe(context, req) {
+  try {
+    const token = await getVantaToken();
+    const res = await curlGet(
+      'https://api.vanta.com/v1/documents?pageSize=100',
+      { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' },
+      15
+    );
+    if (res.status !== 200) {
+      context.res = { status: res.status, body: res.body.slice(0, 500) };
+      return;
+    }
+    let parsed;
+    try { parsed = JSON.parse(res.body); } catch (e) { parsed = { raw: res.body.slice(0, 1000) }; }
+
+    const arr = parsed?.results?.data || [];
+    const docs = arr.map(d => ({
+      id:          d.id,
+      title:       d.title,
+      category:    d.category,
+      uploadStatus: d.uploadStatus,
+      url:         d.url,
+    }));
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ total: docs.length, docs }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
+   VANTA EVIDENCE PUSH
+   Generates a CSV summary of a completed review cycle and uploads
+   it to the matching Vanta document as audit evidence. Called from
+   the "Push to Vanta" button on Firewall and Identity review pages.
+
+   Vanta document IDs (set once, stable):
+     firewall       → annual-firewall-review
+     azure-roles    → 698b4d03761b619ef9429b85  (Privileged Access Review)
+     security-groups → TODO: set once document ID is confirmed in Vanta
+   ============================================================ */
+
+
+const VANTA_DOCS = {
+  'firewall':          'annual-firewall-review',
+  'azure-roles':       '698b4d03761b619ef9429b85',   // Privileged Access Review
+  'security-groups':   'access-reviews',              // Proof of completed access review
+  'external-access':   '',                            // set VANTA_DOC_EXTERNAL_ACCESS
+  'app-registrations': '',                            // set VANTA_DOC_APP_REGISTRATIONS
+  'dlp-policies':      '',                            // set VANTA_DOC_DLP_POLICIES
+  'vulnerabilities':   '',                            // set VANTA_DOC_VULNERABILITIES
+};
+
+/* Resolve a type's Vanta document ID. An env override —
+   VANTA_DOC_<TYPE> with hyphens as underscores, e.g. VANTA_DOC_DLP_POLICIES —
+   wins over the baked-in map so prod can wire real document IDs without a code
+   change (discover IDs via the vanta-probe action). Returns '' when neither is
+   set; the caller then returns a clean "not configured" 503. */
+
+function vantaDocId(type) {
+  const env = process.env['VANTA_DOC_' + type.toUpperCase().replace(/-/g, '_')];
+  return env || VANTA_DOCS[type] || '';
+}
+
+// Escapes a value for CSV — wraps in quotes if it contains commas, quotes, or newlines.
+
+async function handleVantaPush(context, req) {
+  const type  = (req.query.type || '').toLowerCase();
+  const docId = vantaDocId(type);
+
+  if (!type || !(type in VANTA_DOCS)) {
+    context.res = { status: 400, body: JSON.stringify({ error: `type must be one of: ${Object.keys(VANTA_DOCS).join(', ')}` }) };
+    return;
+  }
+  if (!docId) {
+    context.res = { status: 503, body: JSON.stringify({ error: `Vanta document for '${type}' not configured yet — set VANTA_DOC_${type.toUpperCase().replace(/-/g, '_')} (or the VANTA_DOCS entry). Discover document IDs via the vanta-probe action.` }) };
+    return;
+  }
+
+  const { container: target, error } = getContainers();
+  if (error) { context.res = { status: 500, body: JSON.stringify({ error }) }; return; }
+
+  try {
+    const token = await getVantaToken();
+    const date  = new Date().toISOString().slice(0, 10);
+    let csvContent, filename;
+
+    if (type === 'firewall') {
+      csvContent = generateFirewallCsv((await loadStore(target, 'firewall-data')) || {});
+      filename   = `firewall-review-${date}.csv`;
+    } else if (type === 'azure-roles') {
+      csvContent = generateAzureRolesCsv((await loadIdentity(target)) || {});
+      filename   = `azure-roles-review-${date}.csv`;
+    } else if (type === 'security-groups') {
+      csvContent = generateSecurityGroupsCsv((await loadIdentity(target)) || {});
+      filename   = `security-groups-review-${date}.csv`;
+    } else if (type === 'external-access') {
+      csvContent = generateExternalAccessCsv((await loadIdentity(target)) || {});
+      filename   = `external-access-review-${date}.csv`;
+    } else if (type === 'app-registrations') {
+      csvContent = generateAppRegistrationsCsv((await loadIdentity(target)) || {});
+      filename   = `app-registrations-review-${date}.csv`;
+    } else if (type === 'dlp-policies') {
+      csvContent = generateDlpPoliciesCsv((await loadStore(target, 'dlp-data')) || {});
+      filename   = `dlp-policies-review-${date}.csv`;
+    } else if (type === 'vulnerabilities') {
+      csvContent = generateVulnerabilitiesCsv((await loadVulnStore(target)) || {});
+      filename   = `vulnerabilities-review-${date}.csv`;
+    } else {
+      // Unreachable: type validity is already checked against VANTA_DOCS above.
+      context.res = { status: 400, body: JSON.stringify({ error: `Unsupported type: ${type}` }) };
+      return;
+    }
+
+    // Write to temp file so curl can upload it as multipart
+    const tmpPath = path.join(os.tmpdir(), filename);
+    fs.writeFileSync(tmpPath, csvContent, 'utf8');
+
+    let vantaStatus, vantaBody;
+    try {
+      const res = await curlUploadFile(
+        `https://api.vanta.com/v1/documents/${docId}/uploads`,
+        tmpPath, 'text/csv', 'Bearer ' + token, 30
+      );
+      vantaStatus = res.status;
+      try { vantaBody = JSON.parse(res.body); } catch (e) { vantaBody = res.body.slice(0, 400); }
+    } finally {
+      try { fs.unlinkSync(tmpPath); } catch (e) {}
+    }
+
+    const success = vantaStatus === 200 || vantaStatus === 201;
+    context.res = {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ success, vantaStatus, vantaResponse: vantaBody, filename, documentId: docId }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* ============================================================
+   BRAG FILE — personal accomplishment records with SERVER-SIDE
+   visibility enforcement. A brag doc is a Cosmos item with
+   id `brag:<owner-email>` and type 'brag'. Only the owner, the
+   owner's manager, and the manager's manager may READ it; only
+   the owner may WRITE it. The generic blob/record handler blocks
+   the `brag:` id space and the 'brag' type, so these brag-* actions
+   are the ONLY access path.
+   ============================================================ */
+
+module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, VANTA_DOCS, vantaDocId, handleVantaPush,
+  actions: {
+    'vanta-probe': { fn: handleVantaProbe },
+    'vanta-push': { fn: handleVantaPush },
+    'freshservice': { fn: handleFreshServiceSubmit, method: 'POST', methodMsg: 'freshservice action requires POST' },
+    'freshservice-ticket': { fn: handleFreshServiceTicket, method: 'POST', methodMsg: 'freshservice-ticket action requires POST' },
+    'fs-ticket-status': { fn: handleFsTicketStatus }
+  } };
