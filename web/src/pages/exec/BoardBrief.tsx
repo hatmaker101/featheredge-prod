@@ -35,7 +35,7 @@ function sparkPoints(vals: number[], w: number, h: number, pad = 3): string {
   const denom = Math.max(1, vals.length - 1)
   return vals.map((v, i) => `${+((i / denom) * w).toFixed(1)},${+(h - pad - ((v - min) / span) * (h - pad * 2)).toFixed(1)}`).join(' ')
 }
-const CAT_LABEL: Record<ExpoCategory, string> = { identity: 'Identity', network: 'Network', data: 'Data / DLP', app: 'App access' }
+const CAT_LABEL: Record<ExpoCategory, string> = { identity: 'Identity', network: 'Network', data: 'Data / DLP', endpoint: 'Endpoint' }
 const DOMAIN_OWNERS: Record<string, string> = {}
 
 const eyebrow = (color: string, size = 9, ls = 2): React.CSSProperties => ({

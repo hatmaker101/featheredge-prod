@@ -728,7 +728,7 @@ export function computeToxicCombos(w: World): Combo[] {
 
 /* ─────────────────────────── Critical exposures ─────────────────────────── */
 
-export type ExpoCategory = 'app' | 'identity' | 'data' | 'network'
+export type ExpoCategory = 'endpoint' | 'identity' | 'data' | 'network'
 export interface Exposure {
   severity: string
   category: ExpoCategory
@@ -766,7 +766,7 @@ export function computeExecExposures(w: World): Exposure[] {
     const sev = expoSevLabel(co.severity)
     out.push({
       severity: sev,
-      category: (co.id || '').startsWith('app-cred') ? 'app' : 'identity',
+      category: 'identity', // app-credential combos are an identity/access concern (no separate "app access" lane)
       title: co.title,
       detail: co.detail,
       route: co.route || 'identity/id-roles',
@@ -816,7 +816,7 @@ export function computeExecExposures(w: World): Exposure[] {
     const sla = vulnSla(v, V.config)
     out.push({
       severity: expoSevLabel(v.severity),
-      category: 'network',
+      category: 'endpoint',
       title: `${v.cveId}${v.title ? ' — ' + v.title : ''}`.slice(0, 120),
       detail:
         [

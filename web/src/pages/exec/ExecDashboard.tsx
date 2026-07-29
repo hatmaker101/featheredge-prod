@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import { useCurrentUser } from '../../lib/auth'
@@ -62,14 +62,14 @@ const CAT_META: Record<ExpoCategory, { label: string; fg: string; bg: string }> 
   identity: { label: 'Identity', fg: 'var(--hh-violet-ink)', bg: 'var(--hh-violet-100)' },
   network: { label: 'Network', fg: 'var(--hh-frost-ink)', bg: 'var(--hh-frost-100)' },
   data: { label: 'Data / DLP', fg: 'var(--hh-mint-ink)', bg: 'var(--hh-mint-100)' },
-  app: { label: 'App access', fg: 'var(--hh-coral-ink)', bg: 'var(--hh-coral-100)' },
+  endpoint: { label: 'Endpoint', fg: 'var(--hh-coral-ink)', bg: 'var(--hh-coral-100)' },
 }
 const FILTERS: Array<{ key: FilterKey; label: string }> = [
   { key: 'all', label: 'All' },
   { key: 'identity', label: 'Identity' },
   { key: 'network', label: 'Network' },
   { key: 'data', label: 'Data / DLP' },
-  { key: 'app', label: 'App access' },
+  { key: 'endpoint', label: 'Endpoint' },
 ]
 const sevPill = (sev: string): React.CSSProperties =>
   /critical/i.test(sev)
@@ -245,7 +245,7 @@ export default function ExecDashboard() {
     toast('Executive summary exported')
   }
 
-  const generateSummary = async () => {
+  const generateSummary = async (silent = false) => {
     if (aiBusy) return
     setAiBusy(true)
     try {
@@ -278,11 +278,24 @@ export default function ExecDashboard() {
       await saveSummary.mutateAsync({ text, updatedAt: new Date().toISOString(), updatedBy: user?.name || 'AI draft', source: 'ai' } satisfies ExecSummary)
       setEditing(false)
     } catch (e) {
-      toast('AI summary failed — ' + (e as Error).message)
+      if (!silent) toast('AI summary failed — ' + (e as Error).message)
     } finally {
       setAiBusy(false)
     }
   }
+
+  // Auto-draft once when there's no summary yet, then leave it alone — it
+  // persists (incl. edits) until someone clicks Regenerate. Silent so tenants
+  // without an AI key don't get an error toast on load.
+  const autoGenRef = useRef(false)
+  useEffect(() => {
+    // Wait for BOTH the world data and the summary query to settle, so we never
+    // draft from empty posture and never overwrite an existing/edited summary.
+    if (autoGenRef.current || loading || summaryQ.isPending || summary || aiBusy) return
+    autoGenRef.current = true
+    void generateSummary(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, summaryQ.isPending, summary, aiBusy])
 
   const startEdit = () => {
     if (summaryQ.isPending) return // wait for the initial load so we don't edit against a stale/empty draft
@@ -502,7 +515,7 @@ export default function ExecDashboard() {
               ) : (
                 <>
                   <span className="exec-regen" onClick={startEdit} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap' }}>✎ Edit</span>
-                  <span className="exec-regen" onClick={generateSummary} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: aiBusy ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: aiBusy ? 0.6 : 1 }}>
+                  <span className="exec-regen" onClick={() => generateSummary()} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: aiBusy ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: aiBusy ? 0.6 : 1 }}>
                     {aiBusy ? '⏳ Generating…' : summary ? '↻ Regenerate' : '✦ Generate'}
                   </span>
                 </>
