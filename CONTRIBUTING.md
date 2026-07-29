@@ -19,8 +19,8 @@ section without touching other people's code. For the full rationale see
   CRUD used by every product.
 - **Shared platform core** (touch with care — high blast radius): `api/db/index.js`,
   `api/db/handlers/shared.js`, `web/src/lib/{api,hooks,auth,crossproduct,worldTypes}.ts`,
-  `web/src/app/`, `web/src/components/`. Changes here are owned by the
-  maintainers (see [`.github/CODEOWNERS`](.github/CODEOWNERS)).
+  `web/src/app/`, `web/src/components/`. Changes here have wide blast radius —
+  review them with extra care.
 
 ## Section isolation rule
 
@@ -68,7 +68,6 @@ the manifest. **No central file to edit.**
    `actions` map, then in `api/db/index.js` both `require` it and add
    `<product>.actions` to the `Object.assign(...)` that builds the `ACTIONS`
    table.
-4. Add ownership lines to `.github/CODEOWNERS`.
 
 ## Before you push
 ```bash
