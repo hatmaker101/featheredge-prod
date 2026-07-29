@@ -138,6 +138,21 @@ export default function ExecDashboard() {
   const exposures = useMemo(() => computeExecExposures(world), [world])
   const snaps: PostureSnapshot[] = world.posture?.snapshots || []
 
+  // Auto-draft the posture summary once when absent, then leave it alone (it
+  // persists incl. edits until someone clicks Regenerate). MUST sit above the
+  // early return so the hook order stays stable across renders. The guards wait
+  // for world + summary to settle, so it never drafts from empty data or
+  // overwrites an existing/edited summary. `generateSummary` is defined below;
+  // it's only invoked inside the (post-render) effect callback, so the forward
+  // reference is safe.
+  const autoGenRef = useRef(false)
+  useEffect(() => {
+    if (autoGenRef.current || loading || summaryQ.isPending || summary || aiBusy) return
+    autoGenRef.current = true
+    void generateSummary(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, summaryQ.isPending, summary, aiBusy])
+
   if (loading)
     return (
       <div className="hh-state">
@@ -272,7 +287,7 @@ export default function ExecDashboard() {
       }
       const text = (await aiAssist('exec-summary', ctx)).trim()
       if (!text) {
-        toast('AI returned an empty summary — nothing saved')
+        if (!silent) toast('AI returned an empty summary — nothing saved')
         return
       }
       await saveSummary.mutateAsync({ text, updatedAt: new Date().toISOString(), updatedBy: user?.name || 'AI draft', source: 'ai' } satisfies ExecSummary)
@@ -283,19 +298,6 @@ export default function ExecDashboard() {
       setAiBusy(false)
     }
   }
-
-  // Auto-draft once when there's no summary yet, then leave it alone — it
-  // persists (incl. edits) until someone clicks Regenerate. Silent so tenants
-  // without an AI key don't get an error toast on load.
-  const autoGenRef = useRef(false)
-  useEffect(() => {
-    // Wait for BOTH the world data and the summary query to settle, so we never
-    // draft from empty posture and never overwrite an existing/edited summary.
-    if (autoGenRef.current || loading || summaryQ.isPending || summary || aiBusy) return
-    autoGenRef.current = true
-    void generateSummary(true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, summaryQ.isPending, summary, aiBusy])
 
   const startEdit = () => {
     if (summaryQ.isPending) return // wait for the initial load so we don't edit against a stale/empty draft
