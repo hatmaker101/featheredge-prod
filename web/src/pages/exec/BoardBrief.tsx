@@ -15,6 +15,7 @@ import {
   type PostureSnapshot,
 } from '../../lib/crossproduct'
 import { useExecSummary, splitSummary } from './execSummary'
+import { useVantaRisk } from './vantaRisk'
 
 /* ─── helpers (kept local so BoardBrief stays self-contained) ─── */
 function quarterLabel(d = new Date()): string {
@@ -67,6 +68,7 @@ export default function BoardBrief() {
   const summaryQ = useExecSummary()
   const summary = summaryQ.data ?? null
   const savedNarrative = summary ? splitSummary(summary.text) : null
+  const vanta = useVantaRisk().data ?? null
 
   const p = useMemo(() => computeExecPosture(world), [world])
   const risk = useMemo(() => computeRiskScores(world), [world])
@@ -83,7 +85,11 @@ export default function BoardBrief() {
       </div>
     )
 
-  const oc = execLevelColors(risk.orgLevel.label)
+  // Org risk + compliance from Vanta when available; else computed.
+  const orgLabel = vanta?.orgRisk.level ?? risk.orgLevel.label
+  const orgScore = vanta?.orgRisk.index ?? risk.org
+  const compliancePct = vanta?.compliance.pct ?? p.compliancePct
+  const oc = execLevelColors(orgLabel)
   const covered = SOC2_CONTROLS.filter((c) => {
     try {
       return c.covers(world)
@@ -124,7 +130,7 @@ export default function BoardBrief() {
   })
 
   const kpis = [
-    { label: 'Compliance', value: `${p.compliancePct}%`, sub: `of ${num(p.totalEntities)} governed items`, color: 'var(--hh-mint-ink)' },
+    { label: 'Compliance', value: `${compliancePct}%`, sub: vanta ? `${vanta.compliance.passing}/${vanta.compliance.total} Vanta tests` : `of ${num(p.totalEntities)} governed items`, color: 'var(--hh-mint-ink)' },
     { label: 'Open findings', value: num(p.openFindings), sub: `${overdueF.length} past SLA`, color: 'var(--hh-navy)' },
     { label: 'Reviews overdue', value: num(p.due.overdue.length), sub: `across ${p.products.length} domains`, color: 'var(--hh-coral-ink)' },
     { label: 'Time to remediate', value: mttr.avgDays != null ? `${mttr.avgDays}d` : '—', sub: mttr.count ? `${mttr.count} resolved` : '—', color: 'var(--hh-violet-ink)' },
@@ -196,10 +202,10 @@ export default function BoardBrief() {
             <div style={{ textAlign: 'right' }}>
               <div style={eyebrow('var(--hh-mid)', 8.5, 1.5)}>Organizational risk</div>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, justifyContent: 'flex-end' }}>
-                <span style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 38, fontWeight: 700, color: oc.ink, lineHeight: 1.05 }}>{risk.org}</span>
+                <span style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 38, fontWeight: 700, color: oc.ink, lineHeight: 1.05 }}>{orgScore}</span>
                 {qoq !== 0 && <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 11, fontWeight: 600, color: qoq < 0 ? 'var(--hh-mint-ink)' : 'var(--hh-danger-ink)' }}>{qoq < 0 ? '↓' : '↑'}{Math.abs(qoq)} QoQ</span>}
               </div>
-              <div style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 9.5, fontWeight: 600, color: oc.ink }}>{risk.orgLevel.label} · of 100</div>
+              <div style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 9.5, fontWeight: 600, color: oc.ink }}>{orgLabel} · of 100</div>
             </div>
           </div>
 
@@ -212,10 +218,10 @@ export default function BoardBrief() {
             ) : (
               <>
                 <h2 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 17, fontWeight: 700, color: 'var(--hh-navy)', lineHeight: 1.3 }}>
-                  {risk.orgLevel.label} organizational risk at {risk.org} of 100{qoq !== 0 ? `, ${qoq < 0 ? 'down' : 'up'} ${Math.abs(qoq)} over the window.` : '.'}
+                  {orgLabel} organizational risk at {orgScore} of 100{qoq !== 0 ? `, ${qoq < 0 ? 'down' : 'up'} ${Math.abs(qoq)} over the window.` : '.'}
                 </h2>
                 <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
-                  Compliance holds at {p.compliancePct}% across {num(p.totalEntities)} governed items, with {num(p.openFindings)} open findings ({overdueF.length} past SLA) and {num(p.due.overdue.length)} reviews overdue. Mean time to remediate is {mttr.avgDays != null ? `${mttr.avgDays} days` : 'not yet measured'}.
+                  Compliance holds at {compliancePct}% across {num(p.totalEntities)} governed items, with {num(p.openFindings)} open findings ({overdueF.length} past SLA) and {num(p.due.overdue.length)} reviews overdue. Mean time to remediate is {mttr.avgDays != null ? `${mttr.avgDays} days` : 'not yet measured'}.
                 </p>
                 <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
                   {exposures.length} exposure{exposures.length === 1 ? '' : 's'} require board awareness — each is listed on the next page with a named owner and a target date.
@@ -263,11 +269,11 @@ export default function BoardBrief() {
                 ))}
                 <tr>
                   <td style={{ padding: '9px 8px 0 0', ...eyebrow('var(--hh-mid)', 9.5, 1), fontWeight: 700 }}>Enterprise</td>
-                  <td style={{ padding: '9px 8px 0', textAlign: 'center', fontFamily: 'var(--hh-font-heading)', fontSize: 11.5, fontWeight: 700, color: oc.ink }}>{risk.org} · {risk.orgLevel.label}</td>
+                  <td style={{ padding: '9px 8px 0', textAlign: 'center', fontFamily: 'var(--hh-font-heading)', fontSize: 11.5, fontWeight: 700, color: oc.ink }}>{orgScore} · {orgLabel}</td>
                   <td style={{ padding: '9px 8px 0', textAlign: 'right', fontSize: 11, fontWeight: 700 }}>{num(p.totalEntities)}</td>
                   <td style={{ padding: '9px 8px 0', textAlign: 'right', fontSize: 11, fontWeight: 700 }}>{num(p.openFindings)}</td>
                   <td style={{ padding: '9px 8px 0', textAlign: 'right', fontSize: 11, fontWeight: 700, color: 'var(--hh-danger-ink)' }}>{num(p.due.overdue.length)}</td>
-                  <td style={{ padding: '9px 0 0 8px', textAlign: 'right', fontSize: 11, fontWeight: 700, color: 'var(--hh-mint-ink)' }}>{p.compliancePct}%</td>
+                  <td style={{ padding: '9px 0 0 8px', textAlign: 'right', fontSize: 11, fontWeight: 700, color: 'var(--hh-mint-ink)' }}>{compliancePct}%</td>
                 </tr>
               </tbody>
             </table>
