@@ -386,6 +386,92 @@ async function getVantaToken() {
   return cachedVantaToken;
 }
 
+/* Read-only discovery probe for Vanta RISK data. Pulls the risk register
+   (/v1/risk-scenarios, paginated) + a page of control tests (/v1/tests) and
+   returns a summary of what's available in this tenant so we can design the
+   exec-dashboard risk feed against real data. Persists nothing. The level
+   buckets are a PROVISIONAL mapping of likelihood×impact — confirm vs Vanta UI. */
+
+function _vantaScoreLevel(s) {
+  if (s == null) return null;
+  if (s <= 4) return 'Very low';
+  if (s <= 9) return 'Low';
+  if (s <= 12) return 'Med';
+  if (s <= 16) return 'High';
+  return 'Critical';
+}
+function _vantaNormScenario(sc) {
+  const inh = sc.likelihood != null && sc.impact != null ? sc.likelihood * sc.impact : null;
+  const rl = sc.residualLikelihood != null ? sc.residualLikelihood : sc.likelihood;
+  const ri = sc.residualImpact != null ? sc.residualImpact : sc.impact;
+  const res = rl != null && ri != null ? rl * ri : null;
+  return {
+    riskId: sc.riskId, title: sc.description,
+    likelihood: sc.likelihood, impact: sc.impact, inherentScore: inh, inherentLevel: _vantaScoreLevel(inh),
+    residualLikelihood: sc.residualLikelihood, residualImpact: sc.residualImpact, residualScore: res, residualLevel: _vantaScoreLevel(res),
+    treatment: sc.treatment, owner: sc.owner, reviewStatus: sc.reviewStatus, type: sc.type, archived: sc.isArchived, categories: sc.categories,
+  };
+}
+
+async function handleVantaRiskProbe(context, req) {
+  try {
+    const token = await getVantaToken();
+    const hdr = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' };
+    // Risk register — paginate up to 5 pages (500 scenarios).
+    const scenarios = [];
+    let cursor = '', pages = 0;
+    while (pages < 5) {
+      const url = 'https://api.vanta.com/v1/risk-scenarios?pageSize=100' + (cursor ? '&pageCursor=' + encodeURIComponent(cursor) : '');
+      const res = await curlGet(url, hdr, 20);
+      if (res.status !== 200) {
+        context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: false, stage: 'risk-scenarios', httpStatus: res.status, body: String(res.body).slice(0, 500) }) };
+        return;
+      }
+      let parsed; try { parsed = JSON.parse(res.body); } catch { parsed = {}; }
+      const data = (parsed && parsed.results && parsed.results.data) || [];
+      scenarios.push(...data);
+      const pi = (parsed && parsed.results && parsed.results.pageInfo) || {};
+      pages++;
+      if (!pi.hasNextPage || !pi.endCursor) break;
+      cursor = pi.endCursor;
+    }
+    const active = scenarios.filter(s => !s.isArchived).map(_vantaNormScenario);
+    const distBy = (key) => active.reduce((m, s) => { const k = s[key] || '—'; m[k] = (m[k] || 0) + 1; return m; }, {});
+    const levelDist = (key) => active.reduce((m, s) => { const k = s[key] || 'unscored'; m[k] = (m[k] || 0) + 1; return m; }, {});
+    const scored = active.filter(s => s.residualScore != null);
+    const avgResidual = scored.length ? +(scored.reduce((a, s) => a + s.residualScore, 0) / scored.length).toFixed(1) : null;
+    const maxResidual = scored.reduce((mx, s) => (s.residualScore > mx ? s.residualScore : mx), 0);
+
+    // Control tests — one page, for a compliance-posture snapshot.
+    let tests = null;
+    try {
+      const tr = await curlGet('https://api.vanta.com/v1/tests?pageSize=100', hdr, 20);
+      if (tr.status === 200) {
+        const tp = JSON.parse(tr.body); const td = (tp && tp.results && tp.results.data) || [];
+        const byStatus = td.reduce((m, t) => { const k = t.status || t.outcome || t.latestFlipStatus || '—'; m[k] = (m[k] || 0) + 1; return m; }, {});
+        tests = { sampleCount: td.length, hasNextPage: !!(tp && tp.results && tp.results.pageInfo && tp.results.pageInfo.hasNextPage), byStatus, sampleFields: td[0] ? Object.keys(td[0]) : [] };
+      } else tests = { error: 'HTTP ' + tr.status };
+    } catch (e) { tests = { error: e.message }; }
+
+    context.res = {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ok: true,
+        note: 'Read-only probe; persists nothing. Level buckets (Very low/Low/Med/High/Critical) are a PROVISIONAL mapping of likelihood×impact (1-25) — confirm against the Vanta UI. residual* falls back to inherent when residual is unset.',
+        riskScenarios: { total: scenarios.length, active: active.length, archived: scenarios.length - active.length, pagesRead: pages },
+        inherentLevelDist: levelDist('inherentLevel'),
+        residualLevelDist: levelDist('residualLevel'),
+        byTreatment: distBy('treatment'), byReviewStatus: distBy('reviewStatus'), byType: distBy('type'),
+        avgResidualScore: avgResidual, maxResidualScore: maxResidual,
+        samples: active.slice(0, 8),
+        tests,
+      }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* Lists Vanta documents with their IDs, names, framework associations,
    and control links. Used for discovery so we know which document IDs
    to target when uploading evidence. */
@@ -544,9 +630,10 @@ async function handleVantaPush(context, req) {
    are the ONLY access path.
    ============================================================ */
 
-module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, VANTA_DOCS, vantaDocId, handleVantaPush,
+module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, handleVantaRiskProbe, VANTA_DOCS, vantaDocId, handleVantaPush,
   actions: {
     'vanta-probe': { fn: handleVantaProbe },
+    'vanta-risk-probe': { fn: handleVantaRiskProbe },
     'vanta-push': { fn: handleVantaPush },
     'freshservice': { fn: handleFreshServiceSubmit, method: 'POST', methodMsg: 'freshservice action requires POST' },
     'freshservice-ticket': { fn: handleFreshServiceTicket, method: 'POST', methodMsg: 'freshservice-ticket action requires POST' },
