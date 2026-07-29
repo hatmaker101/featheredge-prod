@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
+import { useCurrentUser } from '../../lib/auth'
 import { aiAssist } from '../../lib/ai'
 import { downloadCsv, csvDate } from '../../lib/csv'
+import { useExecSummary, useSaveExecSummary, splitSummary, type ExecSummary } from './execSummary'
 import {
   computeExecPosture,
   computeRiskScores,
@@ -112,11 +114,17 @@ export default function ExecDashboard() {
   const navigate = useNavigate()
   const toast = useToast()
 
+  const { data: user } = useCurrentUser()
+  const summaryQ = useExecSummary()
+  const saveSummary = useSaveExecSummary()
+  const summary = summaryQ.data ?? null
+
   const [range, setRange] = useState<RangeKey>('30d')
   const [filter, setFilter] = useState<FilterKey>('all')
   const [expanded, setExpanded] = useState(false)
-  const [aiText, setAiText] = useState<{ at: string; text: string } | null>(null)
   const [aiBusy, setAiBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
 
   // presentation config (not user state)
   const showTrend = true
@@ -262,8 +270,13 @@ export default function ExecDashboard() {
         topExposures: combos.slice(0, 6).map((c) => ({ severity: c.severity, title: c.title, detail: c.detail })),
         vulnerabilities: { open: openV.length, slaBreaches: openV.filter((v) => vulnSla(v, world.vuln?.config).state === 'breach').length },
       }
-      const text = await aiAssist('exec-summary', ctx)
-      setAiText({ at: new Date().toISOString(), text })
+      const text = (await aiAssist('exec-summary', ctx)).trim()
+      if (!text) {
+        toast('AI returned an empty summary — nothing saved')
+        return
+      }
+      await saveSummary.mutateAsync({ text, updatedAt: new Date().toISOString(), updatedBy: user?.name || 'AI draft', source: 'ai' } satisfies ExecSummary)
+      setEditing(false)
     } catch (e) {
       toast('AI summary failed — ' + (e as Error).message)
     } finally {
@@ -271,12 +284,34 @@ export default function ExecDashboard() {
     }
   }
 
+  const startEdit = () => {
+    if (summaryQ.isPending) return // wait for the initial load so we don't edit against a stale/empty draft
+    setDraft(summary?.text || '')
+    setEditing(true)
+  }
+  const saveEdit = async () => {
+    if (saveSummary.isPending) return
+    const text = draft.trim()
+    if (!text) {
+      toast('Summary cannot be empty')
+      return
+    }
+    try {
+      await saveSummary.mutateAsync({ text, updatedAt: new Date().toISOString(), updatedBy: user?.name || 'Unknown', source: 'edited' } satisfies ExecSummary)
+      setEditing(false)
+    } catch (e) {
+      toast('Save failed — ' + (e as Error).message)
+    }
+  }
+
   // Narrative split: headline = first sentence, body = the rest.
-  const narr = aiText?.text?.trim() || ''
-  const aiHeadline = aiText ? (narr.match(/^[\s\S]*?[.!?](\s|$)/)?.[0]?.trim() || narr.slice(0, 140)) : 'Posture summary not generated yet.'
-  const aiBody = aiText
-    ? narr.slice(aiHeadline.length).trim()
-    : 'Generate a plain-English summary of current posture — org risk, compliance, findings, critical exposures and vulnerabilities. Requires ANTHROPIC_API_KEY.'
+  const { headline, body } = splitSummary(summary?.text)
+  const aiHeadline = summary ? headline : summaryQ.isPending ? 'Loading posture summary…' : 'Posture summary not generated yet.'
+  const aiBody = summary
+    ? body
+    : summaryQ.isPending
+      ? ''
+      : 'Generate a plain-English summary of current posture — org risk, compliance, findings, critical exposures and vulnerabilities. Requires ANTHROPIC_API_KEY. You can also write or edit it by hand.'
 
   const railGroup: React.CSSProperties = { display: 'flex', flexDirection: 'column' }
   const divider = <div style={{ height: 1, background: 'var(--hh-border-light)' }} />
@@ -450,15 +485,47 @@ export default function ExecDashboard() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ ...eyebrow, fontSize: 9.5, letterSpacing: 2, color: 'var(--hh-violet-ink)', whiteSpace: 'nowrap' }}>Posture summary</span>
               <span style={{ flex: 1, minWidth: 24, height: 1, background: 'var(--hh-border-light)' }} />
-              <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 600, color: 'var(--hh-mint-ink)', background: 'var(--hh-mint-100)', padding: '3px 9px', borderRadius: 999, whiteSpace: 'nowrap' }}>✓ Verified by Security Operations</span>
-              <span className="exec-regen" onClick={generateSummary} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: aiBusy ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: aiBusy ? 0.6 : 1 }}>
-                {aiBusy ? '⏳ Generating…' : '↻ Regenerate'}
-              </span>
+              {summary &&
+                !editing &&
+                (summary.source === 'edited' ? (
+                  <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 600, color: 'var(--hh-mint-ink)', background: 'var(--hh-mint-100)', padding: '3px 9px', borderRadius: 999, whiteSpace: 'nowrap' }}>✓ Edited by {summary.updatedBy}</span>
+                ) : (
+                  <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 600, color: 'var(--hh-violet-ink)', background: 'var(--hh-violet-100)', padding: '3px 9px', borderRadius: 999, whiteSpace: 'nowrap' }}>✦ AI-drafted</span>
+                ))}
+              {editing ? (
+                <>
+                  <span className="exec-regen" onClick={saveEdit} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 600, color: '#fff', background: 'var(--hh-gradient)', padding: '3px 12px', borderRadius: 999, cursor: saveSummary.isPending ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: saveSummary.isPending ? 0.6 : 1 }}>
+                    {saveSummary.isPending ? '⏳ Saving…' : '✓ Save'}
+                  </span>
+                  <span className="exec-regen" onClick={() => setEditing(false)} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap' }}>Cancel</span>
+                </>
+              ) : (
+                <>
+                  <span className="exec-regen" onClick={startEdit} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap' }}>✎ Edit</span>
+                  <span className="exec-regen" onClick={generateSummary} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: aiBusy ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: aiBusy ? 0.6 : 1 }}>
+                    {aiBusy ? '⏳ Generating…' : summary ? '↻ Regenerate' : '✦ Generate'}
+                  </span>
+                </>
+              )}
             </div>
-            <h2 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 22, fontWeight: 700, color: 'var(--hh-navy)', lineHeight: 1.3 }}>{aiHeadline}</h2>
-            {aiBody && <p style={{ margin: 0, fontFamily: 'var(--hh-font-body)', fontSize: 14, lineHeight: 1.65, color: 'var(--hh-text)', maxWidth: 900 }}>{aiBody}</p>}
+            {editing ? (
+              <textarea
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                rows={6}
+                placeholder="Write the posture summary. The first sentence becomes the headline; the rest is the body."
+                style={{ width: '100%', boxSizing: 'border-box', fontFamily: 'var(--hh-font-body)', fontSize: 14, lineHeight: 1.6, color: 'var(--hh-text)', background: 'var(--hh-white)', border: '1px solid var(--hh-border-blue)', borderRadius: 8, padding: '12px 14px', resize: 'vertical' }}
+              />
+            ) : (
+              <>
+                <h2 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 22, fontWeight: 700, color: 'var(--hh-navy)', lineHeight: 1.3 }}>{aiHeadline}</h2>
+                {aiBody && <p style={{ margin: 0, fontFamily: 'var(--hh-font-body)', fontSize: 14, lineHeight: 1.65, color: 'var(--hh-text)', maxWidth: 900 }}>{aiBody}</p>}
+              </>
+            )}
             <span style={{ fontFamily: 'var(--hh-font-body)', fontSize: 11, color: 'var(--hh-mid)' }}>
-              AI-drafted from current posture data{aiText ? ` · ${fmtDateTime(aiText.at)}` : ''} · verify before external use
+              {summary
+                ? `${summary.source === 'edited' ? 'Edited' : 'AI-drafted'} · ${fmtDateTime(summary.updatedAt)} · verify before external use`
+                : 'AI-drafted from current posture data · verify before external use'}
             </span>
           </div>
 

@@ -14,6 +14,7 @@ import {
   type ExpoCategory,
   type PostureSnapshot,
 } from '../../lib/crossproduct'
+import { useExecSummary, splitSummary } from './execSummary'
 
 /* ─── helpers (kept local so BoardBrief stays self-contained) ─── */
 function quarterLabel(d = new Date()): string {
@@ -63,6 +64,9 @@ const PRINT_CSS = `
 export default function BoardBrief() {
   const { world, loading } = useWorld()
   const navigate = useNavigate()
+  const summaryQ = useExecSummary()
+  const summary = summaryQ.data ?? null
+  const savedNarrative = summary ? splitSummary(summary.text) : null
 
   const p = useMemo(() => computeExecPosture(world), [world])
   const risk = useMemo(() => computeRiskScores(world), [world])
@@ -71,7 +75,7 @@ export default function BoardBrief() {
   const exposures = useMemo(() => computeExecExposures(world).slice(0, 6), [world])
   const snaps: PostureSnapshot[] = world.posture?.snapshots || []
 
-  if (loading)
+  if (loading || summaryQ.isPending)
     return (
       <div className="hh-state">
         <div className="hh-spinner" />
@@ -200,15 +204,24 @@ export default function BoardBrief() {
           </div>
 
           <div style={{ background: 'var(--hh-frost-50)', borderLeft: '4px solid var(--hh-frost)', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <h2 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 17, fontWeight: 700, color: 'var(--hh-navy)', lineHeight: 1.3 }}>
-              {risk.orgLevel.label} organizational risk at {risk.org} of 100{qoq !== 0 ? `, ${qoq < 0 ? 'down' : 'up'} ${Math.abs(qoq)} over the window.` : '.'}
-            </h2>
-            <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
-              Compliance holds at {p.compliancePct}% across {num(p.totalEntities)} governed items, with {num(p.openFindings)} open findings ({overdueF.length} past SLA) and {num(p.due.overdue.length)} reviews overdue. Mean time to remediate is {mttr.avgDays != null ? `${mttr.avgDays} days` : 'not yet measured'}.
-            </p>
-            <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
-              {exposures.length} exposure{exposures.length === 1 ? '' : 's'} require board awareness — each is listed on the next page with a named owner and a target date.
-            </p>
+            {savedNarrative ? (
+              <>
+                <h2 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 17, fontWeight: 700, color: 'var(--hh-navy)', lineHeight: 1.3 }}>{savedNarrative.headline}</h2>
+                {savedNarrative.body && <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>{savedNarrative.body}</p>}
+              </>
+            ) : (
+              <>
+                <h2 style={{ margin: 0, fontFamily: 'var(--hh-font-accent)', fontSize: 17, fontWeight: 700, color: 'var(--hh-navy)', lineHeight: 1.3 }}>
+                  {risk.orgLevel.label} organizational risk at {risk.org} of 100{qoq !== 0 ? `, ${qoq < 0 ? 'down' : 'up'} ${Math.abs(qoq)} over the window.` : '.'}
+                </h2>
+                <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+                  Compliance holds at {p.compliancePct}% across {num(p.totalEntities)} governed items, with {num(p.openFindings)} open findings ({overdueF.length} past SLA) and {num(p.due.overdue.length)} reviews overdue. Mean time to remediate is {mttr.avgDays != null ? `${mttr.avgDays} days` : 'not yet measured'}.
+                </p>
+                <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.6 }}>
+                  {exposures.length} exposure{exposures.length === 1 ? '' : 's'} require board awareness — each is listed on the next page with a named owner and a target date.
+                </p>
+              </>
+            )}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 1, background: 'var(--hh-border)', border: '1px solid var(--hh-border)' }}>
