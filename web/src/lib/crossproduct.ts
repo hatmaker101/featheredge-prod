@@ -8,124 +8,40 @@
  * product libs are being written concurrently, so we do NOT import from them.
  */
 
-/* ─────────────────────────── Light blob types ─────────────────────────── */
+/* ─── Shared types (generic, in a leaf module) + per-product World slices ─── */
 
-export interface Finding {
-  findingId?: string
-  id?: string
-  status?: string
-  risk?: string
-  description?: string
-  assigned?: string
-  createdAt?: string
-  resolvedAt?: string
-  updatedAt?: string
-  createdBy?: string
-  ticketId?: string | number
-  ticketUrl?: string
-  ticketStatus?: string
-  platform?: string
-  ruleId?: string
-  policyId?: string
-  [k: string]: unknown
-}
+// Generic cross-product types moved to a leaf module (no imports) so the
+// product world modules can use them without a runtime cycle back through
+// crossproduct. Re-exported because the dashboards import them from here.
+import type {
+  Finding,
+  Entity,
+  Vuln,
+  SyncRun,
+  Review,
+  ActivityEvent,
+  PostureSnapshot,
+} from './worldTypes'
+export type {
+  Finding,
+  Entity,
+  Vuln,
+  SyncRun,
+  Review,
+  ActivityEvent,
+  PostureSnapshot,
+} from './worldTypes'
 
-export interface Entity {
-  compliance?: string
-  [k: string]: unknown
-}
+// Per-product World slices are OWNED by each product (light type + raw-blob
+// loader hook) under pages/<product>/<product>World.ts. crossproduct composes
+// them; it no longer re-declares product shapes or hard-loads their blobs. The
+// type imports are erased, so the only runtime edge is one-directional
+// (crossproduct → productWorld) — no cycle.
+import { useFirewallWorld, type FirewallData } from '../pages/firewall/firewallWorld'
+import { useIdentityWorld, type IdentityData } from '../pages/identity/identityWorld'
+import { useDlpWorld, type DlpData } from '../pages/dlp/dlpWorld'
+import { useVulnWorld, type VulnData, type PatchData } from '../pages/vulnerabilities/vulnWorld'
 
-export interface Vuln {
-  cveId: string
-  title?: string
-  severity?: string
-  status?: string
-  assigned?: string
-  assignedName?: string
-  slaStart?: string
-  firstDetected?: string
-  createdAt?: string
-  ticketId?: string | number
-  ticketUrl?: string
-  ticketStatus?: string
-  [k: string]: unknown
-}
-
-export interface SyncRun {
-  runAt: string
-  triggeredBy?: string
-  platform?: string
-  kind?: string
-  source?: string
-  total?: number
-  added?: number
-  updated?: number
-  errors?: number
-}
-
-export interface Review {
-  createdAt?: string
-  createdBy?: string
-  [k: string]: unknown
-}
-
-export interface ActivityEvent {
-  id: string
-  ts: string
-  actor?: string
-  product?: string
-  action?: string
-  severity?: string
-  entityType?: string
-  entityId?: string
-  entityName?: string
-  detail?: string
-}
-
-export interface PostureSnapshot {
-  date: string
-  totalEntities?: number
-  compliancePct?: number
-  openFindings?: number
-  overdue?: number
-  riskScore?: number
-}
-
-export interface FirewallData {
-  rules?: Entity[]
-  findings?: Finding[]
-  changes?: Array<Record<string, unknown>>
-  reviews?: Review[]
-  syncHistory?: SyncRun[]
-}
-export interface IdentityData {
-  groups?: Entity[]
-  roles?: Array<Record<string, unknown>>
-  directoryRoles?: Array<Record<string, unknown>>
-  externalAccounts?: Array<Record<string, unknown>>
-  memberAccounts?: Array<Record<string, unknown>>
-  apps?: Array<Record<string, unknown>>
-  findings?: Finding[]
-  reviews?: Review[]
-  syncHistory?: SyncRun[]
-  rolesyncHistory?: SyncRun[]
-}
-export interface DlpData {
-  policies?: Entity[]
-  findings?: Finding[]
-  reviews?: Review[]
-  syncHistory?: SyncRun[]
-}
-export interface VulnData {
-  vulns?: Vuln[]
-  config?: { holidays?: string[]; warnThreshold?: number }
-  syncHistory?: SyncRun[]
-  history?: Array<Record<string, number | string>>
-}
-export interface PatchData {
-  patches?: Array<{ severity?: string; affectedHostCount?: number; [k: string]: unknown }>
-  syncHistory?: SyncRun[]
-}
 export interface ActivityData {
   events?: ActivityEvent[]
 }
@@ -145,7 +61,7 @@ export interface World {
   taniumReports?: Record<string, number | undefined> | null
 }
 
-import { useBlob, useRecords } from './hooks'
+import { useBlob } from './hooks'
 
 /**
  * Load every blob the cross-product views read and assemble a {@link World}.
@@ -158,39 +74,30 @@ import { useBlob, useRecords } from './hooks'
  * blob — so exec/queue/health rollups match the Vulnerabilities product.
  */
 export function useWorld(): { world: World; loading: boolean; anyError: boolean } {
-  const firewall = useBlob<FirewallData>('firewall-data.json')
-  const identity = useBlob<IdentityData>('identity-data.json')
-  const dlp = useBlob<DlpData>('dlp-data.json')
-  const vulnRecs = useRecords<{ id: string; type: string; v: Vuln }>('vuln')
-  const vulnMeta = useBlob<{ config?: VulnData['config']; history?: VulnData['history']; syncHistory?: SyncRun[] }>(
-    'vulnerability-meta.json',
-  )
-  const patch = useBlob<PatchData>('patch-data.json')
+  // Each product owns its slice loader (pages/<product>/<product>World.ts);
+  // activity + posture are cross-product blobs loaded here. The vuln hook
+  // aggregates its 3 underlying queries, so `parts` below preserves the exact
+  // all-pending / any-error contract over every underlying query.
+  const firewall = useFirewallWorld()
+  const identity = useIdentityWorld()
+  const dlp = useDlpWorld()
+  const vuln = useVulnWorld()
   const activity = useBlob<ActivityData>('activity-log.json')
   const posture = useBlob<PostureData>('posture-history.json')
-  const queries = [firewall, identity, dlp, vulnRecs, vulnMeta, patch, activity, posture]
-  const vuln: VulnData | null =
-    vulnRecs.data || vulnMeta.data
-      ? {
-          vulns: (vulnRecs.data || []).map((d) => d.v).filter(Boolean),
-          config: vulnMeta.data?.config,
-          history: vulnMeta.data?.history,
-          syncHistory: vulnMeta.data?.syncHistory,
-        }
-      : null
+  const parts = [firewall, identity, dlp, vuln, activity, posture]
   const world: World = {
-    firewall: firewall.data ?? null,
-    identity: identity.data ?? null,
-    dlp: dlp.data ?? null,
-    vuln,
-    patch: patch.data ?? null,
+    firewall: firewall.data,
+    identity: identity.data,
+    dlp: dlp.data,
+    vuln: vuln.vuln,
+    patch: vuln.patch,
     activity: activity.data ?? null,
     posture: posture.data ?? null,
   }
   return {
     world,
-    loading: queries.every((q) => q.isPending),
-    anyError: queries.some((q) => q.isError),
+    loading: parts.every((q) => q.isPending),
+    anyError: parts.some((q) => q.isError),
   }
 }
 
@@ -287,10 +194,33 @@ function addBusinessDays(startMs: number, n: number, holidays: string[]): number
   }
   return d.getTime()
 }
+// Per-endpoint SLA: when a CVE carries per-host firstFound, it's measured per
+// endpoint and the CVE surfaces its WORST (most-overdue) host. Due is monotonic
+// in the start, so the worst host = the earliest firstFound among currently-
+// ACTIVE hosts (lastFound within the stale window; tolerates under-reporting).
+// Falls back to all hosts if none active, and to slaStart/firstDetected for
+// records synced before per-host tracking. (Server twin: handlers/vulnerabilities.js.)
+function activeHostStartMs(v: Vuln, config: VulnData['config'], nowMs: number): number | null {
+  const hd = (v.hostDates || []).filter((h) => h && h.firstFound)
+  if (!hd.length) return null
+  const staleMs = (config?.staleCloseDays ?? 3) * 86400000
+  const active = hd.filter((h) => h.lastFound && nowMs - (Date.parse(h.lastFound) || 0) <= staleMs)
+  const pool = active.length ? active : hd
+  let min: number | null = null
+  for (const h of pool) {
+    const t = Date.parse(h.firstFound || '')
+    if (!isNaN(t) && (min == null || t < min)) min = t
+  }
+  return min
+}
+function vulnSlaStartMs(v: Vuln, config: VulnData['config'], nowMs: number): number {
+  const h = activeHostStartMs(v, config, nowMs)
+  return h != null ? h : Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || nowMs
+}
 function vulnSlaDue(v: Vuln, config: VulnData['config']): number | null {
   const sla = VULN_SLA[v.severity || ''] || VULN_SLA.Low
   if (sla.days == null) return null
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || Date.now()
+  const start = vulnSlaStartMs(v, config, Date.now())
   return sla.business ? addBusinessDays(start, sla.days, config?.holidays || []) : start + sla.days * 86400000
 }
 export interface VulnSlaState {
@@ -312,7 +242,29 @@ export function vulnSla(v: Vuln, config?: VulnData['config']): VulnSlaState {
   const now = Date.now()
   const days = Math.ceil((due - now) / 86400000)
   if (now > due) return { state: 'breach', days: Math.abs(days), due }
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || now
+  const start = vulnSlaStartMs(v, config, now)
+  const warn = config?.warnThreshold || 0.75
+  if (due > start && now - start >= (due - start) * warn) return { state: 'warning', days, due }
+  return { state: 'ok', days, due }
+}
+
+/** SLA state for a SINGLE endpoint (its own firstFound). Mirror of vulnSla, per host. */
+export function vulnHostSla(firstFound: string | null | undefined, v: Vuln, config?: VulnData['config']): VulnSlaState {
+  if (
+    v.status === 'Remediated' ||
+    v.status === 'Risk Accepted' ||
+    v.status === 'False Positive' ||
+    v.status === 'Tanium Resolved' ||
+    v.status === 'Tanium Resolved - Pending'
+  )
+    return { state: 'closed' }
+  const sla = VULN_SLA[v.severity || ''] || VULN_SLA.Low
+  if (sla.days == null) return { state: 'none' }
+  const start = Date.parse(firstFound || '') || Date.now()
+  const due = sla.business ? addBusinessDays(start, sla.days, config?.holidays || []) : start + sla.days * 86400000
+  const now = Date.now()
+  const days = Math.ceil((due - now) / 86400000)
+  if (now > due) return { state: 'breach', days: Math.abs(days), due }
   const warn = config?.warnThreshold || 0.75
   if (due > start && now - start >= (due - start) * warn) return { state: 'warning', days, due }
   return { state: 'ok', days, due }

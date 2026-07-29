@@ -29,6 +29,13 @@ export interface VulnNote {
   text: string
 }
 
+/** Per-endpoint detection dates for a CVE (Tanium reports firstFound per host). */
+export interface VulnHostDate {
+  host: string
+  firstFound?: string | null
+  lastFound?: string | null
+}
+
 export interface Vuln {
   cveId: string
   title?: string
@@ -36,6 +43,8 @@ export interface Vuln {
   cvssScore?: number | null
   affectedHostCount?: number
   sampleHosts?: string[]
+  /** Per-host first/last seen; when present, SLA is computed per endpoint. */
+  hostDates?: VulnHostDate[]
   products?: string[]
   link?: string
   firstDetected?: string
@@ -259,10 +268,37 @@ export function addBusinessDays(startMs: number, n: number, holidays: string[]):
   return d.getTime()
 }
 
+/**
+ * Effective SLA start for a CVE. When per-host dates are present, the SLA is
+ * measured per endpoint and the CVE surfaces its WORST (most-overdue) affected
+ * endpoint. Since the due date is monotonic in the start, the worst endpoint is
+ * simply the one with the EARLIEST firstFound among currently-ACTIVE hosts (a
+ * host whose lastFound is within the stale window — tolerates Tanium's day-to-
+ * day under-reporting). Falls back to all hosts if none are active, and to the
+ * legacy slaStart/firstDetected for records synced before per-host tracking.
+ */
+function activeHostStartMs(v: Vuln, config: VulnConfig, nowMs: number): number | null {
+  const hd = (v.hostDates || []).filter((h) => h && h.firstFound)
+  if (!hd.length) return null
+  const staleMs = (config.staleCloseDays || 3) * 86400000
+  const active = hd.filter((h) => h.lastFound && nowMs - (Date.parse(h.lastFound) || 0) <= staleMs)
+  const pool = active.length ? active : hd
+  let min: number | null = null
+  for (const h of pool) {
+    const t = Date.parse(h.firstFound || '')
+    if (!isNaN(t) && (min == null || t < min)) min = t
+  }
+  return min
+}
+function slaStartMs(v: Vuln, config: VulnConfig, nowMs: number): number {
+  const h = activeHostStartMs(v, config, nowMs)
+  return h != null ? h : Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || nowMs
+}
+
 export function vulnSlaDue(v: Vuln, config: VulnConfig): number | null {
   const sla = VULN_SLA[v.severity] || VULN_SLA.Low
   if (sla.days == null) return null
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || Date.now()
+  const start = slaStartMs(v, config, Date.now())
   return sla.business
     ? addBusinessDays(start, sla.days, config.holidays || [])
     : start + sla.days * 86400000
@@ -293,7 +329,27 @@ export function vulnSla(v: Vuln, config: VulnConfig): SlaStatus {
   const now = Date.now()
   const days = Math.ceil((due - now) / 86400000)
   if (now > due) return { state: 'breach', days: Math.abs(days), due }
-  const start = Date.parse(v.slaStart || v.firstDetected || v.createdAt || '') || now
+  const start = slaStartMs(v, config, now)
+  const warn = config.warnThreshold || 0.75
+  if (due > start && now - start >= (due - start) * warn) return { state: 'warning', days, due }
+  return { state: 'ok', days, due }
+}
+
+/**
+ * SLA state for a SINGLE endpoint, from its own firstFound. Used by the
+ * affected-hosts view to badge each host. Mirrors vulnSla's math but keyed on
+ * one host's start rather than the worst-active rollup.
+ */
+export function vulnHostSla(firstFound: string | null | undefined, v: Vuln, config: VulnConfig): SlaStatus {
+  if (isExcluded(v)) return { state: 'closed' }
+  if (CLOSED_STATUSES.has(v.status)) return { state: 'closed' }
+  const sla = VULN_SLA[v.severity] || VULN_SLA.Low
+  if (sla.days == null) return { state: 'none' }
+  const start = Date.parse(firstFound || '') || Date.now()
+  const due = sla.business ? addBusinessDays(start, sla.days, config.holidays || []) : start + sla.days * 86400000
+  const now = Date.now()
+  const days = Math.ceil((due - now) / 86400000)
+  if (now > due) return { state: 'breach', days: Math.abs(days), due }
   const warn = config.warnThreshold || 0.75
   if (due > start && now - start >= (due - start) * warn) return { state: 'warning', days, due }
   return { state: 'ok', days, due }
@@ -334,6 +390,20 @@ export function slaBadge(v: Vuln, config: VulnConfig): SlaBadge | null {
   if (s.state === 'ok')
     return { cls: 'hh-badge-success', label: `SLA ${s.days}d`, title: `Within SLA (due ${dueTxt})` }
   if (s.state === 'none') return { cls: 'hh-badge-neutral', label: 'No SLA', title: 'No SLA for this severity' }
+  return null
+}
+
+/** Per-endpoint SLA badge for the affected-hosts view. */
+export function hostSlaBadge(firstFound: string | null | undefined, v: Vuln, config: VulnConfig): SlaBadge | null {
+  if (!firstFound) return null // no per-host date → no SLA badge (avoids a false "just seen now")
+  const s = vulnHostSla(firstFound, v, config)
+  const dueTxt = s.due != null ? fmtDate(new Date(s.due).toISOString()) : ''
+  if (s.state === 'breach')
+    return { cls: 'hh-badge-danger', label: `SLA ${s.days}d over`, title: `Past remediation SLA on this host (due ${dueTxt})` }
+  if (s.state === 'warning')
+    return { cls: 'hh-badge-warning', label: `SLA ${s.days}d left`, title: `Approaching SLA on this host (due ${dueTxt})` }
+  if (s.state === 'ok')
+    return { cls: 'hh-badge-success', label: `SLA ${s.days}d`, title: `Within SLA on this host (due ${dueTxt})` }
   return null
 }
 

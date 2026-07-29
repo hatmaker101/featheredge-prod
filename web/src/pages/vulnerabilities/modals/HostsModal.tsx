@@ -1,15 +1,19 @@
 import { useState } from 'react'
 import Modal from '../../../components/ui/Modal'
+import { fmtDate, hostSlaBadge } from '../../../lib/vulnerabilities'
 import { useVuln } from '../vulnStore'
 
-/** Affected-hosts modal — sample host list with a copy-all button. */
+/** Affected-hosts modal — per-endpoint first-seen + SLA, with a copy-all button. */
 export default function HostsModal({ cveId }: { cveId: string }) {
   const { data, close, toast } = useVuln()
   const v = data.vulns.find((x) => x.cveId === cveId)
   const [copied, setCopied] = useState(false)
   if (!v) return null
-  const hosts = Array.isArray(v.sampleHosts) ? v.sampleHosts : []
-  const total = v.affectedHostCount || hosts.length
+  // Prefer the per-host detection dates; fall back to the legacy hostname-only
+  // list for CVEs stored before per-endpoint tracking.
+  const hostDates = Array.isArray(v.hostDates) && v.hostDates.length ? v.hostDates : null
+  const hosts = hostDates ? hostDates.map((h) => h.host) : Array.isArray(v.sampleHosts) ? v.sampleHosts : []
+  const total = Math.max(v.affectedHostCount || 0, hosts.length)
   const truncated = total > hosts.length
 
   const copy = async () => {
@@ -60,7 +64,37 @@ export default function HostsModal({ cveId }: { cveId: string }) {
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '48vh', overflowY: 'auto' }}>
-        {hosts.length ? (
+        {hostDates ? (
+          hostDates.map((h) => {
+            const badge = hostSlaBadge(h.firstFound, v, data.config)
+            return (
+              <div
+                key={h.host}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 9,
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--hh-border-light)',
+                  borderRadius: 8,
+                  padding: '8px 11px',
+                }}
+              >
+                <span className="mono" style={{ wordBreak: 'break-all', flex: 1 }}>
+                  {h.host}
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--hh-text-light)', whiteSpace: 'nowrap' }}>
+                  First seen {h.firstFound ? fmtDate(h.firstFound) : '—'}
+                </span>
+                {badge && (
+                  <span className={`hh-badge ${badge.cls}`} title={badge.title} style={{ whiteSpace: 'nowrap' }}>
+                    {badge.label}
+                  </span>
+                )}
+              </div>
+            )
+          })
+        ) : hosts.length ? (
           hosts.map((h) => (
             <div
               key={h}

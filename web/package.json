@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "lint:boundaries": "node scripts/check-page-boundaries.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

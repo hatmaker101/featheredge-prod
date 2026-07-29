@@ -4,35 +4,16 @@ import AppShell from './AppShell'
 import Placeholder from '../pages/Placeholder'
 import { pageElement } from '../pages/registry'
 import { PRODUCT_BY_ID, restoredPage } from './nav'
+import { MODULES } from './modules'
 import { FRESH_SESSION, HAS_DEEP_LINK } from './session'
 
 /**
- * Lazy route chunks: each product + the heavy single-page views load on demand
- * (recharts/pptxgenjs/xlsx no longer ship in the initial bundle). A Suspense
- * boundary around the shell's Outlet shows a spinner while a chunk downloads.
+ * Route chunks are lazy per product: each heavy product contributes its own
+ * route subtree from its manifest (pages/<product>/module.tsx), and the generic
+ * single-page views resolve via pageElement() — both lazy, so recharts/pptxgenjs/
+ * xlsx stay out of the initial bundle. A Suspense boundary around the shell's
+ * Outlet shows a spinner while a chunk downloads.
  */
-type Mod = Record<string, React.ComponentType<unknown>>
-const lz = (loader: () => Promise<Mod>, key: string) =>
-  lazy(() => loader().then((m) => ({ default: m[key] })))
-
-const FW = () => import('../pages/firewall/FirewallRoutes')
-const FirewallLayout = lz(FW, 'FirewallLayout')
-const FirewallIndex = lz(FW, 'FirewallIndex')
-const FirewallPage = lz(FW, 'FirewallPage')
-const FirewallRuleDetail = lz(FW, 'FirewallRuleDetail')
-const VR = () => import('../pages/vulnerabilities/VulnRoutes')
-const VulnLayout = lz(VR, 'VulnLayout')
-const VulnIndex = lz(VR, 'VulnIndex')
-const VulnPage = lz(VR, 'VulnPage')
-const IR = () => import('../pages/identity/IdentityRoutes')
-const IdentityLayout = lz(IR, 'IdentityLayout')
-const IdentityIndex = lz(IR, 'IdentityIndex')
-const IdentityPage = lz(IR, 'IdentityPage')
-const IdentityGroupDetail = lz(IR, 'IdentityGroupDetail')
-const DR = () => import('../pages/dlp/DlpRoutes')
-const DlpLayout = lz(DR, 'DlpLayout')
-const DlpIndex = lz(DR, 'DlpIndex')
-const DlpPage = lz(DR, 'DlpPage')
 const BoardUpdate = lazy(() => import('../pages/board/BoardUpdate'))
 const AdminPanel = lazy(() => import('../pages/admin/AdminPanel'))
 const QuickCapture = lazy(() => import('../pages/myqueue/QuickCapture'))
@@ -96,6 +77,10 @@ normalizeLegacyHash()
 // scroll restoration handle it themselves via sessionStorage.
 if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual'
 
+// Heavy products contribute their own route subtree from their manifest. Placed
+// before the `:product`/`:product/:page` catch-all so their static paths win.
+const productRoutes = MODULES.filter((m) => m.route).map((m) => m.route!())
+
 export const router = createHashRouter([
   // Shell-less route for the detached Magpie quick-capture window (window.open).
   // Static segment outranks `:product`, so it never resolves as a product page.
@@ -107,40 +92,7 @@ export const router = createHashRouter([
     element: <AppShell />,
     children: [
       { index: true, element: <RootRedirect /> },
-      {
-        path: 'firewall',
-        element: <FirewallLayout />,
-        children: [
-          { index: true, element: <FirewallIndex /> },
-          { path: 'rule-detail/:id', element: <FirewallRuleDetail /> },
-          { path: ':page', element: <FirewallPage /> },
-        ],
-      },
-      {
-        path: 'vulnerabilities',
-        element: <VulnLayout />,
-        children: [
-          { index: true, element: <VulnIndex /> },
-          { path: ':page', element: <VulnPage /> },
-        ],
-      },
-      {
-        path: 'identity',
-        element: <IdentityLayout />,
-        children: [
-          { index: true, element: <IdentityIndex /> },
-          { path: 'group-detail/:groupId', element: <IdentityGroupDetail /> },
-          { path: ':page', element: <IdentityPage /> },
-        ],
-      },
-      {
-        path: 'dlp',
-        element: <DlpLayout />,
-        children: [
-          { index: true, element: <DlpIndex /> },
-          { path: ':page', element: <DlpPage /> },
-        ],
-      },
+      ...productRoutes,
       { path: 'board', element: <BoardUpdate /> },
       { path: 'admin', element: <AdminPanel /> },
       { path: ':product', element: <ProductIndex /> },
