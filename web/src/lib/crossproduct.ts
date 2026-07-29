@@ -735,7 +735,13 @@ export interface Exposure {
   title: string
   detail: string
   route: string
+  /** Accountable owner. Joined from finding.assigned / vuln assignee; 'Unassigned' when unknown. */
+  owner: string
+  /** Remediation target (ISO) — finding/vuln SLA due, or now + severity SLA for synthesized combos. Null if none. */
+  targetDate: string | null
 }
+/** Calendar-day SLA per severity, used to synthesize a target date for toxic-combo exposures (which carry none). */
+const COMBO_SLA_DAYS: Record<string, number> = { Critical: 7, High: 15, Medium: 30, Low: 60 }
 function expoSevLabel(sev?: string): string {
   return /critical/i.test(sev || '')
     ? 'Critical'
@@ -749,6 +755,7 @@ function expoSevLabel(sev?: string): string {
 }
 export function computeExecExposures(w: World): Exposure[] {
   const out: Exposure[] = []
+  const now = Date.now()
   let combos: Combo[] = []
   try {
     combos = computeToxicCombos(w)
@@ -756,12 +763,16 @@ export function computeExecExposures(w: World): Exposure[] {
     /* tolerate */
   }
   for (const co of combos) {
+    const sev = expoSevLabel(co.severity)
     out.push({
-      severity: expoSevLabel(co.severity),
+      severity: sev,
       category: (co.id || '').startsWith('app-cred') ? 'app' : 'identity',
       title: co.title,
       detail: co.detail,
       route: co.route || 'identity/id-roles',
+      // Toxic combos carry no assignee — surface as unowned and give a severity-based target.
+      owner: 'Unassigned',
+      targetDate: new Date(now + (COMBO_SLA_DAYS[sev] ?? 30) * 86400000).toISOString(),
     })
   }
   const isOpen = (f: Finding) => f.status === 'Open' || f.status === 'In Progress'
@@ -773,6 +784,8 @@ export function computeExecExposures(w: World): Exposure[] {
       title: f.description || 'Firewall finding ' + (f.findingId || ''),
       detail: [f.platform, f.ruleId, f.findingId].filter(Boolean).join(' · ') || 'Firewall',
       route: 'firewall/findings',
+      owner: f.assigned || 'Unassigned',
+      targetDate: findingSlaStatus(f).dueDate ?? null,
     })
   }
   for (const f of dlpd(w).findings || []) {
@@ -783,6 +796,39 @@ export function computeExecExposures(w: World): Exposure[] {
       title: f.description || 'DLP finding ' + (f.findingId || ''),
       detail: [f.platform, f.policyId, f.findingId].filter(Boolean).join(' · ') || 'DLP',
       route: 'dlp/dlp-findings',
+      owner: f.assigned || 'Unassigned',
+      targetDate: findingSlaStatus(f).dueDate ?? null,
+    })
+  }
+  // Vulnerability exposures — top open Critical/High CVEs. owner = assignee,
+  // targetDate = the per-endpoint SLA due (from the per-host first-seen model).
+  const V = vd(w)
+  const critHigh = (V.vulns || [])
+    .filter(vulnIsOpen)
+    .filter((v) => /critical|high/i.test(v.severity || ''))
+  const vrank = (v: Vuln) => {
+    const va = v as { cvssScore?: number; affectedHostCount?: number }
+    return (/critical/i.test(v.severity || '') ? 0 : 1) * 1e6 - (va.affectedHostCount || 0)
+  }
+  critHigh.sort((a, b) => vrank(a) - vrank(b))
+  for (const v of critHigh.slice(0, 6)) {
+    const va = v as { cvssScore?: number; affectedHostCount?: number; kev?: boolean; assignedName?: string }
+    const sla = vulnSla(v, V.config)
+    out.push({
+      severity: expoSevLabel(v.severity),
+      category: 'network',
+      title: `${v.cveId}${v.title ? ' — ' + v.title : ''}`.slice(0, 120),
+      detail:
+        [
+          va.cvssScore != null ? 'CVSS ' + va.cvssScore : '',
+          (va.affectedHostCount || 0) + ' host' + ((va.affectedHostCount || 0) === 1 ? '' : 's') + ' affected',
+          va.kev ? 'exploited in the wild' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'Vulnerability',
+      route: 'vulnerabilities',
+      owner: va.assignedName || v.assigned || 'Security Ops',
+      targetDate: sla.due != null ? new Date(sla.due).toISOString() : null,
     })
   }
   const ord: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 }
