@@ -14,7 +14,18 @@ export interface VantaFramework {
   controls: { completed: number; total: number; pct: number | null }
   tests: { passing: number; total: number; pct: number | null }
   documents: { passing: number; total: number }
-  controlList?: Array<{ id: string; name: string; domains?: string[]; owner?: string }>
+  /** Count of controls by derived status (passing/failing/in-progress/no-tests/unknown). */
+  controlStatusCounts?: Record<string, number>
+  controlList?: Array<{
+    id: string
+    name: string
+    domains?: string[]
+    owner?: string
+    /** Derived from the control's tests: 'passing' | 'failing' | 'in-progress' | 'no-tests' | 'unknown'. */
+    status?: string
+    testsPassing?: number
+    testsTotal?: number
+  }>
 }
 
 export interface VantaRegisterItem {
