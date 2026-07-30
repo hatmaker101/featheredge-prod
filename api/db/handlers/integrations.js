@@ -526,6 +526,8 @@ function _controlStatus(tests) {
 async function handleVantaSync(context, req) {
   const { container: target, error } = getContainers();
   if (error) { context.res = { status: 500, body: { error } }; return; }
+  const startedMs = Date.now();
+  const triggeredBy = req && req.headers && req.headers['x-featheredge-cron-secret'] ? 'cron' : 'manual';
   try {
     const token = await getVantaToken();
     const hdr = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' };
@@ -592,8 +594,14 @@ async function handleVantaSync(context, req) {
       owner: s.owner, reviewStatus: s.reviewStatus, type: s.type, categories: s.categories,
     }));
 
+    // Preserve prior sync log across runs (newest-first, capped later).
+    // Prior sync log, to carry forward. Tolerate a read failure — appending a log
+    // entry must never abort an otherwise-good sync (loadStore re-throws non-404s).
+    let syncHistory = [];
+    try { const prevRisk = await loadStore(target, 'vanta-risk'); syncHistory = (prevRisk && prevRisk.syncHistory) || []; } catch { /* start fresh */ }
+
     const now = new Date().toISOString();
-    const record = { id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks, frameworks, register };
+    const record = { id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks, frameworks, register, syncHistory };
     // PHASE-1 WRITE — persist headline risk/compliance/frameworks BEFORE the slow
     // per-control enrichment, so a timeout during it can't discard the headline data.
     await target.items.upsert(record);
@@ -641,11 +649,21 @@ async function handleVantaSync(context, req) {
       fw.controlList = (fw.controlList || []).map(c => ({ ...c, ...(statusById.get(c.id) || { status: 'unknown', testsPassing: 0, testsTotal: 0 }) }));
       fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
     }
-    // PHASE-2 WRITE — persist the per-control statuses onto the same record.
+    // Record this run in the sync log (newest first, cap 50), then persist.
+    syncHistory.unshift({ at: new Date().toISOString(), ok: !controlEnrichError, triggeredBy, durationMs: Date.now() - startedMs, scenarioCount: active.length, frameworks: frameworks.length, controlsEnriched, uniqueControls: uniqueIds.length, controlEnrichError: controlEnrichError || null });
+    record.syncHistory = syncHistory.slice(0, 50);
+    // PHASE-2 WRITE — persist the per-control statuses + sync log onto the same record.
     await target.items.upsert(record);
 
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, controlEnrichError, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, triggeredBy, durationMs: Date.now() - startedMs, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, controlEnrichError, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
   } catch (e) {
+    // Best-effort: log the failed run so the Compliance UI shows it (e.g. Vanta 429).
+    try {
+      const prev = await loadStore(target, 'vanta-risk');
+      const sh = (prev && prev.syncHistory) || [];
+      sh.unshift({ at: new Date().toISOString(), ok: false, triggeredBy, durationMs: Date.now() - startedMs, error: e.message });
+      await target.items.upsert({ ...(prev || {}), id: 'vanta-risk', syncHistory: sh.slice(0, 50) });
+    } catch { /* best-effort — don't mask the original error */ }
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
 }

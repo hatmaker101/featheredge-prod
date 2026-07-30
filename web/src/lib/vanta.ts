@@ -77,6 +77,19 @@ export interface VantaRisk {
   }>
   frameworks?: VantaFramework[]
   register?: VantaRegisterItem[]
+  /** Per-run sync log, newest first (capped server-side at 50). */
+  syncHistory?: Array<{
+    at: string
+    ok: boolean
+    triggeredBy?: string
+    durationMs?: number
+    scenarioCount?: number
+    frameworks?: number
+    controlsEnriched?: number
+    uniqueControls?: number
+    controlEnrichError?: string | null
+    error?: string
+  }>
 }
 
 export function useVantaRisk() {

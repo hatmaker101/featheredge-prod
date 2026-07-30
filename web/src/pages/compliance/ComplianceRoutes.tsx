@@ -3,10 +3,17 @@ import { PRODUCT_BY_ID, restoredPage } from '../../app/nav'
 import Placeholder from '../Placeholder'
 import ComplianceFrameworks from './ComplianceFrameworks'
 import ComplianceRiskRegister from './ComplianceRiskRegister'
+import ComplianceSyncBar from './ComplianceSyncBar'
 
-/** No provider needed — the pages read the shared vanta-risk.json blob directly. */
+/** No provider needed — the pages read the shared vanta-risk.json blob directly.
+ *  The sync bar sits above both views so "Sync now" + status show on each. */
 export function ComplianceLayout() {
-  return <Outlet />
+  return (
+    <>
+      <ComplianceSyncBar />
+      <Outlet />
+    </>
+  )
 }
 
 const PAGES: Record<string, React.ReactElement> = {
