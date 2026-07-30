@@ -135,7 +135,10 @@ export function filterPhishingByStatus(records: PhishingRecord[], severity: Phis
 }
 
 export function filterPhishingRecords(records: PhishingRecord[], search: string): PhishingRecord[] {
-  const all = [...records].sort((a, b) => (b.campaignDate || '').localeCompare(a.campaignDate || ''))
+  const all = [...records].sort((a, b) => {
+    const sevDiff = SEVERITY_ORDER[phishingSeverity(a)] - SEVERITY_ORDER[phishingSeverity(b)]
+    return sevDiff !== 0 ? sevDiff : (b.campaignDate || '').localeCompare(a.campaignDate || '')
+  })
   const q = search.trim().toLowerCase()
   if (!q) return all
   return all.filter(
