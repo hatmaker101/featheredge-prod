@@ -2,7 +2,7 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { getContainers, curlGet, curlPostJson, curlUploadFile, escapeHtml, loadStore } = require('./shared');
+const { getContainers, curlGet, curlGetRetry, curlPostJson, curlUploadFile, escapeHtml, loadStore } = require('./shared');
 const { generateFirewallCsv } = require('./firewall');
 const { loadIdentity, generateAzureRolesCsv, generateSecurityGroupsCsv, generateExternalAccessCsv, generateAppRegistrationsCsv } = require('./identity');
 const { generateDlpPoliciesCsv } = require('./dlp');
@@ -478,7 +478,7 @@ async function _vantaPageAll(path, hdr, cap = 10) {
   let cursor = '', pages = 0;
   while (pages < cap) {
     const url = 'https://api.vanta.com/v1' + path + '?pageSize=100' + (cursor ? '&pageCursor=' + encodeURIComponent(cursor) : '');
-    const res = await curlGet(url, hdr, 20);
+    const res = await curlGetRetry(url, hdr, 30, 4); // retry 429/5xx with backoff — Vanta rate-limits
     if (res.status !== 200) throw new Error('Vanta ' + path + ' HTTP ' + res.status + ' — ' + String(res.body).slice(0, 200));
     let parsed; try { parsed = JSON.parse(res.body); } catch { parsed = {}; }
     out.push(...((parsed && parsed.results && parsed.results.data) || []));
@@ -526,6 +526,8 @@ function _controlStatus(tests) {
 async function handleVantaSync(context, req) {
   const { container: target, error } = getContainers();
   if (error) { context.res = { status: 500, body: { error } }; return; }
+  const startedMs = Date.now();
+  const triggeredBy = req && req.headers && req.headers['x-featheredge-cron-secret'] ? 'cron' : 'manual';
   try {
     const token = await getVantaToken();
     const hdr = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' };
@@ -592,8 +594,14 @@ async function handleVantaSync(context, req) {
       owner: s.owner, reviewStatus: s.reviewStatus, type: s.type, categories: s.categories,
     }));
 
+    // Preserve prior sync log across runs (newest-first, capped later).
+    // Prior sync log, to carry forward. Tolerate a read failure — appending a log
+    // entry must never abort an otherwise-good sync (loadStore re-throws non-404s).
+    let syncHistory = [];
+    try { const prevRisk = await loadStore(target, 'vanta-risk'); syncHistory = (prevRisk && prevRisk.syncHistory) || []; } catch { /* start fresh */ }
+
     const now = new Date().toISOString();
-    const record = { id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks, frameworks, register };
+    const record = { id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks, frameworks, register, syncHistory };
     // PHASE-1 WRITE — persist headline risk/compliance/frameworks BEFORE the slow
     // per-control enrichment, so a timeout during it can't discard the headline data.
     await target.items.upsert(record);
@@ -619,26 +627,43 @@ async function handleVantaSync(context, req) {
     // control's tests (/v1/controls/{id}/tests). One call per control (bounded
     // concurrency), so it runs AFTER the phase-1 write: a per-control failure
     // degrades to 'unknown', and a timeout here leaves phase-1 data intact.
-    let controlsEnriched = 0;
-    for (const fw of frameworks) {
+    // Dedupe across frameworks first — HIPAA & SOC 2 share many controls, so
+    // fetch each UNIQUE control's tests once (single page, retry, concurrency 2).
+    let controlsEnriched = 0, controlEnrichError = null;
+    const statusById = new Map();
+    const uniqueIds = [...new Set(frameworks.flatMap(fw => (fw.controlList || []).map(c => c.id)))];
+    await _mapLimit(uniqueIds, 2, async (cid) => {
       try {
-        fw.controlList = await _mapLimit(fw.controlList, 8, async (c) => {
-          try {
-            const ct = await _vantaPageAll('/controls/' + encodeURIComponent(c.id) + '/tests', hdr, 2);
-            controlsEnriched++;
-            return { ...c, ..._controlStatus(ct) };
-          } catch {
-            return { ...c, status: 'unknown', testsPassing: 0, testsTotal: 0 };
-          }
-        });
-        fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
-      } catch { /* leave this framework's controls unenriched */ }
+        const url = 'https://api.vanta.com/v1/controls/' + encodeURIComponent(cid) + '/tests?pageSize=100';
+        const res = await curlGetRetry(url, hdr, 30, 4);
+        if (res.status !== 200) throw new Error('HTTP ' + res.status + ' (' + cid + ') — ' + String(res.body).slice(0, 160));
+        const ct = ((JSON.parse(res.body) || {}).results || {}).data || [];
+        statusById.set(cid, _controlStatus(ct));
+        controlsEnriched++;
+      } catch (e) {
+        if (!controlEnrichError) controlEnrichError = e.message; // surface the first failure for diagnosis
+        statusById.set(cid, { status: 'unknown', testsPassing: 0, testsTotal: 0 });
+      }
+    });
+    for (const fw of frameworks) {
+      fw.controlList = (fw.controlList || []).map(c => ({ ...c, ...(statusById.get(c.id) || { status: 'unknown', testsPassing: 0, testsTotal: 0 }) }));
+      fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
     }
-    // PHASE-2 WRITE — persist the per-control statuses onto the same record.
+    // Record this run in the sync log (newest first, cap 50), then persist.
+    syncHistory.unshift({ at: new Date().toISOString(), ok: !controlEnrichError, triggeredBy, durationMs: Date.now() - startedMs, scenarioCount: active.length, frameworks: frameworks.length, controlsEnriched, uniqueControls: uniqueIds.length, controlEnrichError: controlEnrichError || null });
+    record.syncHistory = syncHistory.slice(0, 50);
+    // PHASE-2 WRITE — persist the per-control statuses + sync log onto the same record.
     await target.items.upsert(record);
 
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, triggeredBy, durationMs: Date.now() - startedMs, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, controlEnrichError, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
   } catch (e) {
+    // Best-effort: log the failed run so the Compliance UI shows it (e.g. Vanta 429).
+    try {
+      const prev = await loadStore(target, 'vanta-risk');
+      const sh = (prev && prev.syncHistory) || [];
+      sh.unshift({ at: new Date().toISOString(), ok: false, triggeredBy, durationMs: Date.now() - startedMs, error: e.message });
+      await target.items.upsert({ ...(prev || {}), id: 'vanta-risk', syncHistory: sh.slice(0, 50) });
+    } catch { /* best-effort — don't mask the original error */ }
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
 }

@@ -16,8 +16,9 @@ const compliance: ProductModule = {
   icon: '📋',
   restoreKey: 'fe_comppage',
   pages: [
-    { id: 'comp-frameworks', label: '🛡️ Framework Compliance' },
+    { id: 'comp-risk-dashboard', label: '📊 Risk Dashboard' },
     { id: 'comp-risk', label: '🗂️ Risk Register' },
+    { id: 'comp-frameworks', label: '🛡️ Framework Compliance' },
   ],
   route: () => ({
     path: 'compliance',
