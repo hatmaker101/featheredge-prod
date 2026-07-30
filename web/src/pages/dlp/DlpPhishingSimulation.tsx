@@ -131,6 +131,7 @@ export default function DlpPhishingSimulation() {
   const [preview, setPreview] = useState<Preview | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   if (q.phishingState.isError)
@@ -160,6 +161,24 @@ export default function DlpPhishingSimulation() {
   }
   const searched = filterPhishingRecords(records, search)
   const filtered = filterPhishingByStatus(searched, severityFilter)
+  // Pre-fix imports always had a blank Date, even for statuses that should have one
+  // (Read/Reported/Deleted/Phished). A blank Date is only legitimate for Unread.
+  const staleRecords = records.filter((r) => !r.campaignDate && r.status !== 'Unread')
+
+  const removeStaleRecords = async () => {
+    setCleaning(true)
+    try {
+      const ids = new Set(staleRecords.map((r) => r.id))
+      await q.savePhishing((d) => {
+        d.records = d.records.filter((r) => !ids.has(r.id))
+      })
+      q.toast(`Removed ${ids.size} stale blank-date record(s)`)
+    } catch (e) {
+      q.toast('Cleanup failed: ' + (e as Error).message)
+    } finally {
+      setCleaning(false)
+    }
+  }
 
   const onPreview = async () => {
     const file = fileRef.current?.files?.[0]
@@ -261,6 +280,29 @@ export default function DlpPhishingSimulation() {
 
       {tab === 'dashboard' && (
         <>
+          {staleRecords.length > 0 && (
+            <div
+              className="hh-card"
+              style={{
+                background: 'var(--hh-warning-bg)',
+                border: '1px solid var(--hh-amber-bd)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                marginBottom: 12,
+              }}
+            >
+              <span style={{ fontSize: 13 }}>
+                ⚠ {staleRecords.length} stale blank-date record(s) from before the Date-column fix — safe to remove
+                now that re-imported data has correct dates.
+              </span>
+              <button className="hh-btn hh-btn-primary" disabled={cleaning} onClick={removeStaleRecords}>
+                {cleaning ? 'Removing…' : 'Remove stale records'}
+              </button>
+            </div>
+          )}
           <div className="hh-toolbar">
             <div className="hh-toolbar-group">
               <button
