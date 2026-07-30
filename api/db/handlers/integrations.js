@@ -490,6 +490,33 @@ async function _vantaPageAll(path, hdr, cap = 10) {
   return out;
 }
 
+// Bounded-concurrency map — used to fetch many controls' tests without firing
+// hundreds of requests at once (Vanta rate limits) or serializing (timeout).
+async function _mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  async function worker() {
+    while (i < items.length) { const idx = i++; out[idx] = await fn(items[idx], idx); }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+// Roll a control's tests into one status. Excludes DEACTIVATED / NOT_APPLICABLE.
+// failing = any NEEDS_ATTENTION|INVALID; in-progress = any IN_PROGRESS; passing =
+// all remaining OK; no-tests = nothing active. Returns { status, testsPassing, testsTotal }.
+function _controlStatus(tests) {
+  const st = t => t.status || t.outcome || t.latestFlipStatus || ''; // same accessor as the /tests rollup
+  const active = (tests || []).filter(t => { const s = st(t); return s !== 'DEACTIVATED' && s !== 'NOT_APPLICABLE'; });
+  const passing = active.filter(t => st(t) === 'OK').length;
+  const total = active.length;
+  const failing = active.some(t => { const s = st(t); return s === 'NEEDS_ATTENTION' || s === 'INVALID'; });
+  // passing only when every active test is OK; anything else non-failing (IN_PROGRESS
+  // or an unhandled status) is "in-progress" rather than optimistically "passing".
+  const status = total === 0 ? 'no-tests' : failing ? 'failing' : passing === total ? 'passing' : 'in-progress';
+  return { status, testsPassing: passing, testsTotal: total };
+}
+
 /* Daily Vanta sync: pulls the risk register + control tests, computes the
    org-risk rollup (blended worst-case-aware: level = worst material residual,
    dial index = distribution average) and compliance % from tests, persists
@@ -526,8 +553,50 @@ async function handleVantaSync(context, req) {
     const totalTests = passing + needsAttention;
     const compliance = { pct: totalTests ? Math.round((100 * passing) / totalTests) : null, passing, needsAttention, deactivated, total: totalTests };
 
+    // Per-framework compliance — Vanta returns the aggregate counts directly on
+    // each framework object, so no controls->tests traversal is needed for the
+    // headline numbers. Target HIPAA + SOC 2 by id (configurable).
+    const wantIds = (process.env.VANTA_FRAMEWORK_IDS || 'hipaa,soc2').split(',').map(s => s.trim()).filter(Boolean);
+    // PHASE 1 — cheap: framework headline numbers (straight off the framework
+    // object) + the basic control list (name/domains/owner). Per-control pass/fail
+    // is a slow per-control fetch, deferred to phase 2 below so it can't hold up or
+    // discard the headline write.
+    const frameworks = [];
+    try {
+    const allFrameworks = await _vantaPageAll('/frameworks', hdr);
+    for (const id of wantIds) {
+      const f = allFrameworks.find(x => x.id === id);
+      if (!f) continue;
+      const cTot = f.numControlsTotal || 0, cDone = f.numControlsCompleted || 0;
+      const tTot = f.numTestsTotal || 0, tPass = f.numTestsPassing || 0;
+      let controlList = [];
+      try {
+        const raw = await _vantaPageAll('/frameworks/' + encodeURIComponent(id) + '/controls', hdr, 20);
+        controlList = raw.slice(0, 200).map(c => ({ id: c.id, name: c.name, domains: c.domains || [], owner: (c.owner && (c.owner.displayName || c.owner.emailAddress)) || '' }));
+      } catch { /* tolerate — headline numbers still come from the framework object */ }
+      frameworks.push({
+        id, name: f.displayName || id, shorthand: f.shorthandName || '',
+        controls: { completed: cDone, total: cTot, pct: cTot ? Math.round((100 * cDone) / cTot) : null },
+        tests: { passing: tPass, total: tTot, pct: tTot ? Math.round((100 * tPass) / tTot) : null },
+        documents: { passing: f.numDocumentsPassing || 0, total: f.numDocumentsTotal || 0 },
+        controlList,
+      });
+    }
+    } catch { /* Vanta /frameworks unavailable — still persist risk/compliance/posture below */ }
+
+    // Full active risk register (bounded) for the Compliance section's drill-in.
+    const register = active.map(s => ({
+      riskId: s.riskId, title: s.title, inherentScore: s.inherentScore, inherentLevel: s.inherentLevel,
+      residualScore: s.residualScore, residualLevel: s.residualLevel, likelihood: s.likelihood, impact: s.impact,
+      residualLikelihood: s.residualLikelihood, residualImpact: s.residualImpact, treatment: s.treatment,
+      owner: s.owner, reviewStatus: s.reviewStatus, type: s.type, categories: s.categories,
+    }));
+
     const now = new Date().toISOString();
-    await target.items.upsert({ id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks });
+    const record = { id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks, frameworks, register };
+    // PHASE-1 WRITE — persist headline risk/compliance/frameworks BEFORE the slow
+    // per-control enrichment, so a timeout during it can't discard the headline data.
+    await target.items.upsert(record);
 
     // Daily posture snapshot (risk + compliance + open findings), upsert-by-date.
     let openFindings = 0;
@@ -546,7 +615,85 @@ async function handleVantaSync(context, req) {
     hist.id = 'posture-history';
     await target.items.upsert(hist);
 
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, snapshotDate: now.slice(0, 10), openFindings }) };
+    // PHASE 2 — enrich each framework's controls with a pass/fail status from the
+    // control's tests (/v1/controls/{id}/tests). One call per control (bounded
+    // concurrency), so it runs AFTER the phase-1 write: a per-control failure
+    // degrades to 'unknown', and a timeout here leaves phase-1 data intact.
+    let controlsEnriched = 0;
+    for (const fw of frameworks) {
+      try {
+        fw.controlList = await _mapLimit(fw.controlList, 8, async (c) => {
+          try {
+            const ct = await _vantaPageAll('/controls/' + encodeURIComponent(c.id) + '/tests', hdr, 2);
+            controlsEnriched++;
+            return { ...c, ..._controlStatus(ct) };
+          } catch {
+            return { ...c, status: 'unknown', testsPassing: 0, testsTotal: 0 };
+          }
+        });
+        fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
+      } catch { /* leave this framework's controls unenriched */ }
+    }
+    // PHASE-2 WRITE — persist the per-control statuses onto the same record.
+    await target.items.upsert(record);
+
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
+/* Read-only discovery probe for per-FRAMEWORK compliance. Lists frameworks,
+   finds the HIPAA + SOC 2 (Type 2) ones, counts their controls, and samples a
+   few controls' tests — so we can see how to compute per-framework compliance
+   (framework -> controls -> each control's tests) and its API-call cost.
+   Persists nothing. */
+async function handleVantaFrameworkProbe(context, req) {
+  try {
+    const token = await getVantaToken();
+    const hdr = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' };
+    const frameworks = await _vantaPageAll('/frameworks', hdr);
+    const frameworkSummary = frameworks.map(f => ({ id: f.id, name: f.name, keys: Object.keys(f || {}) }));
+    const targets = frameworks.filter(f => /hipaa/i.test(f.name || '') || /soc\s*2/i.test(f.name || ''));
+
+    const perFramework = [];
+    const sampleControlTests = [];
+    for (const f of targets.slice(0, 4)) {
+      let controls = [];
+      try {
+        controls = await _vantaPageAll('/frameworks/' + encodeURIComponent(f.id) + '/controls', hdr, 20);
+      } catch (e) {
+        perFramework.push({ id: f.id, name: f.name, error: e.message });
+        continue;
+      }
+      perFramework.push({
+        id: f.id, name: f.name, controlCount: controls.length,
+        sampleControl: controls[0] ? { id: controls[0].id, name: controls[0].name, keys: Object.keys(controls[0]) } : null,
+      });
+      if (sampleControlTests.length === 0) {
+        for (const c of controls.slice(0, 3)) {
+          try {
+            const tests = await _vantaPageAll('/controls/' + encodeURIComponent(c.id) + '/tests', hdr, 2);
+            const byStatus = tests.reduce((m, t) => { const k = t.status || '—'; m[k] = (m[k] || 0) + 1; return m; }, {});
+            sampleControlTests.push({ controlId: c.id, controlName: c.name, testCount: tests.length, byStatus, testFields: tests[0] ? Object.keys(tests[0]) : [] });
+          } catch (e) { sampleControlTests.push({ controlId: c.id, error: e.message }); }
+        }
+      }
+    }
+    const estApiCalls = perFramework.reduce((a, f) => a + (f.controlCount || 0), 0);
+    context.res = {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ok: true,
+        note: 'Read-only. Per-framework compliance = aggregate each target framework\'s controls\' tests (a control passes when all its tests are OK). Confirm the target framework names below match HIPAA + SOC 2 Type 2.',
+        frameworkCount: frameworks.length,
+        frameworks: frameworkSummary,
+        targets: targets.map(f => ({ id: f.id, name: f.name })),
+        perFramework,
+        sampleControlTests,
+        estApiCallsPerSync: estApiCalls,
+      }),
+    };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
@@ -710,10 +857,11 @@ async function handleVantaPush(context, req) {
    are the ONLY access path.
    ============================================================ */
 
-module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, handleVantaRiskProbe, handleVantaSync, VANTA_DOCS, vantaDocId, handleVantaPush,
+module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, handleVantaRiskProbe, handleVantaFrameworkProbe, handleVantaSync, VANTA_DOCS, vantaDocId, handleVantaPush,
   actions: {
     'vanta-probe': { fn: handleVantaProbe },
     'vanta-risk-probe': { fn: handleVantaRiskProbe },
+    'vanta-framework-probe': { fn: handleVantaFrameworkProbe },
     'vanta-sync': { fn: handleVantaSync },
     'vanta-push': { fn: handleVantaPush },
     'freshservice': { fn: handleFreshServiceSubmit, method: 'POST', methodMsg: 'freshservice action requires POST' },
