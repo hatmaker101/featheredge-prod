@@ -59,6 +59,15 @@ export function usePhishingData() {
   return { ...q, data: normalizePhishingData(q.data) }
 }
 
+/** campaignDate comes in as raw ISO 8601 UTC (e.g. "2026-07-20T18:49:49Z") straight
+ *  from Check Point's export — render it in the viewer's local time/format. */
+export function fmtPhishingDate(iso?: string | null): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return iso
+  return d.toLocaleString()
+}
+
 /** Deterministic string hash for the dedup id — same idea as lib/dlp.ts's paHashId,
  *  kept local rather than imported to keep this file domain-independent (matches zcc.ts). */
 export function phishingHashId(s: string): string {

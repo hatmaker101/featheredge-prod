@@ -7,6 +7,7 @@ import {
   exportPhishingCsv,
   filterPhishingByStatus,
   filterPhishingRecords,
+  fmtPhishingDate,
   phishingCounts,
   phishingHashId,
   phishingSeverity,
@@ -367,7 +368,7 @@ export default function DlpPhishingSimulation() {
                         <td>{r.department || '—'}</td>
                         <td>{r.title || '—'}</td>
                         <td>{r.campaign || '—'}</td>
-                        <td>{r.campaignDate || '—'}</td>
+                        <td>{fmtPhishingDate(r.campaignDate)}</td>
                         <td>{r.status}</td>
                         <td>{r.interaction || '—'}</td>
                         <td>
