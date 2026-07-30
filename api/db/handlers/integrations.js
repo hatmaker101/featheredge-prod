@@ -478,7 +478,7 @@ async function _vantaPageAll(path, hdr, cap = 10) {
   let cursor = '', pages = 0;
   while (pages < cap) {
     const url = 'https://api.vanta.com/v1' + path + '?pageSize=100' + (cursor ? '&pageCursor=' + encodeURIComponent(cursor) : '');
-    const res = await curlGetRetry(url, hdr, 30, 4); // retry 429/5xx with backoff — Vanta rate-limits
+    const res = await curlGetRetry(url, hdr, 30, 6); // retry 429/5xx with backoff — Vanta rate-limits hard
     if (res.status !== 200) throw new Error('Vanta ' + path + ' HTTP ' + res.status + ' — ' + String(res.body).slice(0, 200));
     let parsed; try { parsed = JSON.parse(res.body); } catch { parsed = {}; }
     out.push(...((parsed && parsed.results && parsed.results.data) || []));
@@ -629,28 +629,35 @@ async function handleVantaSync(context, req) {
     // degrades to 'unknown', and a timeout here leaves phase-1 data intact.
     // Dedupe across frameworks first — HIPAA & SOC 2 share many controls, so
     // fetch each UNIQUE control's tests once (single page, retry, concurrency 2).
+    // Per-control enrichment is OPT-IN (?enrich=1 or env VANTA_ENRICH_CONTROLS=1):
+    // it fires one Vanta call per unique control (hundreds), which trips Vanta's
+    // rate limit. The default sync stays cheap (~6 calls: risk/tests/frameworks +
+    // control lists) so it's reliable; per-control pass/fail is fetched on demand.
+    const enrich = (req && req.query && (req.query.enrich === '1' || req.query.enrich === 'true')) || process.env.VANTA_ENRICH_CONTROLS === '1';
     let controlsEnriched = 0, controlEnrichError = null;
-    const statusById = new Map();
     const uniqueIds = [...new Set(frameworks.flatMap(fw => (fw.controlList || []).map(c => c.id)))];
-    await _mapLimit(uniqueIds, 2, async (cid) => {
-      try {
-        const url = 'https://api.vanta.com/v1/controls/' + encodeURIComponent(cid) + '/tests?pageSize=100';
-        const res = await curlGetRetry(url, hdr, 30, 4);
-        if (res.status !== 200) throw new Error('HTTP ' + res.status + ' (' + cid + ') — ' + String(res.body).slice(0, 160));
-        const ct = ((JSON.parse(res.body) || {}).results || {}).data || [];
-        statusById.set(cid, _controlStatus(ct));
-        controlsEnriched++;
-      } catch (e) {
-        if (!controlEnrichError) controlEnrichError = e.message; // surface the first failure for diagnosis
-        statusById.set(cid, { status: 'unknown', testsPassing: 0, testsTotal: 0 });
+    if (enrich) {
+      const statusById = new Map();
+      await _mapLimit(uniqueIds, 2, async (cid) => {
+        try {
+          const url = 'https://api.vanta.com/v1/controls/' + encodeURIComponent(cid) + '/tests?pageSize=100';
+          const res = await curlGetRetry(url, hdr, 30, 6);
+          if (res.status !== 200) throw new Error('HTTP ' + res.status + ' (' + cid + ') — ' + String(res.body).slice(0, 160));
+          const ct = ((JSON.parse(res.body) || {}).results || {}).data || [];
+          statusById.set(cid, _controlStatus(ct));
+          controlsEnriched++;
+        } catch (e) {
+          if (!controlEnrichError) controlEnrichError = e.message; // surface the first failure for diagnosis
+          statusById.set(cid, { status: 'unknown', testsPassing: 0, testsTotal: 0 });
+        }
+      });
+      for (const fw of frameworks) {
+        fw.controlList = (fw.controlList || []).map(c => ({ ...c, ...(statusById.get(c.id) || { status: 'unknown', testsPassing: 0, testsTotal: 0 }) }));
+        fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
       }
-    });
-    for (const fw of frameworks) {
-      fw.controlList = (fw.controlList || []).map(c => ({ ...c, ...(statusById.get(c.id) || { status: 'unknown', testsPassing: 0, testsTotal: 0 }) }));
-      fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
     }
     // Record this run in the sync log (newest first, cap 50), then persist.
-    syncHistory.unshift({ at: new Date().toISOString(), ok: !controlEnrichError, triggeredBy, durationMs: Date.now() - startedMs, scenarioCount: active.length, frameworks: frameworks.length, controlsEnriched, uniqueControls: uniqueIds.length, controlEnrichError: controlEnrichError || null });
+    syncHistory.unshift({ at: new Date().toISOString(), ok: !controlEnrichError, triggeredBy, durationMs: Date.now() - startedMs, scenarioCount: active.length, frameworks: frameworks.length, enriched: enrich, controlsEnriched, uniqueControls: uniqueIds.length, controlEnrichError: controlEnrichError || null });
     record.syncHistory = syncHistory.slice(0, 50);
     // PHASE-2 WRITE — persist the per-control statuses + sync log onto the same record.
     await target.items.upsert(record);
