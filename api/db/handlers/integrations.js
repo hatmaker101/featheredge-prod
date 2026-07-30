@@ -552,6 +552,62 @@ async function handleVantaSync(context, req) {
   }
 }
 
+/* Read-only discovery probe for per-FRAMEWORK compliance. Lists frameworks,
+   finds the HIPAA + SOC 2 (Type 2) ones, counts their controls, and samples a
+   few controls' tests — so we can see how to compute per-framework compliance
+   (framework -> controls -> each control's tests) and its API-call cost.
+   Persists nothing. */
+async function handleVantaFrameworkProbe(context, req) {
+  try {
+    const token = await getVantaToken();
+    const hdr = { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' };
+    const frameworks = await _vantaPageAll('/frameworks', hdr);
+    const frameworkSummary = frameworks.map(f => ({ id: f.id, name: f.name, keys: Object.keys(f || {}) }));
+    const targets = frameworks.filter(f => /hipaa/i.test(f.name || '') || /soc\s*2/i.test(f.name || ''));
+
+    const perFramework = [];
+    const sampleControlTests = [];
+    for (const f of targets.slice(0, 4)) {
+      let controls = [];
+      try {
+        controls = await _vantaPageAll('/frameworks/' + encodeURIComponent(f.id) + '/controls', hdr, 20);
+      } catch (e) {
+        perFramework.push({ id: f.id, name: f.name, error: e.message });
+        continue;
+      }
+      perFramework.push({
+        id: f.id, name: f.name, controlCount: controls.length,
+        sampleControl: controls[0] ? { id: controls[0].id, name: controls[0].name, keys: Object.keys(controls[0]) } : null,
+      });
+      if (sampleControlTests.length === 0) {
+        for (const c of controls.slice(0, 3)) {
+          try {
+            const tests = await _vantaPageAll('/controls/' + encodeURIComponent(c.id) + '/tests', hdr, 2);
+            const byStatus = tests.reduce((m, t) => { const k = t.status || '—'; m[k] = (m[k] || 0) + 1; return m; }, {});
+            sampleControlTests.push({ controlId: c.id, controlName: c.name, testCount: tests.length, byStatus, testFields: tests[0] ? Object.keys(tests[0]) : [] });
+          } catch (e) { sampleControlTests.push({ controlId: c.id, error: e.message }); }
+        }
+      }
+    }
+    const estApiCalls = perFramework.reduce((a, f) => a + (f.controlCount || 0), 0);
+    context.res = {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ok: true,
+        note: 'Read-only. Per-framework compliance = aggregate each target framework\'s controls\' tests (a control passes when all its tests are OK). Confirm the target framework names below match HIPAA + SOC 2 Type 2.',
+        frameworkCount: frameworks.length,
+        frameworks: frameworkSummary,
+        targets: targets.map(f => ({ id: f.id, name: f.name })),
+        perFramework,
+        sampleControlTests,
+        estApiCallsPerSync: estApiCalls,
+      }),
+    };
+  } catch (e) {
+    context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
+  }
+}
+
 /* Lists Vanta documents with their IDs, names, framework associations,
    and control links. Used for discovery so we know which document IDs
    to target when uploading evidence. */
@@ -710,10 +766,11 @@ async function handleVantaPush(context, req) {
    are the ONLY access path.
    ============================================================ */
 
-module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, handleVantaRiskProbe, handleVantaSync, VANTA_DOCS, vantaDocId, handleVantaPush,
+module.exports = { fsCurlPostJson, fsRiskCode, fsImpactCode, fsPriorityCode, handleFreshServiceSubmit, handleFreshServiceTicket, handleFsTicketStatus, getVantaToken, handleVantaProbe, handleVantaRiskProbe, handleVantaFrameworkProbe, handleVantaSync, VANTA_DOCS, vantaDocId, handleVantaPush,
   actions: {
     'vanta-probe': { fn: handleVantaProbe },
     'vanta-risk-probe': { fn: handleVantaRiskProbe },
+    'vanta-framework-probe': { fn: handleVantaFrameworkProbe },
     'vanta-sync': { fn: handleVantaSync },
     'vanta-push': { fn: handleVantaPush },
     'freshservice': { fn: handleFreshServiceSubmit, method: 'POST', methodMsg: 'freshservice action requires POST' },
