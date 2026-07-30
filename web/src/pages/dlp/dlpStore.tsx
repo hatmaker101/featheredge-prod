@@ -19,6 +19,7 @@ import {
   type GenAiData,
 } from '../../lib/dlp'
 import { useZccData, type ZccData } from '../../lib/zcc'
+import { emptyPhishingData, usePhishingData, PHISHING_BLOB, type PhishingData } from '../../lib/phishing'
 import DlpModals from './modals/DlpModals'
 
 /** Which modal is open + its payload. */
@@ -38,11 +39,13 @@ interface DlpCtx {
   gq: GenAiData
   pa: GenAiData
   zcc: ZccData
+  phishing: PhishingData
   dlpState: LoadState
   ipState: LoadState
   gqState: LoadState
   paState: LoadState
   zccState: LoadState
+  phishingState: LoadState
   userEmail: string
   zscalerConfigured: boolean
   /** Persist a mutation against each blob's cloned draft. */
@@ -50,6 +53,7 @@ interface DlpCtx {
   saveIp: (mutator: (draft: IpData) => void) => Promise<void>
   saveGq: (mutator: (draft: GenAiData) => void) => Promise<void>
   savePa: (mutator: (draft: GenAiData) => void) => Promise<void>
+  savePhishing: (mutator: (draft: PhishingData) => void) => Promise<void>
   toast: (m: string) => void
   modal: DlpModal
   openReview: (policyId: string) => void
@@ -71,11 +75,13 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
   const gqQ = useGqData()
   const paQ = usePaData()
   const zccQ = useZccData()
+  const phishingQ = usePhishingData()
 
   const saveDlpBlob = useSaveBlob<DlpData>(DLP_BLOB)
   const saveIpBlob = useSaveBlob<IpData>(IP_BLOB)
   const saveGqBlob = useSaveBlob<GenAiData>(GQ_BLOB)
   const savePaBlob = useSaveBlob<GenAiData>(PA_BLOB)
+  const savePhishingBlob = useSaveBlob<PhishingData>(PHISHING_BLOB)
 
   const { data: user } = useCurrentUser()
   const toast = useToast()
@@ -159,6 +165,24 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
     [paQ.data, paQ.isPending, paQ.isError, savePaBlob, toast],
   )
 
+  const savePhishing = useCallback(
+    async (mutator: (draft: PhishingData) => void) => {
+      if (phishingQ.isPending || phishingQ.isError) {
+        toast('Still loading — not saved. Try again in a moment.')
+        throw new Error('not-loaded')
+      }
+      const draft = structuredClone(phishingQ.data ?? emptyPhishingData())
+      mutator(draft)
+      try {
+        await savePhishingBlob.mutateAsync(draft)
+      } catch {
+        toast('Save failed (temporary) — try again.')
+        throw new Error('save-failed')
+      }
+    },
+    [phishingQ.data, phishingQ.isPending, phishingQ.isError, savePhishingBlob, toast],
+  )
+
   const value = useMemo<DlpCtx>(
     () => ({
       dlp: dlpQ.data,
@@ -166,17 +190,20 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
       gq: gqQ.data,
       pa: paQ.data,
       zcc: zccQ.data,
+      phishing: phishingQ.data,
       dlpState: { isPending: dlpQ.isPending, isError: dlpQ.isError },
       ipState: { isPending: ipQ.isPending, isError: ipQ.isError },
       gqState: { isPending: gqQ.isPending, isError: gqQ.isError },
       paState: { isPending: paQ.isPending, isError: paQ.isError },
       zccState: { isPending: zccQ.isPending, isError: zccQ.isError },
+      phishingState: { isPending: phishingQ.isPending, isError: phishingQ.isError },
       userEmail,
       zscalerConfigured: !!status.data?.zscaler?.configured,
       saveDlp,
       saveIp,
       saveGq,
       savePa,
+      savePhishing,
       toast,
       modal,
       openReview: (policyId) => setModal({ kind: 'review', policyId }),
@@ -199,12 +226,16 @@ export function DlpProvider({ children }: { children: React.ReactNode }) {
       zccQ.data,
       zccQ.isPending,
       zccQ.isError,
+      phishingQ.data,
+      phishingQ.isPending,
+      phishingQ.isError,
       userEmail,
       status.data,
       saveDlp,
       saveIp,
       saveGq,
       savePa,
+      savePhishing,
       toast,
       modal,
     ],
