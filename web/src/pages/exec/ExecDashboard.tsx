@@ -5,7 +5,7 @@ import { useCurrentUser } from '../../lib/auth'
 import { aiAssist } from '../../lib/ai'
 import { downloadCsv, csvDate } from '../../lib/csv'
 import { useExecSummary, useSaveExecSummary, splitSummary, type ExecSummary } from './execSummary'
-import { useVantaRisk } from './vantaRisk'
+import { useVantaRisk } from '../../lib/vanta'
 import {
   computeExecPosture,
   computeRiskScores,
@@ -226,11 +226,29 @@ export default function ExecDashboard() {
     }
   })
 
+  const hipaaFw = vanta?.frameworks?.find((f) => f.id === 'hipaa')
+  const soc2Fw = vanta?.frameworks?.find((f) => f.id === 'soc2')
+  const complianceKpi =
+    vanta?.frameworks && vanta.frameworks.length
+      ? {
+          label: 'Framework compliance',
+          sub: 'HIPAA · SOC 2 controls · via Vanta',
+          value: `${hipaaFw ? (hipaaFw.controls.pct ?? '—') + '%' : '—'} · ${soc2Fw ? (soc2Fw.controls.pct ?? '—') + '%' : '—'}`,
+          color: 'var(--hh-mint-ink)',
+          route: 'compliance/comp-frameworks',
+        }
+      : {
+          label: 'Compliance',
+          sub: vanta ? `${vanta.compliance.passing}/${vanta.compliance.total} Vanta tests passing` : `of ${num(p.totalEntities)} governed items`,
+          value: `${vanta?.compliance.pct ?? p.compliancePct}%`,
+          color: 'var(--hh-mint-ink)',
+          route: vanta ? 'compliance/comp-frameworks' : '',
+        }
   const kpis = [
-    { label: 'Compliance', sub: vanta ? `${vanta.compliance.passing}/${vanta.compliance.total} Vanta tests passing` : `of ${num(p.totalEntities)} governed items`, value: `${vanta?.compliance.pct ?? p.compliancePct}%`, color: 'var(--hh-mint-ink)' },
-    { label: 'Open findings', sub: `${overdueF.length} past SLA`, value: num(p.openFindings), color: 'var(--hh-navy)' },
-    { label: 'Reviews overdue', sub: `across ${p.products.length} domains`, value: num(p.due.overdue.length), color: 'var(--hh-coral-ink)' },
-    { label: 'Mean time to remediate', sub: mttr.count ? `${mttr.count} resolved` : 'no resolved findings yet', value: mttr.avgDays != null ? `${mttr.avgDays}d` : '—', color: 'var(--hh-violet-ink)' },
+    complianceKpi,
+    { label: 'Open findings', sub: `${overdueF.length} past SLA`, value: num(p.openFindings), color: 'var(--hh-navy)', route: '' },
+    { label: 'Reviews overdue', sub: `across ${p.products.length} domains`, value: num(p.due.overdue.length), color: 'var(--hh-coral-ink)', route: '' },
+    { label: 'Mean time to remediate', sub: mttr.count ? `${mttr.count} resolved` : 'no resolved findings yet', value: mttr.avgDays != null ? `${mttr.avgDays}d` : '—', color: 'var(--hh-violet-ink)', route: '' },
   ]
 
   const assurance = [
@@ -433,7 +451,11 @@ export default function ExecDashboard() {
           {/* KPI list */}
           <div style={railGroup}>
             {kpis.map((k, i) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '11px 0', borderBottom: '1px solid var(--hh-border-light)' }}>
+              <div
+                key={i}
+                onClick={k.route ? () => navigate('/' + k.route) : undefined}
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '11px 0', borderBottom: '1px solid var(--hh-border-light)', cursor: k.route ? 'pointer' : 'default' }}
+              >
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
                   <span style={{ fontFamily: 'var(--hh-font-body)', fontSize: 12, color: 'var(--hh-text-light)' }}>{k.label}</span>
                   <span style={{ fontFamily: 'var(--hh-font-body)', fontSize: 10.5, color: 'var(--hh-mid)' }}>{k.sub}</span>

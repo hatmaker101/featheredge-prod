@@ -526,8 +526,43 @@ async function handleVantaSync(context, req) {
     const totalTests = passing + needsAttention;
     const compliance = { pct: totalTests ? Math.round((100 * passing) / totalTests) : null, passing, needsAttention, deactivated, total: totalTests };
 
+    // Per-framework compliance — Vanta returns the aggregate counts directly on
+    // each framework object, so no controls->tests traversal is needed for the
+    // headline numbers. Target HIPAA + SOC 2 by id (configurable).
+    const wantIds = (process.env.VANTA_FRAMEWORK_IDS || 'hipaa,soc2').split(',').map(s => s.trim()).filter(Boolean);
+    const frameworks = [];
+    try {
+    const allFrameworks = await _vantaPageAll('/frameworks', hdr);
+    for (const id of wantIds) {
+      const f = allFrameworks.find(x => x.id === id);
+      if (!f) continue;
+      const cTot = f.numControlsTotal || 0, cDone = f.numControlsCompleted || 0;
+      const tTot = f.numTestsTotal || 0, tPass = f.numTestsPassing || 0;
+      let controlList = [];
+      try {
+        const raw = await _vantaPageAll('/frameworks/' + encodeURIComponent(id) + '/controls', hdr, 20);
+        controlList = raw.slice(0, 200).map(c => ({ id: c.id, name: c.name, domains: c.domains || [], owner: (c.owner && (c.owner.displayName || c.owner.emailAddress)) || '' }));
+      } catch { /* tolerate — headline numbers still come from the framework object */ }
+      frameworks.push({
+        id, name: f.displayName || id, shorthand: f.shorthandName || '',
+        controls: { completed: cDone, total: cTot, pct: cTot ? Math.round((100 * cDone) / cTot) : null },
+        tests: { passing: tPass, total: tTot, pct: tTot ? Math.round((100 * tPass) / tTot) : null },
+        documents: { passing: f.numDocumentsPassing || 0, total: f.numDocumentsTotal || 0 },
+        controlList,
+      });
+    }
+    } catch { /* Vanta /frameworks unavailable — still persist risk/compliance/posture below */ }
+
+    // Full active risk register (bounded) for the Compliance section's drill-in.
+    const register = active.map(s => ({
+      riskId: s.riskId, title: s.title, inherentScore: s.inherentScore, inherentLevel: s.inherentLevel,
+      residualScore: s.residualScore, residualLevel: s.residualLevel, likelihood: s.likelihood, impact: s.impact,
+      residualLikelihood: s.residualLikelihood, residualImpact: s.residualImpact, treatment: s.treatment,
+      owner: s.owner, reviewStatus: s.reviewStatus, type: s.type, categories: s.categories,
+    }));
+
     const now = new Date().toISOString();
-    await target.items.upsert({ id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks });
+    await target.items.upsert({ id: 'vanta-risk', fetchedAt: now, scenarioCount: active.length, orgRisk, compliance, topRisks, frameworks, register });
 
     // Daily posture snapshot (risk + compliance + open findings), upsert-by-date.
     let openFindings = 0;
@@ -546,7 +581,7 @@ async function handleVantaSync(context, req) {
     hist.id = 'posture-history';
     await target.items.upsert(hist);
 
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, snapshotDate: now.slice(0, 10), openFindings }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct })), registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }

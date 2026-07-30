@@ -15,7 +15,7 @@ import {
   type PostureSnapshot,
 } from '../../lib/crossproduct'
 import { useExecSummary, splitSummary } from './execSummary'
-import { useVantaRisk } from './vantaRisk'
+import { useVantaRisk } from '../../lib/vanta'
 
 /* ─── helpers (kept local so BoardBrief stays self-contained) ─── */
 function quarterLabel(d = new Date()): string {
@@ -89,6 +89,9 @@ export default function BoardBrief() {
   const orgLabel = vanta?.orgRisk.level ?? risk.orgLevel.label
   const orgScore = vanta?.orgRisk.index ?? risk.org
   const compliancePct = vanta?.compliance.pct ?? p.compliancePct
+  const hipaaFw = vanta?.frameworks?.find((f) => f.id === 'hipaa')
+  const soc2Fw = vanta?.frameworks?.find((f) => f.id === 'soc2')
+  const hasFw = !!(vanta?.frameworks && vanta.frameworks.length)
   const oc = execLevelColors(orgLabel)
   const covered = SOC2_CONTROLS.filter((c) => {
     try {
@@ -130,7 +133,7 @@ export default function BoardBrief() {
   })
 
   const kpis = [
-    { label: 'Compliance', value: `${compliancePct}%`, sub: vanta ? `${vanta.compliance.passing}/${vanta.compliance.total} Vanta tests` : `of ${num(p.totalEntities)} governed items`, color: 'var(--hh-mint-ink)' },
+    { label: hasFw ? 'Compliance (HIPAA · SOC 2)' : 'Compliance', value: hasFw ? `${hipaaFw?.controls.pct ?? '—'}% · ${soc2Fw?.controls.pct ?? '—'}%` : `${compliancePct}%`, sub: hasFw ? 'controls complete · via Vanta' : vanta ? `${vanta.compliance.passing}/${vanta.compliance.total} Vanta tests` : `of ${num(p.totalEntities)} governed items`, color: 'var(--hh-mint-ink)' },
     { label: 'Open findings', value: num(p.openFindings), sub: `${overdueF.length} past SLA`, color: 'var(--hh-navy)' },
     { label: 'Reviews overdue', value: num(p.due.overdue.length), sub: `across ${p.products.length} domains`, color: 'var(--hh-coral-ink)' },
     { label: 'Time to remediate', value: mttr.avgDays != null ? `${mttr.avgDays}d` : '—', sub: mttr.count ? `${mttr.count} resolved` : '—', color: 'var(--hh-violet-ink)' },

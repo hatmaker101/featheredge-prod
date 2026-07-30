@@ -10,6 +10,7 @@ import myqueue from '../pages/myqueue/module'
 import firewall from '../pages/firewall/module'
 import identity from '../pages/identity/module'
 import dlp from '../pages/dlp/module'
+import compliance from '../pages/compliance/module'
 import vulnerabilities from '../pages/vulnerabilities/module'
 import reports from '../pages/reports/module'
 import health from '../pages/health/module'
@@ -21,6 +22,7 @@ export const MODULES: ProductModule[] = [
   firewall,
   identity,
   dlp,
+  compliance,
   vulnerabilities,
   reports,
   health,
