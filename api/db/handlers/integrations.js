@@ -2,7 +2,7 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { getContainers, curlGet, curlPostJson, curlUploadFile, escapeHtml, loadStore } = require('./shared');
+const { getContainers, curlGet, curlGetRetry, curlPostJson, curlUploadFile, escapeHtml, loadStore } = require('./shared');
 const { generateFirewallCsv } = require('./firewall');
 const { loadIdentity, generateAzureRolesCsv, generateSecurityGroupsCsv, generateExternalAccessCsv, generateAppRegistrationsCsv } = require('./identity');
 const { generateDlpPoliciesCsv } = require('./dlp');
@@ -619,25 +619,30 @@ async function handleVantaSync(context, req) {
     // control's tests (/v1/controls/{id}/tests). One call per control (bounded
     // concurrency), so it runs AFTER the phase-1 write: a per-control failure
     // degrades to 'unknown', and a timeout here leaves phase-1 data intact.
-    let controlsEnriched = 0;
+    let controlsEnriched = 0, controlEnrichError = null;
     for (const fw of frameworks) {
       try {
-        fw.controlList = await _mapLimit(fw.controlList, 8, async (c) => {
+        fw.controlList = await _mapLimit(fw.controlList, 3, async (c) => {
           try {
-            const ct = await _vantaPageAll('/controls/' + encodeURIComponent(c.id) + '/tests', hdr, 2);
+            // Single page (pageSize 100) with retry — resilient to Vanta 429s.
+            const url = 'https://api.vanta.com/v1/controls/' + encodeURIComponent(c.id) + '/tests?pageSize=100';
+            const res = await curlGetRetry(url, hdr, 30, 3);
+            if (res.status !== 200) throw new Error('HTTP ' + res.status + ' (' + c.id + ') — ' + String(res.body).slice(0, 160));
+            const ct = ((JSON.parse(res.body) || {}).results || {}).data || [];
             controlsEnriched++;
             return { ...c, ..._controlStatus(ct) };
-          } catch {
+          } catch (e) {
+            if (!controlEnrichError) controlEnrichError = e.message; // surface the first failure for diagnosis
             return { ...c, status: 'unknown', testsPassing: 0, testsTotal: 0 };
           }
         });
         fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
-      } catch { /* leave this framework's controls unenriched */ }
+      } catch (e) { if (!controlEnrichError) controlEnrichError = 'framework: ' + e.message; }
     }
     // PHASE-2 WRITE — persist the per-control statuses onto the same record.
     await target.items.upsert(record);
 
-    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
+    context.res = { status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: true, scenarioCount: active.length, orgRisk, compliance, frameworks: frameworks.map(f => ({ id: f.id, controlsPct: f.controls.pct, testsPct: f.tests.pct, controlsEnriched: f.controlList.length })), controlsEnriched, controlEnrichError, registerCount: register.length, snapshotDate: now.slice(0, 10), openFindings }) };
   } catch (e) {
     context.res = { status: 500, body: JSON.stringify({ error: e.message }) };
   }
