@@ -2,6 +2,7 @@ import { Navigate, Outlet, useParams } from 'react-router-dom'
 import { PRODUCT_BY_ID, restoredPage } from '../../app/nav'
 import Placeholder from '../Placeholder'
 import ComplianceFrameworks from './ComplianceFrameworks'
+import ComplianceRiskDashboard from './ComplianceRiskDashboard'
 import ComplianceRiskRegister from './ComplianceRiskRegister'
 import ComplianceSyncBar from './ComplianceSyncBar'
 
@@ -17,8 +18,9 @@ export function ComplianceLayout() {
 }
 
 const PAGES: Record<string, React.ReactElement> = {
-  'comp-frameworks': <ComplianceFrameworks />,
+  'comp-risk-dashboard': <ComplianceRiskDashboard />,
   'comp-risk': <ComplianceRiskRegister />,
+  'comp-frameworks': <ComplianceFrameworks />,
 }
 
 /** `/compliance` → restored (or default) sub-page. */
