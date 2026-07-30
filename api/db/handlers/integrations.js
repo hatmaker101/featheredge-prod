@@ -478,7 +478,7 @@ async function _vantaPageAll(path, hdr, cap = 10) {
   let cursor = '', pages = 0;
   while (pages < cap) {
     const url = 'https://api.vanta.com/v1' + path + '?pageSize=100' + (cursor ? '&pageCursor=' + encodeURIComponent(cursor) : '');
-    const res = await curlGet(url, hdr, 20);
+    const res = await curlGetRetry(url, hdr, 30, 4); // retry 429/5xx with backoff — Vanta rate-limits
     if (res.status !== 200) throw new Error('Vanta ' + path + ' HTTP ' + res.status + ' — ' + String(res.body).slice(0, 200));
     let parsed; try { parsed = JSON.parse(res.body); } catch { parsed = {}; }
     out.push(...((parsed && parsed.results && parsed.results.data) || []));
@@ -619,25 +619,27 @@ async function handleVantaSync(context, req) {
     // control's tests (/v1/controls/{id}/tests). One call per control (bounded
     // concurrency), so it runs AFTER the phase-1 write: a per-control failure
     // degrades to 'unknown', and a timeout here leaves phase-1 data intact.
+    // Dedupe across frameworks first — HIPAA & SOC 2 share many controls, so
+    // fetch each UNIQUE control's tests once (single page, retry, concurrency 2).
     let controlsEnriched = 0, controlEnrichError = null;
-    for (const fw of frameworks) {
+    const statusById = new Map();
+    const uniqueIds = [...new Set(frameworks.flatMap(fw => (fw.controlList || []).map(c => c.id)))];
+    await _mapLimit(uniqueIds, 2, async (cid) => {
       try {
-        fw.controlList = await _mapLimit(fw.controlList, 3, async (c) => {
-          try {
-            // Single page (pageSize 100) with retry — resilient to Vanta 429s.
-            const url = 'https://api.vanta.com/v1/controls/' + encodeURIComponent(c.id) + '/tests?pageSize=100';
-            const res = await curlGetRetry(url, hdr, 30, 3);
-            if (res.status !== 200) throw new Error('HTTP ' + res.status + ' (' + c.id + ') — ' + String(res.body).slice(0, 160));
-            const ct = ((JSON.parse(res.body) || {}).results || {}).data || [];
-            controlsEnriched++;
-            return { ...c, ..._controlStatus(ct) };
-          } catch (e) {
-            if (!controlEnrichError) controlEnrichError = e.message; // surface the first failure for diagnosis
-            return { ...c, status: 'unknown', testsPassing: 0, testsTotal: 0 };
-          }
-        });
-        fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
-      } catch (e) { if (!controlEnrichError) controlEnrichError = 'framework: ' + e.message; }
+        const url = 'https://api.vanta.com/v1/controls/' + encodeURIComponent(cid) + '/tests?pageSize=100';
+        const res = await curlGetRetry(url, hdr, 30, 4);
+        if (res.status !== 200) throw new Error('HTTP ' + res.status + ' (' + cid + ') — ' + String(res.body).slice(0, 160));
+        const ct = ((JSON.parse(res.body) || {}).results || {}).data || [];
+        statusById.set(cid, _controlStatus(ct));
+        controlsEnriched++;
+      } catch (e) {
+        if (!controlEnrichError) controlEnrichError = e.message; // surface the first failure for diagnosis
+        statusById.set(cid, { status: 'unknown', testsPassing: 0, testsTotal: 0 });
+      }
+    });
+    for (const fw of frameworks) {
+      fw.controlList = (fw.controlList || []).map(c => ({ ...c, ...(statusById.get(c.id) || { status: 'unknown', testsPassing: 0, testsTotal: 0 }) }));
+      fw.controlStatusCounts = fw.controlList.reduce((m, c) => { m[c.status] = (m[c.status] || 0) + 1; return m; }, {});
     }
     // PHASE-2 WRITE — persist the per-control statuses onto the same record.
     await target.items.upsert(record);
