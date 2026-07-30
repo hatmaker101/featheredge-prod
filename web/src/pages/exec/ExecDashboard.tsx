@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useToast } from '../../components/ToastProvider'
 import { useCurrentUser } from '../../lib/auth'
 import { aiAssist } from '../../lib/ai'
 import { downloadCsv, csvDate } from '../../lib/csv'
 import { useExecSummary, useSaveExecSummary, splitSummary, type ExecSummary } from './execSummary'
+import { useVantaRisk } from './vantaRisk'
 import {
   computeExecPosture,
   computeRiskScores,
@@ -62,14 +63,14 @@ const CAT_META: Record<ExpoCategory, { label: string; fg: string; bg: string }> 
   identity: { label: 'Identity', fg: 'var(--hh-violet-ink)', bg: 'var(--hh-violet-100)' },
   network: { label: 'Network', fg: 'var(--hh-frost-ink)', bg: 'var(--hh-frost-100)' },
   data: { label: 'Data / DLP', fg: 'var(--hh-mint-ink)', bg: 'var(--hh-mint-100)' },
-  app: { label: 'App access', fg: 'var(--hh-coral-ink)', bg: 'var(--hh-coral-100)' },
+  endpoint: { label: 'Endpoint', fg: 'var(--hh-coral-ink)', bg: 'var(--hh-coral-100)' },
 }
 const FILTERS: Array<{ key: FilterKey; label: string }> = [
   { key: 'all', label: 'All' },
   { key: 'identity', label: 'Identity' },
   { key: 'network', label: 'Network' },
   { key: 'data', label: 'Data / DLP' },
-  { key: 'app', label: 'App access' },
+  { key: 'endpoint', label: 'Endpoint' },
 ]
 const sevPill = (sev: string): React.CSSProperties =>
   /critical/i.test(sev)
@@ -118,6 +119,7 @@ export default function ExecDashboard() {
   const summaryQ = useExecSummary()
   const saveSummary = useSaveExecSummary()
   const summary = summaryQ.data ?? null
+  const vanta = useVantaRisk().data ?? null
 
   const [range, setRange] = useState<RangeKey>('30d')
   const [filter, setFilter] = useState<FilterKey>('all')
@@ -138,6 +140,21 @@ export default function ExecDashboard() {
   const exposures = useMemo(() => computeExecExposures(world), [world])
   const snaps: PostureSnapshot[] = world.posture?.snapshots || []
 
+  // Auto-draft the posture summary once when absent, then leave it alone (it
+  // persists incl. edits until someone clicks Regenerate). MUST sit above the
+  // early return so the hook order stays stable across renders. The guards wait
+  // for world + summary to settle, so it never drafts from empty data or
+  // overwrites an existing/edited summary. `generateSummary` is defined below;
+  // it's only invoked inside the (post-render) effect callback, so the forward
+  // reference is safe.
+  const autoGenRef = useRef(false)
+  useEffect(() => {
+    if (autoGenRef.current || loading || summaryQ.isPending || summary || aiBusy) return
+    autoGenRef.current = true
+    void generateSummary(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, summaryQ.isPending, summary, aiBusy])
+
   if (loading)
     return (
       <div className="hh-state">
@@ -146,8 +163,11 @@ export default function ExecDashboard() {
       </div>
     )
 
-  const oc = execLevelColors(risk.orgLevel.label)
-  const orgFrac = (Math.max(0, Math.min(100, risk.org)) / 100).toFixed(3)
+  // Org risk from Vanta's residual-risk register when available; else computed.
+  const orgLabel = vanta?.orgRisk.level ?? risk.orgLevel.label
+  const orgScore = vanta?.orgRisk.index ?? risk.org
+  const oc = execLevelColors(orgLabel)
+  const orgFrac = (Math.max(0, Math.min(100, orgScore)) / 100).toFixed(3)
 
   const covered = SOC2_CONTROLS.filter((c) => {
     try {
@@ -177,7 +197,7 @@ export default function ExecDashboard() {
 
   type TrendDef = { key: keyof PostureSnapshot; label: string; color: string; fill: string; unit: string; goodDown: boolean; note: string }
   const trendDefs: TrendDef[] = [
-    { key: 'riskScore', label: 'Org risk score', color: 'var(--hh-frost)', fill: 'rgba(102,199,241,0.14)', unit: ' of 100', goodDown: true, note: 'Lower is better. Weighted from findings, drift and overdue reviews.' },
+    { key: 'riskScore', label: 'Org risk score', color: 'var(--hh-frost)', fill: 'rgba(102,199,241,0.14)', unit: ' of 100', goodDown: true, note: 'Lower is better. Organizational residual-risk index.' },
     { key: 'compliancePct', label: 'Compliance', color: 'var(--hh-mint)', fill: 'rgba(67,184,115,0.14)', unit: '% compliant', goodDown: false, note: 'Share of governed items in a compliant state.' },
     { key: 'openFindings', label: 'Open findings', color: 'var(--hh-coral)', fill: 'rgba(244,126,81,0.14)', unit: ' open', goodDown: true, note: 'All unresolved findings across the four domains.' },
   ]
@@ -187,8 +207,8 @@ export default function ExecDashboard() {
   const orgDelta = orgSeries.length >= 2 ? orgSeries[orgSeries.length - 1] - orgSeries[0] : 0
   const levelPill =
     orgSeries.length >= 2 && orgDelta !== 0
-      ? `${risk.orgLevel.label} · ${orgDelta < 0 ? '↓' : '↑'}${Math.abs(orgDelta)}${startMonth ? ' since ' + startMonth : ''}`
-      : `${risk.orgLevel.label} risk`
+      ? `${orgLabel} · ${orgDelta < 0 ? '↓' : '↑'}${Math.abs(orgDelta)}${startMonth ? ' since ' + startMonth : ''}`
+      : `${orgLabel} risk`
 
   /* ── by-domain rows (join risk + posture) ── */
   const domainRows = risk.products.map((pr) => {
@@ -207,7 +227,7 @@ export default function ExecDashboard() {
   })
 
   const kpis = [
-    { label: 'Compliance', sub: `of ${num(p.totalEntities)} governed items`, value: `${p.compliancePct}%`, color: 'var(--hh-mint-ink)' },
+    { label: 'Compliance', sub: vanta ? `${vanta.compliance.passing}/${vanta.compliance.total} Vanta tests passing` : `of ${num(p.totalEntities)} governed items`, value: `${vanta?.compliance.pct ?? p.compliancePct}%`, color: 'var(--hh-mint-ink)' },
     { label: 'Open findings', sub: `${overdueF.length} past SLA`, value: num(p.openFindings), color: 'var(--hh-navy)' },
     { label: 'Reviews overdue', sub: `across ${p.products.length} domains`, value: num(p.due.overdue.length), color: 'var(--hh-coral-ink)' },
     { label: 'Mean time to remediate', sub: mttr.count ? `${mttr.count} resolved` : 'no resolved findings yet', value: mttr.avgDays != null ? `${mttr.avgDays}d` : '—', color: 'var(--hh-violet-ink)' },
@@ -245,7 +265,7 @@ export default function ExecDashboard() {
     toast('Executive summary exported')
   }
 
-  const generateSummary = async () => {
+  const generateSummary = async (silent = false) => {
     if (aiBusy) return
     setAiBusy(true)
     try {
@@ -272,13 +292,13 @@ export default function ExecDashboard() {
       }
       const text = (await aiAssist('exec-summary', ctx)).trim()
       if (!text) {
-        toast('AI returned an empty summary — nothing saved')
+        if (!silent) toast('AI returned an empty summary — nothing saved')
         return
       }
       await saveSummary.mutateAsync({ text, updatedAt: new Date().toISOString(), updatedBy: user?.name || 'AI draft', source: 'ai' } satisfies ExecSummary)
       setEditing(false)
     } catch (e) {
-      toast('AI summary failed — ' + (e as Error).message)
+      if (!silent) toast('AI summary failed — ' + (e as Error).message)
     } finally {
       setAiBusy(false)
     }
@@ -372,11 +392,18 @@ export default function ExecDashboard() {
               }}
             >
               <div style={{ width: 116, height: 116, borderRadius: '50%', background: 'var(--hh-white)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                <span style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 46, fontWeight: 700, color: oc.fill, lineHeight: 1 }}>{risk.org}</span>
+                <span style={{ fontFamily: 'var(--hh-font-accent)', fontSize: 46, fontWeight: 700, color: oc.fill, lineHeight: 1 }}>{orgScore}</span>
                 <span style={{ ...eyebrow, fontWeight: 600, fontSize: 9, letterSpacing: 1.5, color: 'var(--hh-mid)', marginTop: 2 }}>of 100</span>
               </div>
             </div>
             <span style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 12, fontWeight: 600, color: oc.ink, background: oc.bg, border: `1px solid ${oc.bd}`, padding: '5px 14px', borderRadius: 999 }}>{levelPill}</span>
+            {vanta && (
+              <span style={{ fontFamily: 'var(--hh-font-body)', fontSize: 10.5, color: 'var(--hh-mid)', textAlign: 'center', lineHeight: 1.45 }}>
+                {vanta.orgRisk.critical} Critical · {vanta.orgRisk.high} High of {vanta.orgRisk.total} residual risks
+                <br />
+                <span style={{ fontSize: 9.5, letterSpacing: 0.5 }}>via Vanta risk register</span>
+              </span>
+            )}
           </div>
 
           {divider}
@@ -502,7 +529,7 @@ export default function ExecDashboard() {
               ) : (
                 <>
                   <span className="exec-regen" onClick={startEdit} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: 'pointer', whiteSpace: 'nowrap' }}>✎ Edit</span>
-                  <span className="exec-regen" onClick={generateSummary} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: aiBusy ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: aiBusy ? 0.6 : 1 }}>
+                  <span className="exec-regen" onClick={() => generateSummary()} style={{ fontFamily: 'var(--hh-font-heading)', fontSize: 10.5, fontWeight: 500, color: 'var(--hh-text-light)', border: '1px solid var(--hh-border)', padding: '3px 10px', borderRadius: 999, cursor: aiBusy ? 'default' : 'pointer', whiteSpace: 'nowrap', opacity: aiBusy ? 0.6 : 1 }}>
                     {aiBusy ? '⏳ Generating…' : summary ? '↻ Regenerate' : '✦ Generate'}
                   </span>
                 </>
