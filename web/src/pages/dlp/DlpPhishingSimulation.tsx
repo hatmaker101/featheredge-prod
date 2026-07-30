@@ -42,6 +42,13 @@ interface ParsedRow {
   interaction: string
 }
 
+// The export has no single "Date" column — the timestamp lives in whichever of
+// these is populated for that row's status (Unread rows have none, left blank).
+// Checked worst-first; in practice exactly one of these is ever non-empty per row,
+// including Clicked/Replied rows (those have no time column of their own — the
+// timestamp shows up under "Phishing Read Time" since reading precedes both).
+const DATE_COLUMNS = ['Phishing Phished Time', 'Phishing Reported Time', 'Phishing Deleted Time', 'Phishing Read Time']
+
 function toParsedRows(text: string): ParsedRow[] {
   const { header, rows } = parseCsv(text)
   const idx = (name: string) => header.indexOf(name)
@@ -49,7 +56,7 @@ function toParsedRows(text: string): ParsedRow[] {
   const iEmail = idx('Email')
   const iTitle = idx('Title')
   const iDept = idx('Department')
-  const iDate = idx('Date')
+  const iDateCols = DATE_COLUMNS.map(idx)
   const iCampaign = idx('Phishing Simulation')
   const iStatus = idx('Phishing Simulation Status')
   const iInteraction = idx('Phishing Interaction')
@@ -59,7 +66,7 @@ function toParsedRows(text: string): ParsedRow[] {
     title: s(row[iTitle]),
     department: s(row[iDept]),
     campaign: s(row[iCampaign]),
-    campaignDate: s(row[iDate]),
+    campaignDate: iDateCols.map((i) => s(row[i])).find((v) => v) || '',
     status: s(row[iStatus]),
     interaction: s(row[iInteraction]),
   }))
@@ -350,8 +357,9 @@ export default function DlpPhishingSimulation() {
           >
             <div style={{ fontSize: 28, marginBottom: 8 }}>🎣</div>
             <div style={{ fontSize: 13, color: 'var(--hh-text-light)', marginBottom: 14 }}>
-              Columns expected: Name, Email, Title, Department, Date, Phishing Simulation, Phishing Simulation
-              Status, Phishing Interaction
+              Columns expected: Name, Email, Title, Department, Phishing Simulation, Phishing Simulation Status,
+              Phishing Interaction, Phishing Read Time, Phishing Deleted Time, Phishing Reported Time, Phishing
+              Phished Time
             </div>
             <input ref={fileRef} type="file" accept=".csv" style={{ display: 'none' }} onChange={onPreview} />
             <button className="hh-btn hh-btn-primary" onClick={() => fileRef.current?.click()}>
