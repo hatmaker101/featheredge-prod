@@ -659,6 +659,11 @@ export interface GroupsFilter {
   compliance: string
   type: string
   contains: string
+  minMembers: string
+  minOwners: string
+  roleAssigned: string
+  appsAssigned: string
+  reviewState: string
   sortCol: string
   sortDir: 1 | -1
 }
@@ -667,11 +672,18 @@ export const DEFAULT_GROUPS_FILTER: GroupsFilter = {
   compliance: '',
   type: '',
   contains: '',
+  minMembers: '',
+  minOwners: '',
+  roleAssigned: '',
+  appsAssigned: '',
+  reviewState: '',
   sortCol: 'displayName',
   sortDir: 1,
 }
-export function filterGroups(groups: Group[], f: GroupsFilter): Group[] {
+export function filterGroups(groups: Group[], f: GroupsFilter, reviews: Review[] = []): Group[] {
   const search = f.search.toLowerCase()
+  const minMembers = f.minMembers ? Number(f.minMembers) : null
+  const minOwners = f.minOwners ? Number(f.minOwners) : null
   const filtered = (groups || []).filter((g) => {
     if (search && !g.displayName.toLowerCase().includes(search) && !(g.description || '').toLowerCase().includes(search))
       return false
@@ -686,6 +698,28 @@ export function filterGroups(groups: Group[], f: GroupsFilter): Group[] {
       if (f.contains === 'users' && !(hasUsers && !hasDevices)) return false
       if (f.contains === 'devices' && !(hasDevices && !hasUsers)) return false
       if (f.contains === 'mixed' && !(hasUsers && hasDevices)) return false
+    }
+    if (minMembers != null && !isNaN(minMembers)) {
+      const total = g.memberCount ?? (g.members || []).length
+      if (total < minMembers) return false
+    }
+    if (minOwners != null && !isNaN(minOwners)) {
+      const total = g.ownerCount ?? (g.owners || []).length
+      if (total < minOwners) return false
+    }
+    if (f.roleAssigned) {
+      const has = !!(g.roleAssignments && g.roleAssignments.length > 0)
+      if (f.roleAssigned === 'yes' && !has) return false
+      if (f.roleAssigned === 'no' && has) return false
+    }
+    if (f.appsAssigned) {
+      const has = !!(g.appAssignments && g.appAssignments.length > 0)
+      if (f.appsAssigned === 'yes' && !has) return false
+      if (f.appsAssigned === 'no' && has) return false
+    }
+    if (f.reviewState) {
+      const lr = lastReviewDate(g, reviews, (rv) => rv.groupId === g.groupId)
+      if (reviewStatus(lr).state !== f.reviewState) return false
     }
     return true
   })

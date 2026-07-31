@@ -57,7 +57,8 @@ export default function IdentityGroups() {
   if (gate) return gate
 
   const all = q.data.groups
-  const filtered = filterGroups(all, filter)
+  const filtered = filterGroups(all, filter, q.data.reviews)
+  const filtersActive = JSON.stringify(filter) !== JSON.stringify(DEFAULT_GROUPS_FILTER)
 
   const sort = (col: string) =>
     setFilter((f) => (f.sortCol === col ? { ...f, sortDir: (f.sortDir * -1) as 1 | -1 } : { ...f, sortCol: col, sortDir: 1 }))
@@ -121,6 +122,7 @@ export default function IdentityGroups() {
       <div className="hh-toolbar">
         <div className="hh-toolbar-group">
           <span className="hh-badge hh-badge-neutral">{all.length} total</span>
+          <span className="hh-badge hh-badge-neutral">{filtered.length} shown</span>
         </div>
         <div className="hh-toolbar-group">
           <button className="hh-btn hh-btn-primary" disabled={syncing} onClick={runSync}>
@@ -131,25 +133,71 @@ export default function IdentityGroups() {
             allCount={all.length}
             onExport={(scope) => exportGroupsCsv(scope, all, filtered, q.data.reviews)}
           />
-          <SearchBox value={filter.search} placeholder="Search groups…" width={220} onSubmit={(v) => setFilter((f) => ({ ...f, search: v }))} />
+        </div>
+      </div>
+
+      {/* Per-column filters — one control per table column, so any column can be filtered independently. */}
+      <div className="hh-toolbar">
+        <div className="hh-toolbar-group">
+          <SearchBox value={filter.search} placeholder="Filter by group name…" width={200} onSubmit={(v) => setFilter((f) => ({ ...f, search: v }))} />
+          <select className="hh-select" style={{ width: 130 }} value={filter.type} onChange={(e) => setFilter((f) => ({ ...f, type: e.target.value }))}>
+            <option value="">All types</option>
+            <option value="security">Security</option>
+            <option value="m365">M365</option>
+            <option value="dynamic">Dynamic</option>
+          </select>
+          <select className="hh-select" style={{ width: 130 }} value={filter.contains} onChange={(e) => setFilter((f) => ({ ...f, contains: e.target.value }))}>
+            <option value="">All contains</option>
+            <option value="users">Users only</option>
+            <option value="devices">Devices only</option>
+            <option value="mixed">Mixed</option>
+          </select>
+          <input
+            className="hh-input"
+            type="number"
+            min={0}
+            placeholder="Min members"
+            style={{ width: 100 }}
+            value={filter.minMembers}
+            onChange={(e) => setFilter((f) => ({ ...f, minMembers: e.target.value }))}
+          />
+          <input
+            className="hh-input"
+            type="number"
+            min={0}
+            placeholder="Min owners"
+            style={{ width: 96 }}
+            value={filter.minOwners}
+            onChange={(e) => setFilter((f) => ({ ...f, minOwners: e.target.value }))}
+          />
+          <select className="hh-select" style={{ width: 140 }} value={filter.roleAssigned} onChange={(e) => setFilter((f) => ({ ...f, roleAssigned: e.target.value }))}>
+            <option value="">Role assigned: any</option>
+            <option value="yes">Role assigned: Yes</option>
+            <option value="no">Role assigned: No</option>
+          </select>
+          <select className="hh-select" style={{ width: 140 }} value={filter.appsAssigned} onChange={(e) => setFilter((f) => ({ ...f, appsAssigned: e.target.value }))}>
+            <option value="">Apps assigned: any</option>
+            <option value="yes">Apps assigned: Yes</option>
+            <option value="no">Apps assigned: No</option>
+          </select>
           <select className="hh-select" style={{ width: 160 }} value={filter.compliance} onChange={(e) => setFilter((f) => ({ ...f, compliance: e.target.value }))}>
             <option value="">All compliance</option>
             <option value="Needs Review">Needs Review</option>
             <option value="Compliant">Compliant</option>
             <option value="Non-Compliant">Non-Compliant</option>
           </select>
-          <select className="hh-select" style={{ width: 140 }} value={filter.type} onChange={(e) => setFilter((f) => ({ ...f, type: e.target.value }))}>
-            <option value="">All types</option>
-            <option value="security">Security</option>
-            <option value="m365">M365</option>
-            <option value="dynamic">Dynamic</option>
+          <select className="hh-select" style={{ width: 150 }} value={filter.reviewState} onChange={(e) => setFilter((f) => ({ ...f, reviewState: e.target.value }))}>
+            <option value="">Last reviewed: any</option>
+            <option value="never">Never reviewed</option>
+            <option value="overdue">Overdue</option>
+            <option value="due-soon">Due soon</option>
+            <option value="current">Current</option>
           </select>
-          <select className="hh-select" style={{ width: 140 }} value={filter.contains} onChange={(e) => setFilter((f) => ({ ...f, contains: e.target.value }))}>
-            <option value="">All members</option>
-            <option value="users">Users only</option>
-            <option value="devices">Devices only</option>
-            <option value="mixed">Mixed</option>
-          </select>
+          {filtersActive && (
+            <button className="hh-btn hh-btn-sm" onClick={() => setFilter(DEFAULT_GROUPS_FILTER)}>
+              ✕ Clear filters
+            </button>
+          )}
         </div>
       </div>
 
