@@ -146,30 +146,16 @@ export default function IdentityGroups() {
             <option value="m365">M365</option>
             <option value="dynamic">Dynamic</option>
           </select>
-          <select className="hh-select" style={{ width: 130 }} value={filter.contains} onChange={(e) => setFilter((f) => ({ ...f, contains: e.target.value }))}>
-            <option value="">All contains</option>
-            <option value="users">Users only</option>
-            <option value="devices">Devices only</option>
-            <option value="mixed">Mixed</option>
+          <select className="hh-select" style={{ width: 130 }} value={filter.hasMembers} onChange={(e) => setFilter((f) => ({ ...f, hasMembers: e.target.value }))}>
+            <option value="">Members: any</option>
+            <option value="yes">Has members</option>
+            <option value="no">No members</option>
           </select>
-          <input
-            className="hh-input"
-            type="number"
-            min={0}
-            placeholder="Min members"
-            style={{ width: 100 }}
-            value={filter.minMembers}
-            onChange={(e) => setFilter((f) => ({ ...f, minMembers: e.target.value }))}
-          />
-          <input
-            className="hh-input"
-            type="number"
-            min={0}
-            placeholder="Min owners"
-            style={{ width: 96 }}
-            value={filter.minOwners}
-            onChange={(e) => setFilter((f) => ({ ...f, minOwners: e.target.value }))}
-          />
+          <select className="hh-select" style={{ width: 130 }} value={filter.hasOwners} onChange={(e) => setFilter((f) => ({ ...f, hasOwners: e.target.value }))}>
+            <option value="">Owners: any</option>
+            <option value="yes">Has owner</option>
+            <option value="no">No owner</option>
+          </select>
           <select className="hh-select" style={{ width: 140 }} value={filter.roleAssigned} onChange={(e) => setFilter((f) => ({ ...f, roleAssigned: e.target.value }))}>
             <option value="">Role assigned: any</option>
             <option value="yes">Role assigned: Yes</option>

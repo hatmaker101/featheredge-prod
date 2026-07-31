@@ -658,9 +658,8 @@ export interface GroupsFilter {
   search: string
   compliance: string
   type: string
-  contains: string
-  minMembers: string
-  minOwners: string
+  hasMembers: string
+  hasOwners: string
   roleAssigned: string
   appsAssigned: string
   reviewState: string
@@ -671,9 +670,8 @@ export const DEFAULT_GROUPS_FILTER: GroupsFilter = {
   search: '',
   compliance: '',
   type: '',
-  contains: '',
-  minMembers: '',
-  minOwners: '',
+  hasMembers: '',
+  hasOwners: '',
   roleAssigned: '',
   appsAssigned: '',
   reviewState: '',
@@ -682,8 +680,6 @@ export const DEFAULT_GROUPS_FILTER: GroupsFilter = {
 }
 export function filterGroups(groups: Group[], f: GroupsFilter, reviews: Review[] = []): Group[] {
   const search = f.search.toLowerCase()
-  const minMembers = f.minMembers ? Number(f.minMembers) : null
-  const minOwners = f.minOwners ? Number(f.minOwners) : null
   const filtered = (groups || []).filter((g) => {
     if (search && !g.displayName.toLowerCase().includes(search) && !(g.description || '').toLowerCase().includes(search))
       return false
@@ -691,21 +687,15 @@ export function filterGroups(groups: Group[], f: GroupsFilter, reviews: Review[]
     if (f.type === 'security' && !g.securityEnabled) return false
     if (f.type === 'm365' && !g.isM365) return false
     if (f.type === 'dynamic' && !g.isDynamic) return false
-    if (f.contains && g.membersLoaded) {
-      const types = g.memberTypes || []
-      const hasUsers = types.includes('User') || types.includes('ServicePrincipal')
-      const hasDevices = types.includes('Device')
-      if (f.contains === 'users' && !(hasUsers && !hasDevices)) return false
-      if (f.contains === 'devices' && !(hasDevices && !hasUsers)) return false
-      if (f.contains === 'mixed' && !(hasUsers && hasDevices)) return false
+    if (f.hasMembers) {
+      const has = (g.memberCount ?? (g.members || []).length) > 0
+      if (f.hasMembers === 'yes' && !has) return false
+      if (f.hasMembers === 'no' && has) return false
     }
-    if (minMembers != null && !isNaN(minMembers)) {
-      const total = g.memberCount ?? (g.members || []).length
-      if (total < minMembers) return false
-    }
-    if (minOwners != null && !isNaN(minOwners)) {
-      const total = g.ownerCount ?? (g.owners || []).length
-      if (total < minOwners) return false
+    if (f.hasOwners) {
+      const has = (g.ownerCount ?? (g.owners || []).length) > 0
+      if (f.hasOwners === 'yes' && !has) return false
+      if (f.hasOwners === 'no' && has) return false
     }
     if (f.roleAssigned) {
       const has = !!(g.roleAssignments && g.roleAssignments.length > 0)
